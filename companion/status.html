@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Smart TFT Companion</title>
+  <style>
+    :root { color-scheme: dark; font: 16px/1.5 system-ui, sans-serif; color: #e9eefa; background: #101520; }
+    body { max-width: 44rem; margin: 3rem auto; padding: 0 1rem 2rem; }
+    h1 { margin-bottom: .25rem; }
+    h2 { margin-top: 2rem; font-size: 1.125rem; }
+    #status, #updated { color: #b8c5dc; }
+    #status[data-state="live"] { color: #8ee5b9; }
+    #status[data-state="stale"], #status[data-state="unavailable"] { color: #f4c477; }
+    dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr)); gap: .75rem; }
+    dl div { padding: .8rem; background: #1a2334; border-radius: .4rem; }
+    dd { margin: .2rem 0 0; font-size: 1.4rem; font-weight: 600; }
+    table { width: 100%; border-collapse: collapse; text-align: left; }
+    th, td { padding: .4rem .7rem; border-bottom: 1px solid #36435a; }
+    a { color: #a6cbfd; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Smart TFT Companion</h1>
+    <p id="status" role="status">Connecting to the local feed…</p>
+    <dl>
+      <div><dt>Gold</dt><dd id="gold">—</dd></div>
+      <div><dt>HP</dt><dd id="hp">—</dd></div>
+      <div><dt>Level</dt><dd id="level">—</dd></div>
+      <div><dt>XP</dt><dd id="xp">—</dd></div>
+      <div><dt>Game time</dt><dd id="clock">—</dd></div>
+      <div><dt>Estimated stage</dt><dd id="stage">—</dd></div>
+    </dl>
+    <p id="updated" hidden></p>
+    <section id="lobby" hidden>
+      <h2>Lobby</h2>
+      <table>
+        <thead><tr><th scope="col">Slot</th><th scope="col">HP</th><th scope="col">Level</th></tr></thead>
+        <tbody id="players"></tbody>
+      </table>
+    </section>
+    <p><a href="/state">View JSON feed</a></p>
+  </main>
+  <script>
+    const byId = (id) => document.getElementById(id);
+    const show = (id, value) => { byId(id).textContent = value ?? "—"; };
+    const messages = {
+      idle: "Waiting for a TFT game",
+      live: "Live",
+      stale: "Game ended or disconnected. Showing last known values.",
+      unavailable: "Local feed unavailable. Showing last known values, if any.",
+    };
+
+    function showStatus(state) {
+      const status = byId("status");
+      if (status.dataset.state !== state) {
+        status.dataset.state = state;
+        status.textContent = messages[state];
+      }
+    }
+
+    function render(snapshot) {
+      showStatus(snapshot.status);
+      const game = snapshot.game;
+      for (const field of ["gold", "hp", "level", "xp"]) show(field, game?.[field]);
+      show("stage", game?.stageEstimate);
+      const seconds = game == null ? null : Math.floor(game.gameTimeSeconds);
+      show("clock", seconds == null ? null :
+        Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0"));
+
+      const updated = byId("updated");
+      updated.hidden = snapshot.updatedAt == null;
+      if (!updated.hidden) {
+        updated.textContent = "Last sample " + new Date(snapshot.updatedAt).toLocaleTimeString();
+      }
+
+      const rows = (game?.players ?? []).map((player) => {
+        const row = document.createElement("tr");
+        for (const field of ["slot", "hp", "level"]) {
+          const cell = row.insertCell();
+          cell.textContent = player[field] ?? "—";
+        }
+        return row;
+      });
+      byId("players").replaceChildren(...rows);
+      byId("lobby").hidden = rows.length === 0;
+    }
+
+    async function refresh() {
+      try {
+        const response = await fetch("/state", { signal: AbortSignal.timeout(2000) });
+        if (!response.ok) throw new Error(response.status);
+        render(await response.json());
+      } catch {
+        showStatus("unavailable");
+      } finally {
+        setTimeout(refresh, 500);
+      }
+    }
+    refresh();
+  </script>
+</body>
+</html>

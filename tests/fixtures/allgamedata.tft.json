@@ -1,0 +1,21 @@
+{
+  "activePlayer": {
+    "championStats": {"currentHealth": 86.0},
+    "currentGold": 42.0,
+    "currentXp": 10,
+    "level": 6,
+    "riotId": "Fixture#0001"
+  },
+  "allPlayers": [
+    {"riotId": "Fixture#0001", "level": 6, "scores": {"health": 86}},
+    {"riotId": "Fixture#0002", "level": 6, "scores": {"health": 92}},
+    {"riotId": "Fixture#0003", "level": 5, "scores": {"health": 73}},
+    {"riotId": "Fixture#0004", "level": 5, "scores": {"health": 100}},
+    {"riotId": "Fixture#0005", "level": 6, "scores": {"health": 64}},
+    {"riotId": "Fixture#0006", "level": 6, "scores": {"health": 94}},
+    {"riotId": "Fixture#0007", "level": 5, "scores": {"health": 81}},
+    {"riotId": "Fixture#0008", "level": 6, "scores": {"health": 67}}
+  ],
+  "events": {"Events": [{"EventID": 0, "EventName": "GameStart", "EventTime": 0.03}]},
+  "gameData": {"gameMode": "TFT", "gameTime": 502.75, "mapNumber": 22}
+}

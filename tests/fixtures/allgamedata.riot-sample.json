@@ -1,0 +1,16 @@
+{
+  "activePlayer": {
+    "championStats": {"currentHealth": 0.0},
+    "currentGold": 0.0,
+    "level": 1
+  },
+  "allPlayers": [{"level": 1, "scores": {"wardScore": 0.0}}],
+  "events": {"Events": [{"EventID": 0, "EventName": "GameStart", "EventTime": 0.0}]},
+  "gameData": {
+    "gameMode": "CLASSIC",
+    "gameTime": 0.0,
+    "mapName": "Map11",
+    "mapNumber": 11,
+    "mapTerrain": "Default"
+  }
+}
