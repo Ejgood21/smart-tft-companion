@@ -149,12 +149,18 @@ class HudReader:
         # Gold and the level label move together with the bottom bar.
         center_y = round(anchor.y + anchor.height / 2)
         start = round(anchor.x + 656)
-        words = self.ocr.words(im, (start, center_y - 16, start + 99, center_y + 17), psm=7, chars="0123456789", threshold=175)
-        return unique([
-            Reading(int(word.text), word.confidence)
-            for word in words if word.text.isascii() and word.text.isdigit() and
-            len(word.text) <= 3 and 9 <= word.height <= 31
-        ])
+        box = (start, center_y - 16, start + 99, center_y + 17)
+        for psm, chars, threshold in ((7, "0123456789", 175), (11, None, None)):
+            words = self.ocr.words(im, box, psm, chars, threshold)
+            reading = unique([
+                Reading(int(word.text), word.confidence)
+                for word in words if word.text.isascii() and word.text.isdigit() and
+                len(word.text) <= 3 and 9 <= word.height <= 31 and
+                anchor.x + 670 <= word.x and word.x + word.width < box[2]
+            ])
+            if reading.value is not None:
+                return reading
+        return reading
 
     def read_hp(self, im: Image.Image) -> Reading:
         # The local player's number uses the larger portrait treatment and
@@ -173,12 +179,10 @@ class HudReader:
                 return Reading(confidence=top.confidence)
             box = (round(top.x) - 5, round(top.y) - 5,
                    min(region[2], round(top.x + top.width) + 5), round(top.y + top.height) + 5)
-            if threshold is None:
-                modes = (None, 165)
-            else:
-                modes = (195,)
+            if threshold is not None:
+                return unique([Reading(int(top.text), top.confidence)])
             readings = []
-            for mode in modes:
+            for mode in (None, 165):
                 for word in self.ocr.words(im, box, psm=7, chars="0123456789", threshold=mode):
                     if word.text.isascii() and word.text.isdigit() and len(word.text) <= 3 and int(word.text) <= 150:
                         readings.append(Reading(int(word.text), word.confidence))
