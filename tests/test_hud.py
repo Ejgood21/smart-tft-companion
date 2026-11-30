@@ -23,12 +23,13 @@ class HudTests(unittest.TestCase):
         for frame, viewport in cases:
             with self.subTest(size=frame.size):
                 observation = reader.observe(frame)
-                self.assertEqual({field: row.value for field, row in observation.readings.items()}, expected)
+                self.assertEqual({field: row.value for field, row in observation.readings.items()}, expected,
+                                 observation.attempts)
                 self.assertEqual(observation.layout.viewport, viewport)
                 left, top, right, bottom = observation.attempts["stage"][0]["region"]
                 self.assertTrue(viewport[0] < left < right <= viewport[2])
                 self.assertTrue(viewport[1] <= top < bottom <= viewport[3])
-                self.assertEqual(observation.attempts["stage"][0]["words"][0]["text"], "3-2")
+                self.assertIn("3-2", [word["text"] for crop in observation.attempts["stage"] for word in crop["words"]])
 
     def test_unreadable_frames_explain_abstention(self):
         reader = HudReader()

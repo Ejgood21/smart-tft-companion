@@ -79,7 +79,12 @@ class HudView:
     anchors = {"stage": (960, 0), "level": (960, 1080), "gold": (960, 1080), "hp": (1920, 0)}
 
     def __init__(self, frame: Image.Image, layout: Layout, ocr: "Tesseract") -> None:
-        self.im = frame.resize(REFERENCE_SIZE, Image.Resampling.BILINEAR, box=layout.viewport)
+        x0, y0, x1, y1 = layout.viewport
+        resampling = Image.Resampling.BILINEAR
+        if (x1 - x0) * 2 < REFERENCE_SIZE[0] or (y1 - y0) * 2 < REFERENCE_SIZE[1]:
+            # Keep thin strokes when either axis needs more than 2× enlargement.
+            resampling = Image.Resampling.LANCZOS
+        self.im = frame.resize(REFERENCE_SIZE, resampling, box=layout.viewport)
         self.layout = layout
         self.ocr = ocr
         self.attempts: dict[Field, list[dict]] = {field: [] for field in FIELDS}
@@ -291,12 +296,16 @@ class HudReader:
                 return Reading(confidence=top.confidence)
             box = (round(top.x) - 5, round(top.y) - 5,
                    min(region[2], round(top.x + top.width) + 5), round(top.y + top.height) + 5)
-            if threshold is not None:
-                return unique([Reading(int(top.text), top.confidence)])
             readings = []
             for mode in (None, 165):
                 for word in view.words("hp", box, psm=7, chars="0123456789", threshold=mode):
                     if word.text.isascii() and word.text.isdigit() and len(word.text) <= 3 and int(word.text) <= 150:
                         readings.append(Reading(int(word.text), word.confidence))
+            if threshold is not None and top.confidence >= MIN_CONFIDENCE:
+                # The thresholded roster pass is especially sensitive to a missing stroke.
+                # Require a focused read and withhold HP if the two passes disagree.
+                if not any(reading.confidence >= MIN_CONFIDENCE for reading in readings):
+                    return Reading(confidence=top.confidence)
+                readings.append(Reading(int(top.text), top.confidence))
             return unique(readings)
         return Reading()
