@@ -56,16 +56,19 @@ class Tesseract:
         crop = ImageOps.expand(crop, border=12, fill="white")
         buffer = BytesIO()
         crop.save(buffer, format="PNG")
-        command = self.command + ["--psm", str(psm)]
+        command = self.command + ["--psm", str(psm), "-c", "tessedit_create_tsv=1"]
         if chars is not None:
             command += ["-c", f"tessedit_char_whitelist={chars}"]
         output = subprocess.run(
-            command + ["tsv"], input=buffer.getvalue(), capture_output=True, timeout=1.4, check=True,
+            command, input=buffer.getvalue(), capture_output=True, timeout=1.4, check=True,
             env={**os.environ, "OMP_THREAD_LIMIT": "1"},
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
+        rows = csv.DictReader(StringIO(output.stdout.decode("utf-8", "replace")), delimiter="\t")
+        if rows.fieldnames is None or not {"level", "conf", "text", "left", "top", "width", "height"}.issubset(rows.fieldnames):
+            raise ValueError("Tesseract did not return TSV results")
         result = []
-        for row in csv.DictReader(StringIO(output.stdout.decode("utf-8", "replace")), delimiter="\t"):
+        for row in rows:
             if row["level"] != "5" or not row["text"].strip():
                 continue
             result.append(Word(
