@@ -34,6 +34,93 @@ class Word:
     height: float
 
 
+@dataclass(frozen=True)
+class Layout:
+    name: str
+    viewport: Box
+    scale: float = 1.0
+
+
+def layouts(frame: Image.Image) -> list[Layout]:
+    width, height = frame.size
+    whole = (0, 0, width, height)
+    candidates = [Layout("Full frame", whole)]
+    ref_width, ref_height = REFERENCE_SIZE
+    # Uniform dark bars can hide the viewport inside a capture of any aspect ratio.
+    content = ImageOps.grayscale(frame).point([0] * 24 + [255] * 232).getbbox()
+    if content is not None:
+        x0, y0, x1, y1 = content
+        if (x1 - x0 >= width * 0.6 and y1 - y0 >= height * 0.6 and
+                max(x0 / width, y0 / height, 1 - x1 / width, 1 - y1 / height) >= 0.03):
+            candidates.insert(0, Layout("Inside dark frame edges", content))
+    if abs(width / height - ref_width / ref_height) > 0.05:
+        fit = min(width / ref_width, height / ref_height)
+        left = round((width - ref_width * fit) / 2)
+        top = round((height - ref_height * fit) / 2)
+        centered = (left, top, width - left, height - top)
+        if all(candidate.viewport != centered for candidate in candidates):
+            candidates.append(Layout("Centered 16:9 viewport", centered))
+    return candidates + [
+        Layout(candidate.name, candidate.viewport, scale)
+        for scale in (0.85, 1.15) for candidate in candidates
+    ]
+
+
+@dataclass
+class Observation:
+    layout: Layout
+    attempts: dict[Field, list[dict]]
+    readings: dict[Field, Reading]
+    missing_anchors: list[Field]
+
+
+class HudView:
+    # These fixed points are where the HUD groups are attached to the viewport.
+    anchors = {"stage": (960, 0), "level": (960, 1080), "gold": (960, 1080), "hp": (1920, 0)}
+
+    def __init__(self, frame: Image.Image, layout: Layout, ocr: "Tesseract") -> None:
+        self.im = frame.resize(REFERENCE_SIZE, Image.Resampling.BILINEAR, box=layout.viewport)
+        self.layout = layout
+        self.ocr = ocr
+        self.attempts: dict[Field, list[dict]] = {field: [] for field in FIELDS}
+
+    def words(self, field: Field, box: Box, psm: int = 11, chars: str | None = None,
+              threshold: int | None = None) -> list[Word]:
+        left, top, right, bottom = box
+        ax, ay = self.anchors[field]
+        scale = self.layout.scale
+        region = (ax + (left - ax) * scale, ay + (top - ay) * scale,
+                  ax + (right - ax) * scale, ay + (bottom - ay) * scale)
+        x0, y0, x1, y1 = self.layout.viewport
+        width, height = REFERENCE_SIZE
+        frame_box = [round(x0 + region[0] * (x1 - x0) / width),
+                     round(y0 + region[1] * (y1 - y0) / height),
+                     round(x0 + region[2] * (x1 - x0) / width),
+                     round(y0 + region[3] * (y1 - y0) / height)]
+        attempt = {"region": frame_box, "psm": psm, "threshold": threshold, "words": []}
+        self.attempts[field].append(attempt)
+        if region[0] < 0 or region[1] < 0 or region[2] > width or region[3] > height:
+            attempt["error"] = "Region extends outside the viewport"
+            return []
+        try:
+            if scale == 1:
+                words = self.ocr.words(self.im, box, psm, chars, threshold)
+            else:
+                # Restore canonical crop size so glyph and anchor checks still use reference pixels.
+                crop = self.im.resize((right - left, bottom - top), Image.Resampling.BILINEAR, box=region)
+                words = [Word(word.text, word.confidence, word.x + left, word.y + top, word.width, word.height)
+                         for word in self.ocr.words(crop, (0, 0, crop.width, crop.height), psm, chars, threshold)]
+        except subprocess.TimeoutExpired:
+            attempt["error"] = "OCR timed out"
+            return []
+        except (OSError, ValueError, subprocess.CalledProcessError) as error:
+            attempt["error"] = f"OCR failed ({type(error).__name__})"
+            return []
+        attempt["words"] = [{"text": word.text[:80], "confidence": round(word.confidence, 3)}
+                            for word in words[:24]]
+        return words
+
+
 class Tesseract:
     def __init__(self) -> None:
         packaged = ROOT / "ocr" / "tesseract.exe"
@@ -90,29 +177,49 @@ def unique(candidates: list[Reading]) -> Reading:
 class HudReader:
     def __init__(self) -> None:
         self.ocr = Tesseract()
-        self.pool = ThreadPoolExecutor(max_workers=3)
+        self.pool = ThreadPoolExecutor(max_workers=2)
+        self.frame_size = None
+        self.candidates: list[Layout] = []
+        self.candidate_index = 0
 
     def close(self) -> None:
         self.pool.shutdown(cancel_futures=True)
 
     def read(self, frame: Image.Image) -> dict[Field, Reading]:
-        ratio = frame.width / frame.height
-        if frame.width < 900 or not 1.73 <= ratio <= 1.82:
-            return dict.fromkeys(FIELDS, Reading())
-        im = frame.resize(REFERENCE_SIZE, Image.Resampling.BILINEAR)
-        stage = self.pool.submit(self.read_stage, im)
-        hp = self.pool.submit(self.read_hp, im)
-        level, anchor = self.read_level(im)
-        gold = self.read_gold(im, anchor) if anchor is not None else Reading()
-        result = {"gold": gold, "hp": hp.result(), "level": level, "stage": stage.result()}
-        # Never interpret unrelated UI as a ranked match without both HUD anchors.
-        if result["stage"].value is None or level.value is None:
-            return {field: Reading(confidence=result[field].confidence) for field in FIELDS}
-        return result
+        return self.observe(frame).readings
 
-    def read_stage(self, im: Image.Image) -> Reading:
-        for box, psm, threshold in (((747, 2, 837, 36), 11, 178), ((762, 5, 832, 37), 7, None)):
-            words = self.ocr.words(im, box, psm, "0123456789-", threshold)
+    def observe(self, frame: Image.Image) -> Observation:
+        if self.frame_size != frame.size or not self.candidates:
+            self.candidates = layouts(frame)
+            self.frame_size = frame.size
+            self.candidate_index = 0
+        layout = self.candidates[self.candidate_index]
+        view = HudView(frame, layout, self.ocr)
+        stage_job = self.pool.submit(self.read_stage, view)
+        hp_job = self.pool.submit(self.read_hp, view)
+        level, anchor, used_wide_level_crop = self.read_level(view)
+        stage = stage_job.result()
+        gold = self.read_gold(view, anchor) if anchor is not None else Reading()
+        result = {"gold": gold, "hp": hp_job.result(), "level": level, "stage": stage}
+        missing = [field for field, reading in (("stage", stage), ("level", level)) if reading.value is None]
+        if missing or (used_wide_level_crop and gold.value is None):
+            # A distant level label with no gold can be a partial hit at the wrong scale.
+            self.candidate_index += 1
+            if self.candidate_index == len(self.candidates):
+                self.candidates.clear()
+        else:
+            self.candidates.insert(0, self.candidates.pop(self.candidate_index))
+            self.candidate_index = 0
+        if missing:
+            # Require both anchors before interpreting any result as a match.
+            result = {field: Reading(confidence=result[field].confidence) for field in FIELDS}
+        return Observation(layout, view.attempts, result, missing)
+
+    def read_stage(self, view: HudView) -> Reading:
+        for box, psm, threshold in (
+            ((747, 2, 837, 36), 11, 178), ((762, 5, 832, 37), 7, None), ((710, 0, 875, 57), 11, None),
+        ):
+            words = view.words("stage", box, psm, "0123456789-", threshold)
             reading = unique([
                 Reading(word.text.replace("–", "-"), word.confidence)
                 for word in words if STAGE_LABEL.fullmatch(word.text) and 9 <= word.height <= 32
@@ -121,13 +228,14 @@ class HudReader:
                 return reading
         return reading
 
-    def read_level(self, im: Image.Image) -> tuple[Reading, Word | None]:
+    def read_level(self, view: HudView) -> tuple[Reading, Word | None, bool]:
         for box, threshold in (((240, 863, 538, 916), 172), ((240, 872, 538, 908), None)):
-            words = self.ocr.words(im, box, psm=7, threshold=threshold)
+            words = view.words("level", box, psm=7, threshold=threshold)
             reading, anchor = self.level_from_words(words)
             if anchor is not None:
-                return reading, anchor
-        return reading, None
+                return reading, anchor, False
+        reading, anchor = self.level_from_words(view.words("level", (206, 830, 575, 945)))
+        return reading, anchor, True
 
     @staticmethod
     def level_from_words(words: list[Word]) -> tuple[Reading, Word | None]:
@@ -148,14 +256,14 @@ class HudReader:
         anchor = next((word for level, word in matches if level == reading), None)
         return reading, anchor
 
-    def read_gold(self, im: Image.Image, anchor: Word) -> Reading:
+    def read_gold(self, view: HudView, anchor: Word) -> Reading:
         # Gold and the level label move together with the bottom bar.
         center_y = round(anchor.y + anchor.height / 2)
         start = round(anchor.x + 656)
         box = (start, center_y - 16, start + 99, center_y + 17)
         tight = (start + 17, center_y - 15, start + 86, center_y + 16)
-        for region, threshold in ((box, 175), (tight, 165)):
-            words = self.ocr.words(im, region, psm=7, chars="0123456789", threshold=threshold)
+        for region, threshold in ((box, 175), (tight, 165), (tight, None)):
+            words = view.words("gold", region, psm=7, chars="0123456789", threshold=threshold)
             reading = unique([
                 Reading(int(word.text), word.confidence)
                 for word in words if word.text.isascii() and word.text.isdigit() and
@@ -166,11 +274,11 @@ class HudReader:
                 return reading
         return reading
 
-    def read_hp(self, im: Image.Image) -> Reading:
+    def read_hp(self, view: HudView) -> Reading:
         # The local player's number uses the larger portrait treatment and
         # its text starts left of the other numbers.
         for region, threshold in (((1755, 141, 1859, 866), None), ((1760, 141, 1836, 866), 195)):
-            words = self.ocr.words(im, region, threshold=threshold)
+            words = view.words("hp", region, threshold=threshold)
             candidates = sorted(
                 (word for word in words if word.text.isascii() and word.text.isdigit() and
                  len(word.text) <= 3 and 9 <= word.height <= 42 and int(word.text) <= 150),
@@ -187,7 +295,7 @@ class HudReader:
                 return unique([Reading(int(top.text), top.confidence)])
             readings = []
             for mode in (None, 165):
-                for word in self.ocr.words(im, box, psm=7, chars="0123456789", threshold=mode):
+                for word in view.words("hp", box, psm=7, chars="0123456789", threshold=mode):
                     if word.text.isascii() and word.text.isdigit() and len(word.text) <= 3 and int(word.text) <= 150:
                         readings.append(Reading(int(word.text), word.confidence))
             return unique(readings)

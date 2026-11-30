@@ -1,15 +1,16 @@
 """Read frames only from the Windows picker helper or an explicit offline fixture."""
 
 from pathlib import Path
+from collections import deque
 import subprocess
 import sys
-from threading import Event, Thread
+from threading import Condition, Event, Thread
 from time import perf_counter
 from typing import BinaryIO
 
 from PIL import Image
 
-from .hud import HudReader, ROOT
+from .hud import HudReader, Layout, ROOT
 from .service import CaptureStatus, FRESH_SECONDS, Feed
 from .state import ConfirmReadings
 
@@ -52,6 +53,7 @@ class CaptureWorker:
         self.fixture = fixture
         self.stop = Event()
         self.thread = Thread(target=self.run, daemon=True)
+        self.last_layout: Layout | None = None
 
     def run(self) -> None:
         reader = None
@@ -67,54 +69,102 @@ class CaptureWorker:
                     frames = asset.convert("RGB")
                 while not self.stop.is_set():
                     timestamp = perf_counter()
-                    self.feed.update(confirmed.update(reader.read(frames)), timestamp)
+                    self.feed.frame_received(frames.size)
+                    self.analyze(reader, confirmed, frames, timestamp)
                     self.stop.wait(0.45)
             else:
                 self.native(reader, confirmed)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
-            self.feed.set_capture("error")
+            self.feed.set_capture("error", str(error)[:240])
             print(f"Capture stopped: {error}", file=sys.stderr, flush=True)
         finally:
             if reader is not None:
                 reader.close()
 
+    def analyze(self, reader: HudReader, confirmed: ConfirmReadings, image: Image.Image, timestamp: float) -> None:
+        observation = reader.observe(image)
+        if observation.layout != self.last_layout:
+            confirmed.previous.clear()
+        self.last_layout = observation.layout
+        readings = confirmed.update(observation.readings)
+        if perf_counter() - timestamp >= FRESH_SECONDS:
+            confirmed.previous.clear()
+        self.feed.update(readings, timestamp, {
+            "frameSize": image.size,
+            "layout": observation.layout.name,
+            "viewport": observation.layout.viewport,
+            "hudScaleTried": observation.layout.scale,
+            "missingAnchors": observation.missing_anchors,
+            "candidates": {field: reading.value for field, reading in observation.readings.items()},
+            "confirmed": [field for field, reading in readings.items() if reading.value is not None],
+            "attempts": observation.attempts,
+        })
+
     def native(self, reader: HudReader, confirmed: ConfirmReadings) -> None:
         packaged = ROOT / "capture" / "tft-capture.exe"
         executable = packaged if packaged.is_file() else ROOT / "build" / "tft-capture.exe"
         last_timestamp = -1.0
-        status: CaptureStatus = "picking"
         with subprocess.Popen(
             [str(executable)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             creationflags=subprocess.CREATE_NO_WINDOW,
         ) as child:
-            # Termination releases any pending pipe read when the server shuts down.
-            def stop_helper() -> None:
-                self.stop.wait()
-                if child.poll() is None:
-                    child.terminate()
+            # Drain the pipe even while OCR is busy and retain only the newest unread frame.
+            pending: deque[tuple[Image.Image, float]] = deque(maxlen=1)
+            ready = Condition()
+            finished = False
 
-            Thread(target=stop_helper, daemon=True).start()
+            def receive() -> None:
+                nonlocal finished
+                try:
+                    status: CaptureStatus = "picking"
+                    while not self.stop.is_set():
+                        packet = read_packet(child.stdout)
+                        if packet is None:
+                            if not self.stop.is_set():
+                                self.feed.set_capture("ended" if child.wait(timeout=2) == 0 else "error")
+                            break
+                        if isinstance(packet, str):
+                            status = packet
+                            self.feed.set_capture(status, "Windows capture helper reported an error" if status == "error" else None)
+                            if status not in ("picking", "capturing"):
+                                break
+                            continue
+                        self.feed.frame_received(packet[0].size)
+                        with ready:
+                            if pending:
+                                self.feed.frame_skipped("Newer frame arrived while OCR was busy")
+                            pending.append(packet)
+                            ready.notify()
+                except (OSError, ValueError, subprocess.SubprocessError) as error:
+                    if not self.stop.is_set():
+                        self.feed.set_capture("error", str(error)[:240])
+                finally:
+                    with ready:
+                        finished = True
+                        ready.notify()
+
+            pipe_reader = Thread(target=receive, daemon=True)
+            pipe_reader.start()
             try:
                 while not self.stop.is_set():
-                    packet = read_packet(child.stdout)
-                    if packet is None:
-                        break
-                    if isinstance(packet, str):
-                        status = packet
-                        self.feed.set_capture(status)
-                        if status in ("declined", "ended", "unsupported", "error"):
+                    with ready:
+                        ready.wait_for(lambda: pending or finished or self.stop.is_set(), timeout=0.25)
+                        if finished or self.stop.is_set():
                             break
-                        continue
-                    im, timestamp = packet
-                    if not (timestamp > last_timestamp and 0 <= perf_counter() - timestamp < FRESH_SECONDS):
+                        if not pending:
+                            continue
+                        image, timestamp = pending.pop()
+                    age = perf_counter() - timestamp
+                    if timestamp <= last_timestamp or not 0 <= age < FRESH_SECONDS:
+                        reason = "Frame timestamp did not advance" if timestamp <= last_timestamp else f"Frame timestamp outside freshness window ({round(age * 1000)} ms old)"
+                        self.feed.frame_skipped(reason)
                         confirmed.previous.clear()
                         continue
                     if timestamp - last_timestamp > FRESH_SECONDS:
                         confirmed.previous.clear()
                     last_timestamp = timestamp
-                    self.feed.update(confirmed.update(reader.read(im)), timestamp)
-                if status in ("picking", "capturing") and not self.stop.is_set():
-                    self.feed.set_capture("error" if child.wait(timeout=2) else "ended")
+                    self.analyze(reader, confirmed, image, timestamp)
             finally:
                 if child.poll() is None:
                     child.terminate()
+                pipe_reader.join(timeout=2)

@@ -33,7 +33,12 @@ def main(command):
         assert {field: state["game"][field] for field in expected} == expected, state
         assert all(state["fields"][field]["fresh"] for field in ("gold", "level", "hp", "stage")), state
         with urlopen(ADDRESS, timeout=2) as response:
-            assert b"Windows capture picker" in response.read()
+            assert b"Capture and OCR diagnostics" in response.read()
+        with urlopen(ADDRESS + "/diagnostics", timeout=2) as response:
+            diagnostics = json.load(response)
+        assert diagnostics["framesReceived"] >= diagnostics["framesAnalyzed"] >= 2, diagnostics
+        assert diagnostics["frameSize"] == [1920, 1080], diagnostics
+        assert all(diagnostics["lastAttempt"]["attempts"][field] for field in expected), diagnostics
         print(json.dumps(state, indent=2))
     finally:
         if app.poll() is None:

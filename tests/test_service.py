@@ -102,3 +102,26 @@ class FeedServerTests(unittest.TestCase):
 
     def test_reject_unexpected_host(self):
         self.assertEqual(self.request(headers={"Host": "example.org"})[0], 403)
+
+    def test_raw_ocr_diagnostics_are_local_and_separate_from_feed(self):
+        self.feed.set_capture("capturing")
+        before = json.loads(self.request(path="/diagnostics")[2])
+        self.assertEqual((before["capture"], before["framesReceived"], before["lastAttempt"]),
+                         ("capturing", 0, None))
+        self.feed.frame_received((1600, 1000))
+        self.feed.frame_skipped("Frame timestamp did not advance")
+        attempt = {"attempts": {"stage": [{"region": [10, 20, 30, 40],
+                                          "words": [{"text": "read locally", "confidence": 0.53}]}]}}
+        self.feed.update({}, perf_counter(), attempt)
+        status, headers, raw = self.request(path="/diagnostics")
+        diagnostics = json.loads(raw)
+        self.assertEqual(status, 200)
+        self.assertEqual(diagnostics["frameSize"], [1600, 1000])
+        self.assertEqual((diagnostics["framesReceived"], diagnostics["framesAnalyzed"], diagnostics["framesSkipped"]),
+                         (1, 1, 1))
+        self.assertEqual(diagnostics["lastAttempt"]["attempts"], attempt["attempts"])
+        self.assertEqual(headers["Cache-Control"], "no-store")
+        self.assertIsNone(headers["Access-Control-Allow-Origin"])
+        self.assertEqual(self.request(path="/diagnostics", headers={"Origin": WEB_COMPANION_ORIGIN})[0], 403)
+        self.assertEqual(self.request(path="/diagnostics", headers={"Sec-Fetch-Site": "cross-site"})[0], 403)
+        self.assertNotIn(b"read locally", self.request()[2])

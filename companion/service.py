@@ -28,19 +28,57 @@ class Feed:
         self._readings: dict[Field, Reading] = {}
         self._game = None
         self._readable = False
+        self._received = 0
+        self._analyzed = 0
+        self._skipped = 0
+        self._frame_size: tuple[int, int] | None = None
+        self._received_at: float | None = None
+        self._last_attempt: dict | None = None
+        self._last_skip: str | None = None
+        self._capture_error: str | None = None
 
-    def set_capture(self, status: CaptureStatus) -> None:
+    def set_capture(self, status: CaptureStatus, error: str | None = None) -> None:
         with self._lock:
             self._capture = status
+            self._capture_error = error
             if status not in ("capturing", "fixture"):
                 self._readable = False
 
-    def update(self, readings: dict[Field, Reading], captured: float) -> None:
+    def frame_received(self, size: tuple[int, int]) -> None:
+        with self._lock:
+            self._received += 1
+            self._frame_size = size
+            self._received_at = perf_counter()
+
+    def frame_skipped(self, reason: str) -> None:
+        with self._lock:
+            self._skipped += 1
+            self._last_skip = reason
+
+    def diagnostics(self) -> dict:
+        with self._lock:
+            now = perf_counter()
+            return {
+                "capture": self._capture,
+                "captureError": self._capture_error,
+                "framesReceived": self._received,
+                "framesAnalyzed": self._analyzed,
+                "framesSkipped": self._skipped,
+                "frameSize": self._frame_size,
+                "lastFrameReceivedAgeMs": None if self._received_at is None else round((now - self._received_at) * 1000),
+                "lastSkip": self._last_skip,
+                "lastAttempt": self._last_attempt,
+            }
+
+    def update(self, readings: dict[Field, Reading], captured: float, attempt: dict | None = None) -> None:
         with self._lock:
             self._readings = readings
             age = perf_counter() - captured
+            if attempt is not None:
+                self._analyzed += 1
+                self._last_attempt = {**attempt, "frameAgeAtCompletionMs": round(age * 1000)}
             self._readable = (
-                0 <= age < FRESH_SECONDS
+                self._capture in ("capturing", "fixture") and 0 <= age < FRESH_SECONDS
                 and any(row.value is not None for row in readings.values())
             )
             if self._readable:
@@ -99,6 +137,15 @@ def make_server(feed: Feed, port: int = FEED_PORT) -> ThreadingHTTPServer:
                 return
             if self.path == "/state":
                 self.serve_state()
+            elif self.path == "/diagnostics" and self.command != "OPTIONS":
+                origin = self.headers.get("Origin")
+                if (origin is not None and origin != f"http://{self.headers['Host']}") or self.headers.get(
+                    "Sec-Fetch-Site"
+                ) in ("cross-site", "same-site"):
+                    self.respond(403, "text/plain", b"Forbidden")
+                    return
+                data = json.dumps(feed.diagnostics(), allow_nan=False, indent=2).encode()
+                self.respond(200, "application/json", data, {"Cross-Origin-Resource-Policy": "same-origin"})
             elif self.path == "/" and self.command != "OPTIONS":
                 self.respond(200, "text/html; charset=utf-8", status_page)
             else:

@@ -16,6 +16,8 @@
     dd { margin: .2rem 0 0; font-size: 1.4rem; font-weight: 600; }
     small { color: #b8c5dc; }
     a { color: #a6cbfd; }
+    summary { cursor: pointer; }
+    #ocr-attempts { white-space: pre-wrap; overflow-wrap: anywhere; }
   </style>
 </head>
 <body>
@@ -29,6 +31,12 @@
       <div><dt>Stage</dt><dd id="stage">—</dd><small id="stage-detail"></small></div>
     </dl>
     <p id="updated" hidden></p>
+    <details id="diagnostics" open>
+      <summary>Capture and OCR diagnostics</summary>
+      <p id="frame-details">Waiting for a capture session.</p>
+      <pre id="ocr-attempts" hidden></pre>
+      <p><a href="/diagnostics">View local diagnostics JSON</a></p>
+    </details>
     <p><a href="/state">View JSON feed</a></p>
   </main>
   <script>
@@ -43,14 +51,63 @@
       unavailable: "Local feed unavailable.",
     };
 
-    function render(snapshot) {
+    function recognitionMessage(diagnostics, stale) {
+      if (!diagnostics) return "Waiting for capture diagnostics.";
+      if (!diagnostics.framesReceived) return "Capture started. No frames have reached the companion yet.";
+      if (diagnostics.lastFrameReceivedAgeMs >= 2500) return "Capture started, but fresh frames have stopped arriving.";
+      if (!diagnostics.lastAttempt) return diagnostics.lastSkip ?? "Frames received. Waiting for the first OCR result.";
+      const attempt = diagnostics.lastAttempt;
+      const prefix = stale ? "HUD readings are stale. " : "";
+      if (attempt.frameAgeAtCompletionMs >= 2500) return prefix + "The OCR result expired before it could be published.";
+      if (attempt.missingAnchors.length) {
+        return prefix + "Frames received. OCR could not confirm the " + attempt.missingAnchors.join(" and ") +
+          " HUD. Check the regions and raw text below.";
+      }
+      return prefix + "HUD found. Waiting for values to agree across frames.";
+    }
+
+    function renderDiagnostics(diagnostics) {
+      if (!diagnostics) {
+        byId("frame-details").textContent = "Capture diagnostics unavailable.";
+        byId("ocr-attempts").hidden = true;
+        return;
+      }
+      const size = diagnostics.frameSize?.join(" × ") ?? "unknown size";
+      const receipt = diagnostics.lastFrameReceivedAgeMs == null ? "" :
+        ` Last received ${diagnostics.lastFrameReceivedAgeMs} ms ago.`;
+      const skipped = diagnostics.lastSkip == null ? "" : ` Last skip: ${diagnostics.lastSkip}.`;
+      const error = diagnostics.captureError == null ? "" : ` ${diagnostics.captureError}.`;
+      byId("frame-details").textContent = `Capture ${diagnostics.capture}. ${diagnostics.framesReceived} frames received ` +
+        `(${size}), ${diagnostics.framesAnalyzed} analyzed, ${diagnostics.framesSkipped} skipped.` + receipt + skipped + error;
+      const attempt = diagnostics.lastAttempt;
+      const details = byId("ocr-attempts");
+      details.hidden = attempt == null;
+      if (!attempt) return;
+      const lines = [attempt.layout + ` [${attempt.viewport.join(", ")}] at ${Math.round(attempt.hudScaleTried * 100)}% HUD scale`,
+        `Frame ${attempt.frameSize.join(" × ")}, ${attempt.frameAgeAtCompletionMs} ms old when OCR completed.`, ""];
+      for (const field of fields) {
+        const candidate = attempt.candidates[field];
+        const outcome = candidate == null ? "no accepted value" :
+          `${candidate} (${attempt.confirmed.includes(field) ? "confirmed" : "awaiting another frame"})`;
+        lines.push(`${field.toUpperCase()} · ${outcome}`);
+        if (!attempt.attempts[field].length) lines.push("  Skipped because the level label could not be used to locate gold.");
+        for (const crop of attempt.attempts[field]) {
+          const words = crop.words.map(word => `${JSON.stringify(word.text)} ${Math.round(word.confidence * 100)}%`);
+          const mode = crop.threshold == null ? "automatic contrast" : `threshold ${crop.threshold}`;
+          lines.push(`  [${crop.region.join(", ")}] (${mode}, PSM ${crop.psm}) · ` +
+            (crop.error ?? (words.length ? words.join(", ") : "no OCR text")));
+        }
+      }
+      details.textContent = lines.join("\n");
+    }
+
+    function render(snapshot, diagnostics) {
       const capture = snapshot?.capture ?? "unavailable";
       const live = snapshot?.status === "live";
       const status = byId("status");
       const message = messages[capture] ?? (
         live ? (capture === "fixture" ? "Fixture playback" : "Live") :
-        snapshot.status === "stale" ? "HUD readings are stale. Waiting for fresh frames." :
-        "Waiting for a readable ranked TFT HUD."
+        recognitionMessage(diagnostics, snapshot.status === "stale")
       );
       if (status.textContent !== message) status.textContent = message;
       status.dataset.state = live ? "live" : (snapshot?.status ?? "unavailable");
@@ -71,16 +128,19 @@
       }
     }
 
+    async function readJson(path) {
+      const response = await fetch(path, { signal: AbortSignal.timeout(1500) });
+      if (!response.ok) throw new Error(response.status);
+      return response.json();
+    }
+
     async function refresh() {
-      try {
-        const response = await fetch("/state", { signal: AbortSignal.timeout(1500) });
-        if (!response.ok) throw new Error(response.status);
-        render(await response.json());
-      } catch {
-        render(null);
-      } finally {
-        setTimeout(refresh, 400);
-      }
+      const [snapshot, diagnostics] = await Promise.all([
+        readJson("/state").catch(() => null), readJson("/diagnostics").catch(() => null),
+      ]);
+      render(snapshot, diagnostics);
+      renderDiagnostics(diagnostics);
+      setTimeout(refresh, 400);
     }
     refresh();
   </script>
