@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Smart TFT Companion</title>
+  <style>
+    :root { color-scheme: dark; font: 16px/1.5 system-ui, sans-serif; color: #e9eefa; background: #101520; }
+    body { max-width: 44rem; margin: 3rem auto; padding: 0 1rem 2rem; }
+    h1 { margin-bottom: .25rem; }
+    #status, #updated { color: #b8c5dc; }
+    #status[data-state="live"] { color: #8ee5b9; }
+    #status[data-state="stale"], #status[data-state="unavailable"] { color: #f4c477; }
+    dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr)); gap: .75rem; }
+    dl div { padding: .8rem; background: #1a2334; border-radius: .4rem; }
+    dd { margin: .2rem 0 0; font-size: 1.4rem; font-weight: 600; }
+    small { color: #b8c5dc; }
+    a { color: #a6cbfd; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Smart TFT Companion</h1>
+    <p id="status" role="status">Connecting to the local feed…</p>
+    <dl>
+      <div><dt>Gold</dt><dd id="gold">—</dd><small id="gold-detail"></small></div>
+      <div><dt>HP</dt><dd id="hp">—</dd><small id="hp-detail"></small></div>
+      <div><dt>Level</dt><dd id="level">—</dd><small id="level-detail"></small></div>
+      <div><dt>Stage</dt><dd id="stage">—</dd><small id="stage-detail"></small></div>
+    </dl>
+    <p id="updated" hidden></p>
+    <p><a href="/state">View JSON feed</a></p>
+  </main>
+  <script>
+    const byId = (id) => document.getElementById(id);
+    const fields = ["gold", "hp", "level", "stage"];
+    const messages = {
+      picking: "Choose your TFT game window in the Windows capture picker.",
+      declined: "Screen capture was cancelled. Reopen the companion to choose a window.",
+      ended: "The captured window closed. Reopen the companion to choose another window.",
+      error: "Screen capture could not start or stopped. Reopen the companion to retry.",
+      unsupported: "Windows Graphics Capture is unavailable on this device.",
+      unavailable: "Local feed unavailable.",
+    };
+
+    function render(snapshot) {
+      const capture = snapshot?.capture ?? "unavailable";
+      const live = snapshot?.status === "live";
+      const status = byId("status");
+      const message = messages[capture] ?? (
+        live ? (capture === "fixture" ? "Fixture playback" : "Live") :
+        snapshot.status === "stale" ? "HUD readings are stale. Waiting for fresh frames." :
+        "Waiting for a readable ranked TFT HUD."
+      );
+      if (status.textContent !== message) status.textContent = message;
+      status.dataset.state = live ? "live" : (snapshot?.status ?? "unavailable");
+
+      for (const field of fields) {
+        const reading = snapshot?.fields?.[field];
+        const fresh = live && reading?.fresh;
+        byId(field).textContent = fresh ? snapshot.game[field] : "—";
+        byId(field + "-detail").textContent = fresh ?
+          Math.round(reading.confidence * 100) + "% OCR confidence" : "";
+      }
+
+      const updated = byId("updated");
+      updated.hidden = snapshot?.updatedAt == null;
+      if (!updated.hidden) {
+        const time = new Date(snapshot.updatedAt).toLocaleTimeString();
+        updated.textContent = (live ? "Latest HUD frame " : "Last readable HUD frame ") + time;
+      }
+    }
+
+    async function refresh() {
+      try {
+        const response = await fetch("/state", { signal: AbortSignal.timeout(1500) });
+        if (!response.ok) throw new Error(response.status);
+        render(await response.json());
+      } catch {
+        render(null);
+      } finally {
+        setTimeout(refresh, 400);
+      }
+    }
+    refresh();
+  </script>
+</body>
+</html>

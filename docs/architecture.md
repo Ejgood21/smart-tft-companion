@@ -1,0 +1,35 @@
+# Smart TFT Companion architecture
+
+## Slice 1 outcome
+
+The original implementation polled League of Legends’ Live Client Data endpoint at `127.0.0.1:2999`. The executable and stub feed passed CI. During both a real ranked match and Tocker’s Trials on standalone TFT, the endpoint refused connections. The investigation found no verified replacement local feed suitable for this project. PR #1 was closed without merging and its branch was retained. Slice 2 starts from `main` and carries forward the loopback server, status page, feed contract, and applicable feed tests. [Slice 1 closure](https://github.com/Ejgood21/smart-tft-companion/pull/1#issuecomment-7289493925) · [Riot’s 18.6 standalone launch](https://teamfighttactics.leagueoflegends.com/en-us/news/game-updates/teamfight-tactics-patch-18-6/)
+
+## Capture and recognition
+
+The Windows x64 distribution is one PyInstaller file with Python, Pillow, a native C++/WinRT helper, and Tesseract with its English model. At startup, the helper opens the Windows Graphics Capture picker. The player chooses a window and can decline. Declining leaves the server available with a cancellation status. The helper starts a Direct3D capture session after a selection and emits in-memory frames and timestamps to the Python process over an anonymous pipe. Frames and OCR text stay on the machine.
+
+The first supported layout target is ranked TFT with an English, 16:9 HUD. The player selects the match window. Queue type is inferred from the player’s choice of mode. The OCR reader normalizes the viewport, looks for the stage indicator and labelled level, and uses the level label to locate the gold field as the bottom bar moves. The local-player HP read relies on the distinctive larger roster number. It withholds HP when more than one candidate has comparable size. Only the stage, level, gold, and HP regions are processed. TFTSense's patch 18.7 release documents a real bottom-bar shift and a screen-based fix for gold and level. [Windows Graphics Capture](https://learn.microsoft.com/en-us/windows/apps/develop/media-authoring-processing/screen-capture) · [TFTSense release notes](https://senseos.gg/apps/tft/releases/)
+
+The reader applies field-specific format and geometry checks, requires the stage and level anchors, and accepts OCR scores of at least 0.72. A value must agree on two successive frame observations before it can enter the feed. Confidence is the lower of the two engine scores, a recognition score rather than a calibrated probability. When frames stop arriving or a reading changes or becomes uncertain, the page blanks the affected values. An observation expires after 2.5 seconds based on the Windows frame timestamp and the monotonic clock.
+
+## Loopback contract
+
+The service listens on `127.0.0.1:8765`. `GET /` renders the status page, and `GET /state` returns JSON with `Cache-Control: no-store`. The server retains Slice 1’s Host validation and GitHub Pages CORS origin for TFT Carousel.
+
+| Field | Meaning |
+| --- | --- |
+| `status` | `idle`, `live`, or `stale`. Live means at least one field is current. |
+| `updatedAt` | UTC capture time of the last published HUD sample, or `null`. |
+| `game` | `gold`, `hp`, `level`, and `stage`. Unconfirmed fields in a partial live sample are `null`. |
+| `game.stageEstimate` | Compatibility alias of the displayed `stage`. |
+| `game.xp`, `game.gameTimeSeconds`, `game.players` | Reserved Slice 1 fields. They are `null`, `null`, and `[]` in this slice. |
+| `capture` | `picking`, `capturing`, `declined`, `ended`, `error`, `unsupported`, or `fixture`. |
+| `source` | `screen-capture` or explicit developer `fixture` playback. |
+| `ageMs` | Age of the last published sample, or `null`. |
+| `fields.<name>` | OCR `confidence` from 0 to 1, `fresh`, and the field’s `observedAt` timestamp when fresh. |
+
+Use a value only when `status` is `live` and that field’s `fresh` is true. As in Slice 1, a stale snapshot retains the last published game object for inspection. The status page displays only current fields.
+
+## Fixture benchmark
+
+The checked-in fixture corpus contains synthetic, hand-labeled HUD screenshots with four resolutions from 720p to 4K, profiles for 100%, 125%, and 150% display scaling, and compact, shifted, large, and occluded HUD layouts. These profiles model pixel changes and are not a measurement of Windows display scaling itself. The benchmark compares the OCR results against `tests/fixtures/hud.json`, including expected abstentions. It runs the same recognizer in Windows CI. The packaged smoke test runs that recognizer against a fixture and checks both localhost endpoints. A real Windows match is needed to validate the interactive picker and current ranked HUD behavior.

@@ -1,0 +1,104 @@
+from http.client import HTTPConnection
+import json
+from threading import Thread
+from time import perf_counter
+import unittest
+
+from companion.service import Feed, WEB_COMPANION_ORIGIN, make_server
+from companion.state import FIELDS, Reading
+
+READINGS = {field: Reading(value, 0.95) for field, value in zip(FIELDS, (42, 86, 6, "3-2"))}
+
+
+class FeedServerTests(unittest.TestCase):
+    def setUp(self):
+        self.feed = Feed()
+        self.server = make_server(self.feed, port=0)
+        worker = Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01})
+        worker.start()
+        self.addCleanup(worker.join)
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+
+    def request(self, method="GET", path="/state", headers=None):
+        connection = HTTPConnection("127.0.0.1", self.server.server_port, timeout=2)
+        try:
+            connection.request(method, path, headers=headers or {})
+            response = connection.getresponse()
+            return response.status, response.headers, response.read()
+        finally:
+            connection.close()
+
+    def test_feed_transitions_idle_live_stale_and_recovers(self):
+        idle = json.loads(self.request()[2])
+        self.assertEqual((idle["status"], idle["updatedAt"], idle["game"]), ("idle", None, None))
+
+        self.feed.set_capture("capturing")
+        self.feed.update(READINGS, perf_counter())
+        live = json.loads(self.request()[2])
+        self.assertEqual(live["status"], "live")
+        self.assertTrue(live["updatedAt"].endswith("Z"))
+        self.assertEqual(live["game"]["gold"], 42)
+        self.assertEqual(live["game"]["stage"], "3-2")
+        self.assertEqual(live["game"]["stageEstimate"], "3-2")
+        self.assertTrue(live["fields"]["hp"]["fresh"])
+
+        self.feed.update(dict.fromkeys(FIELDS, Reading()), perf_counter())
+        stale = json.loads(self.request()[2])
+        self.assertEqual((stale["status"], stale["game"]), ("stale", live["game"]))
+        self.assertFalse(stale["fields"]["hp"]["fresh"])
+
+        self.feed.update({**READINGS, "gold": Reading(0, 0.95), "hp": Reading()}, perf_counter())
+        recovered = json.loads(self.request()[2])
+        self.assertEqual(recovered["status"], "live")
+        self.assertEqual(recovered["game"]["gold"], 0)
+        self.assertIsNone(recovered["game"]["hp"])
+        self.assertFalse(recovered["fields"]["hp"]["fresh"])
+
+    def test_decline_stays_idle(self):
+        self.feed.set_capture("declined")
+        state = json.loads(self.request()[2])
+        self.assertEqual((state["status"], state["capture"], state["game"]), ("idle", "declined", None))
+
+    def test_snapshot_expires_even_if_the_capture_thread_stops(self):
+        from unittest.mock import patch
+
+        self.feed.set_capture("capturing")
+        now = perf_counter()
+        self.feed.update(READINGS, now)
+        with patch("companion.service.perf_counter", return_value=now + 3):
+            state = json.loads(self.request()[2])
+        self.assertEqual(state["status"], "stale")
+        self.assertFalse(state["fields"]["gold"]["fresh"])
+        self.assertEqual(state["ageMs"], 3000)
+
+    def test_status_page_and_cors_preflight(self):
+        status, headers, body = self.request(path="/")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Content-Type"], "text/html; charset=utf-8")
+        self.assertIn(b"Windows capture picker", body)
+
+        origin = {"Origin": WEB_COMPANION_ORIGIN}
+        status, headers, body = self.request("HEAD", headers=origin)
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b"")
+        self.assertEqual(headers["Access-Control-Allow-Origin"], WEB_COMPANION_ORIGIN)
+        self.assertEqual(headers["Cache-Control"], "no-store")
+
+        status, headers, _ = self.request("OPTIONS", headers={
+            **origin, "Access-Control-Request-Method": "GET",
+            "Access-Control-Request-Private-Network": "true",
+        })
+        self.assertEqual(status, 204)
+        self.assertEqual(headers["Access-Control-Allow-Private-Network"], "true")
+
+    def test_other_origins_cannot_read_the_feed_in_a_browser(self):
+        origin = {"Origin": "https://example.org"}
+        self.assertIsNone(self.request(headers=origin)[1]["Access-Control-Allow-Origin"])
+        status, _, _ = self.request("OPTIONS", headers={
+            **origin, "Access-Control-Request-Method": "GET"
+        })
+        self.assertEqual(status, 403)
+
+    def test_reject_unexpected_host(self):
+        self.assertEqual(self.request(headers={"Host": "example.org"})[0], 403)

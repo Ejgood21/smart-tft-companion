@@ -1,0 +1,66 @@
+name: Windows executable
+
+on:
+  push:
+    branches: [main, slice-2/screen-capture-feed]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/build/vcpkg-cache
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+          architecture: x64
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Build the Windows Graphics Capture helper
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build | Out-Null
+          cl /nologo /std:c++20 /EHsc /MT /O2 /Febuild/tft-capture.exe /Fobuild/ native/capture.cpp d3d11.lib dxgi.lib windowsapp.lib user32.lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          build/tft-capture.exe --self-test
+      - uses: actions/cache@v4
+        with:
+          path: build/vcpkg-cache
+          key: tesseract-static-${{ runner.os }}-v1
+      - name: Prepare offline OCR
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build/ocr/tessdata, build/ocr/licenses, $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
+          & "$env:VCPKG_INSTALLATION_ROOT/vcpkg.exe" install 'tesseract[core]:x64-windows-static' "--x-install-root=$pwd/build/vcpkg" --clean-after-build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $installed = "build/vcpkg/x64-windows-static"
+          Copy-Item "$installed/tools/tesseract/tesseract.exe" build/ocr
+          Get-ChildItem "$installed/share" -Directory | ForEach-Object {
+            if (Test-Path "$($_.FullName)/copyright") {
+              Copy-Item "$($_.FullName)/copyright" "build/ocr/licenses/$($_.Name).txt"
+            }
+          }
+          $model = 'https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/87416418657359cb625c412a48b6e1d6d41c29bd'
+          Invoke-WebRequest "$model/eng.traineddata" -OutFile 'build/ocr/tessdata/eng.traineddata'
+          Invoke-WebRequest "$model/LICENSE" -OutFile 'build/ocr/licenses/tessdata-fast.txt'
+          build/ocr/tesseract.exe --version
+          python -m pip install -r requirements-build.txt
+      - name: Run tests and the labeled screenshot benchmark
+        run: python -m unittest discover -s tests -v
+      - name: Build one-file executable
+        run: |
+          python -m PyInstaller --noconfirm --onefile --name smart-tft-companion --add-data "companion/status.html:companion" --add-binary "build/tft-capture.exe:capture" --add-binary "build/ocr/tesseract.exe:ocr" --add-data "build/ocr/tessdata:ocr/tessdata" --add-data "build/ocr/licenses:ocr/licenses" companion/__main__.py
+      - name: Smoke test the packaged app
+        run: python tests/smoke.py dist/smart-tft-companion.exe
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Smart TFT Companion Windows x64
+          path: dist/smart-tft-companion.exe
+          if-no-files-found: error

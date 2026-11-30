@@ -1,0 +1,92 @@
+[
+  {
+    "image": "standard.png",
+    "resolution": [
+      1920,
+      1080
+    ],
+    "displayScaleProfile": "100%",
+    "ui": "default bottom bar",
+    "expected": {
+      "gold": 42,
+      "hp": 86,
+      "level": 6,
+      "stage": "3-2"
+    }
+  },
+  {
+    "image": "compact.png",
+    "resolution": [
+      1280,
+      720
+    ],
+    "displayScaleProfile": "100%",
+    "ui": "compact HUD",
+    "expected": {
+      "gold": 8,
+      "hp": 57,
+      "level": 4,
+      "stage": "2-4"
+    }
+  },
+  {
+    "image": "shifted.png",
+    "resolution": [
+      2560,
+      1440
+    ],
+    "displayScaleProfile": "125%",
+    "ui": "bottom bar shifted",
+    "expected": {
+      "gold": 105,
+      "hp": 21,
+      "level": 9,
+      "stage": "5-3"
+    }
+  },
+  {
+    "image": "large.png",
+    "resolution": [
+      3840,
+      2160
+    ],
+    "displayScaleProfile": "150%",
+    "ui": "large HUD",
+    "expected": {
+      "gold": 0,
+      "hp": 100,
+      "level": 10,
+      "stage": "6-1"
+    }
+  },
+  {
+    "image": "occluded.png",
+    "resolution": [
+      1920,
+      1080
+    ],
+    "displayScaleProfile": "100%",
+    "ui": "hidden gold and ambiguous HP",
+    "expected": {
+      "gold": null,
+      "hp": null,
+      "level": 7,
+      "stage": "4-7"
+    }
+  },
+  {
+    "image": "lobby.png",
+    "resolution": [
+      1920,
+      1080
+    ],
+    "displayScaleProfile": "100%",
+    "ui": "no in-match HUD",
+    "expected": {
+      "gold": null,
+      "hp": null,
+      "level": null,
+      "stage": null
+    }
+  }
+]
