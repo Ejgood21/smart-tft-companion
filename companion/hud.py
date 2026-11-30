@@ -150,8 +150,9 @@ class HudReader:
         center_y = round(anchor.y + anchor.height / 2)
         start = round(anchor.x + 656)
         box = (start, center_y - 16, start + 99, center_y + 17)
-        for psm, chars, threshold in ((7, "0123456789", 175), (11, None, None)):
-            words = self.ocr.words(im, box, psm, chars, threshold)
+        tight = (start + 17, center_y - 15, start + 86, center_y + 16)
+        for region, threshold in ((box, 175), (tight, 165)):
+            words = self.ocr.words(im, region, psm=7, chars="0123456789", threshold=threshold)
             reading = unique([
                 Reading(int(word.text), word.confidence)
                 for word in words if word.text.isascii() and word.text.isdigit() and

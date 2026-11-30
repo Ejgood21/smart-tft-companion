@@ -15,7 +15,7 @@
 #include <io.h>
 
 using namespace winrt;
-using namespace winrt::Windows::Graphics;
+using winrt::Windows::Graphics::SizeInt32;
 using namespace winrt::Windows::Graphics::Capture;
 using namespace winrt::Windows::Graphics::DirectX;
 using namespace winrt::Windows::Graphics::DirectX::Direct3D11;
@@ -33,7 +33,7 @@ bool parent_connected() {
     return PeekNamedPipe(GetStdHandle(STD_INPUT_HANDLE), nullptr, 0, nullptr, nullptr, nullptr);
 }
 
-struct Capture {
+struct CaptureController {
     HWND window{};
     GraphicsCaptureItem item{nullptr};
     Direct3D11CaptureFramePool pool{nullptr};
@@ -45,7 +45,7 @@ struct Capture {
     SizeInt32 size{};
     event_token closed_token{};
 
-    ~Capture() {
+    ~CaptureController() {
         if (item && closed_token.value) item.Closed(closed_token);
         if (session) session.Close();
         if (pool) pool.Close();
@@ -129,7 +129,7 @@ struct Capture {
     }
 };
 
-fire_and_forget pick(Capture& capture) {
+fire_and_forget pick(CaptureController& capture) {
     try {
         if (!GraphicsCaptureSession::IsSupported()) {
             report("UNSUPPORTED");
@@ -154,7 +154,7 @@ fire_and_forget pick(Capture& capture) {
 }
 
 LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM word, LPARAM parameter) {
-    auto capture = reinterpret_cast<Capture*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    auto capture = reinterpret_cast<CaptureController*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     if (message == WM_TIMER && capture) {
         if (!parent_connected()) {
             DestroyWindow(hwnd);
@@ -187,7 +187,7 @@ int wmain(int argc, wchar_t* argv[]) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     try {
         init_apartment(apartment_type::single_threaded);
-        Capture capture;
+        CaptureController controller;
         auto instance = GetModuleHandleW(nullptr);
         WNDCLASSW window_class{};
         window_class.lpfnWndProc = window_proc;
@@ -195,16 +195,16 @@ int wmain(int argc, wchar_t* argv[]) {
         window_class.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
         window_class.lpszClassName = L"SmartTFTCaptureOwner";
         check_bool(RegisterClassW(&window_class));
-        capture.window = CreateWindowExW(0, window_class.lpszClassName, L"Choose your TFT window",
+        controller.window = CreateWindowExW(0, window_class.lpszClassName, L"Choose your TFT window",
             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, CW_USEDEFAULT, CW_USEDEFAULT, 400, 100,
             nullptr, nullptr, instance, nullptr);
-        check_bool(capture.window != nullptr);
-        SetWindowLongPtrW(capture.window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&capture));
-        check_bool(SetTimer(capture.window, capture_timer, 650, nullptr));
-        ShowWindow(capture.window, SW_SHOW);
-        SetForegroundWindow(capture.window);
+        check_bool(controller.window != nullptr);
+        SetWindowLongPtrW(controller.window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&controller));
+        check_bool(SetTimer(controller.window, capture_timer, 650, nullptr));
+        ShowWindow(controller.window, SW_SHOW);
+        SetForegroundWindow(controller.window);
         report("PICKING");
-        pick(capture);
+        pick(controller);
 
         MSG message{};
         while (GetMessageW(&message, nullptr, 0, 0) > 0) {

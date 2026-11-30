@@ -4,8 +4,8 @@ A Windows companion that reads your visible Teamfight Tactics HUD and serves you
 
 ## Test in a ranked match on Windows
 
-1. Download the **Smart TFT Companion Windows x64** artifact from a successful **Windows executable** workflow and unzip it. Double-click `smart-tft-companion.exe`. The executable bundles its OCR engine and model.
-2. Start a ranked match. Use 16:9 borderless windowed mode with the English HUD visible and start the companion once the game window is available. In the Windows picker, select the **TFT game window**. Windows can also list monitors in this picker. Selecting the game window keeps the capture focused on TFT.
+1. Download the **Smart TFT Companion Windows x64** artifact from a successful **Windows executable** workflow and unzip it. The executable bundles its OCR engine and model.
+2. Start a ranked match. Use 16:9 borderless windowed mode with the English HUD visible. Double-click `smart-tft-companion.exe` once the game window is available. In the Windows picker, select the **TFT game window**. Windows can also list monitors in this picker. Selecting the game window keeps the capture focused on TFT.
 3. Open the [local status page](http://127.0.0.1:8765/) and check the four values against the HUD at round 1-3. Compare gold after a buy, level after levelling, HP after taking damage, and stage after a round change. Allow two readable samples for a changed value to appear.
 4. Close the game window and verify that the page stops showing current readings. Reopen the companion and cancel the picker to verify the cancellation message. Close the companion window when finished.
 
