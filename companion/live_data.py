@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from http.client import HTTPException
 import json
 import re
 from threading import Event, Lock, Thread
@@ -162,7 +163,7 @@ class LiveCatalog:
     def refresh(self) -> None:
         try:
             catalog = self._load()
-        except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError):
+        except (OSError, HTTPException, ValueError, KeyError, TypeError, AttributeError, IndexError):
             with self._lock:
                 self._catalog, self._loaded_at, self._status = None, None, "unavailable"
             return

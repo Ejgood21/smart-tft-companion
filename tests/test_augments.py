@@ -1,5 +1,5 @@
 from dataclasses import replace
-from http.client import HTTPConnection
+from http.client import HTTPConnection, IncompleteRead
 import json
 from pathlib import Path
 from threading import Thread
@@ -87,7 +87,7 @@ class AugmentTests(unittest.TestCase):
 
             def __call__(self):
                 if self.broken:
-                    raise OSError("offline")
+                    raise IncompleteRead(b"truncated")
                 return catalog
         fetch = Source()
         now = [0]
