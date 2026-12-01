@@ -2,7 +2,7 @@ name: Windows executable
 
 on:
   push:
-    branches: [main, slice-2/screen-capture-feed]
+    branches: [main, slice-2/screen-capture-feed, slice-3/augment-auto-detect]
   pull_request:
   workflow_dispatch:
 

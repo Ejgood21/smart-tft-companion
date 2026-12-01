@@ -1,0 +1,216 @@
+from dataclasses import replace
+from http.client import HTTPConnection, IncompleteRead
+import json
+from pathlib import Path
+from threading import Thread
+from time import perf_counter
+import unittest
+
+from PIL import Image, ImageDraw, ImageFont
+
+from companion.augment_advice import MatchContext, evaluate, match_name, name_groups, recommend
+from companion.augment_capture import OfferReader, OfferReading
+from companion.capture import CaptureWorker
+from companion.hud import HudReader, Layout
+from companion.live_data import ACADEMY, METATFT, LiveCatalog, load_catalog
+from companion.service import Feed, make_server
+from companion.state import ConfirmReadings, FIELDS, Reading
+
+FIXTURES = Path(__file__).with_name("fixtures")
+
+
+def source_fixture():
+    return json.loads((FIXTURES / "augment_sources.json").read_text())
+
+
+def catalog_fixture():
+    source = source_fixture()
+    return load_catalog(lambda host, path, **query: source[path])
+
+
+def offer_frame(names, size=(1920, 1080), heading="Choose One"):
+    with Image.open(FIXTURES / "standard.png") as base:
+        frame = base.resize(size, Image.Resampling.BICUBIC).convert("RGB")
+    w, h = size
+    center = w / 2
+    scale = h / 1080
+    draw = ImageDraw.Draw(frame)
+    font = ImageFont.load_default(size=round(37 * scale))
+    title_font = ImageFont.load_default(size=round(25 * scale))
+    stage_font = ImageFont.load_default(size=round(24 * h / 1080))
+    xstage = round(792 * w / 1920)
+    draw.rectangle((xstage - 55, 0, xstage + 55, round(40 * scale)), fill=(27, 35, 42))
+    draw.text((xstage, round(18 * scale)), "2-1", font=stage_font, anchor="mm", fill="#f5f2e6")
+    draw.text((round(center), round(240 * scale)), heading, font=font, anchor="mm", fill="#f4e9c3")
+    for offset, name in zip((-340, 0, 340), names):
+        x = round(center + offset * scale)
+        draw.rectangle((x - round(143 * scale), round(320 * scale),
+                        x + round(143 * scale), round(760 * scale)), fill="#232d44", outline="#b08d55", width=2)
+        draw.text((x, round(472 * scale)), name, font=title_font, anchor="mm", fill="#f6efdf")
+        draw.text((x, round(552 * scale)), "Fixture description", font=title_font,
+                  anchor="mm", fill="#b6af9f")
+    return frame
+
+
+class AugmentTests(unittest.TestCase):
+    def test_name_matching_abstains_on_bad_reads_and_same_name_variants(self):
+        groups = name_groups(catalog_fixture(), "2-1")
+        for text, confidence, expected in (
+            (" LEVEL   UP! ", .92, "level"), ("Leve1 Up!", .94, "level"),
+            ("Tradc Seetor", .99, None), ("Leve1 Up!", .65, None),
+            ("Epoch", .99, None), ("Ep0ch", .99, None), ("Epoch+", .99, "epochplus"),
+            ("Spellcraft", .99, None), ("Final Stand", .99, None),
+        ):
+            with self.subTest(text=text, confidence=confidence):
+                matched = match_name(text, confidence, groups)
+                self.assertEqual(matched.id if matched else None, expected)
+
+    def test_live_fetch_is_set_specific_and_rejects_patch_mismatches(self):
+        source, calls = source_fixture(), []
+
+        def fetch(host, path, **query):
+            calls.append((host, path, query))
+            return source[path]
+
+        catalog = load_catalog(fetch)
+        self.assertEqual((catalog.game_set, catalog.patch), (18, "18.7"))
+        self.assertEqual({host for host, _, _ in calls}, {ACADEMY, METATFT})
+        self.assertIn((ACADEMY, "/api/tierlist/comps", {"set": 18}), calls)
+        source["/tft-stat-api/unit_detail_items"]["build_games"][0]["patch"] = "18.6"
+        with self.assertRaisesRegex(ValueError, "patches differ"):
+            load_catalog(fetch)
+
+    def test_metadata_failure_immediately_discards_previously_live_data(self):
+        catalog = catalog_fixture()
+        class Source:
+            broken = False
+
+            def __call__(self):
+                if self.broken:
+                    raise IncompleteRead(b"truncated")
+                return catalog
+        fetch = Source()
+        now = [0]
+        live = LiveCatalog(fetch, clock=lambda: now[0])
+        live.refresh()
+        self.assertEqual(live.read(), (catalog, "live"))
+        now[0] = 301
+        self.assertEqual(live.read(), (None, "unavailable"))
+        live.refresh()
+        fetch.broken = True
+        live.refresh()
+        self.assertEqual(live.read(), (None, "unavailable"))
+
+    def test_academy_precedence_and_selected_comp_change_the_pick(self):
+        catalog = catalog_fixture()
+        ctx = MatchContext("2-1", gold=8, hp=92, level=3)
+        ids = ("level", "trade", "gold")
+        any_comp = recommend(ids, catalog, ctx)
+        self.assertEqual([(r["action"], r["tier"]) for r in any_comp], [("take", "S"), ("skip", "S"), ("skip", "B")])
+        self.assertIn({"name": "High Tower Fast 9", "tier": "S"}, any_comp[0]["comps"])
+        with_comp = recommend(ids, catalog, ctx, catalog.comps[1])
+        self.assertEqual([r["action"] for r in with_comp], ["skip", "take", "skip"])
+        self.assertIn("Moon Reroll", with_comp[1]["reason"])
+        self.assertIn({"name": "Briar Reroll", "tier": "X"}, with_comp[1]["comps"])
+
+    def test_live_state_and_round_weigh_only_read_fields(self):
+        catalog = catalog_fixture()
+        gold = next(a for a in catalog.augments if a.id == "gold")
+        xp = next(a for a in catalog.augments if a.id == "level")
+        delayed = next(a for a in catalog.augments if a.id == "reserve")
+        self.assertEqual(evaluate(gold, {gold.id}, None, MatchContext("2-1", gold=8), catalog).points, 3)
+        self.assertEqual(evaluate(gold, {gold.id}, None, MatchContext("2-1"), catalog).points, 0)
+        self.assertEqual(evaluate(gold, {gold.id}, None, MatchContext("3-2", gold=15), catalog).points, 3)
+        self.assertEqual(evaluate(gold, {gold.id}, None, MatchContext("2-1", gold=15), catalog).points, 0)
+        self.assertEqual(evaluate(xp, {xp.id}, None, MatchContext("2-1", level=3), catalog).points, 2)
+        self.assertEqual(evaluate(delayed, {delayed.id}, None, MatchContext("2-1", hp=75), catalog).points, -3)
+        result = recommend(("gold", "combat", "reserve"), catalog, MatchContext("2-1", gold=30, hp=75), catalog.comps[1])
+        self.assertEqual([r["action"] for r in result], ["reroll", "take", "reroll"])
+        self.assertNotIn("win rate", json.dumps(result).lower())
+        without_alternatives = recommend(("gold", "combat", "reserve"), catalog, MatchContext("2-1", hp=75),
+                                         catalog.comps[1], frozenset({"trade", "alternate"}))
+        self.assertEqual([r["action"] for r in without_alternatives], ["skip", "take", "skip"])
+
+    def test_optional_opener_uses_matching_patch_only(self):
+        catalog = catalog_fixture()
+        comp = replace(catalog.comps[1], slug="set-18-solar-kayle", featured=None, listed=())
+        a = replace(catalog.augments[0], id="DA_PrismaticTicket")
+        ctx = MatchContext("2-1")
+        current = evaluate(a, {a.id}, comp, ctx, catalog)
+        opener = evaluate(a, {a.id}, comp, ctx, replace(catalog, patch="18.3b"))
+        self.assertEqual(opener.points, current.points + 2)
+        self.assertFalse(any("BunnyMuffins" in reason for reason in current.reasons))
+
+    def test_ocr_detects_three_aligned_titles_and_withholds_an_unread_slot(self):
+        reader = HudReader()
+        self.addCleanup(reader.close)
+        offers = OfferReader(reader.ocr)
+        catalog = catalog_fixture()
+        for size in ((1920, 1080), (3440, 1440)):
+            with self.subTest(size=size):
+                layout = Layout("full frame", (0, 0, *size))
+                frame = offer_frame(("Level Up!", "Trade Sector", "Windfall"), size)
+                parsed = offers.read(frame, layout, "2-1", catalog)
+                self.assertIsNotNone(parsed)
+                self.assertEqual(parsed.ids, ("level", "trade", "gold"))
+                unknown = offer_frame(("Level Up!", "Unreadable", "Windfall"), size)
+                self.assertEqual(offers.read(unknown, layout, "2-1", catalog).ids, ("level", None, "gold"))
+                closed = offer_frame(("Level Up!", "Trade Sector", "Windfall"), size, heading="Combat")
+                self.assertIsNone(offers.read(closed, layout, "2-1", catalog))
+
+    def test_capture_publishes_recommendation_on_first_offer_frame(self):
+        catalog = LiveCatalog(catalog_fixture)
+        catalog.refresh()
+        feed = Feed(catalog)
+        feed.set_capture("fixture")
+        worker = CaptureWorker(feed)
+        reader = HudReader()
+        self.addCleanup(reader.close)
+        worker.offer_reader = OfferReader(reader.ocr)
+        gate = ConfirmReadings()
+        frame = offer_frame(("Level Up!", "Trade Sector", "Windfall"))
+        worker.analyze(reader, gate, frame, perf_counter())
+        offers = feed.read()["augment"]
+        self.assertEqual(offers["stage"], "2-1")
+        self.assertEqual(offers["offers"][0]["action"], "take")
+
+    def test_offer_feed_and_comp_post_are_local_and_expire(self):
+        fixture = catalog_fixture()
+        live = LiveCatalog(lambda: fixture)
+        live.refresh()
+        feed = Feed(live)
+        feed.set_capture("capturing")
+        server = make_server(feed, port=0)
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": .01}, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        address = f"http://127.0.0.1:{server.server_port}"
+
+        def request(method, path, body=None, origin=None):
+            conn = HTTPConnection("127.0.0.1", server.server_port, timeout=3)
+            try:
+                headers = {} if origin is None else {"Origin": origin}
+                if body is not None:
+                    headers["Content-Type"] = "application/json"
+                conn.request(method, path, body=body, headers=headers)
+                res = conn.getresponse()
+                return res.status, res.read()
+            finally:
+                conn.close()
+
+        now = perf_counter()
+        readings = {field: Reading(value, .92) for field, value in zip(FIELDS, (8, 90, 3, "2-1"))}
+        offer = OfferReading("2-1", "18.7", ("level", "trade", "gold"))
+        feed.update(readings, now, offer=offer)
+        self.assertEqual(request("POST", "/comp", '{"id":"reroll"}', "https://ejgood21.github.io")[0], 403)
+        self.assertEqual(request("POST", "/comp", '{"id":"reroll"}', address)[0], 204)
+        body = json.loads(request("GET", "/state")[1])
+        self.assertEqual(body["augment"]["selectedComp"], "reroll")
+        self.assertEqual(body["augment"]["offers"][1]["action"], "take")
+        feed.update(readings, now - 3, offer=offer)
+        self.assertEqual(json.loads(request("GET", "/state")[1])["augment"]["offers"], [])
+        feed.update(readings, perf_counter())
+        self.assertEqual(json.loads(request("GET", "/state")[1])["augment"]["status"], "idle")
+        feed.update({**readings, "stage": Reading("1-2", .91)}, perf_counter())
+        self.assertIsNone(json.loads(request("GET", "/state")[1])["augment"]["selectedComp"])

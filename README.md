@@ -1,13 +1,14 @@
 # Smart TFT Companion
 
-A Windows companion that reads your visible Teamfight Tactics HUD and serves your gold, level, health, and stage to a local status page and JSON feed. It uses Windows Graphics Capture and offline OCR. The eventual web consumer is TFT Carousel in `Ejgood21/gaming-hub`.
+A standalone Windows companion that reads your Teamfight Tactics HUD and recommends which augment to take or reroll. It uses Windows Graphics Capture and local OCR. Its status page and JSON feed run on your PC. TFT Carousel in `Ejgood21/gaming-hub` is an independent app whose chooser informs this implementation.
 
 ## Test in a ranked match on Windows
 
-1. Download the **Smart TFT Companion Windows x64** artifact from a successful **Windows executable** workflow and unzip it. The executable bundles its OCR engine and model.
+1. Download the **Smart TFT Companion Windows x64** artifact from a successful **Windows executable** workflow on the Slice 3 PR and unzip it. The executable bundles its OCR engine and model.
 2. Start a ranked match with the English HUD visible. Keep your usual resolution, window mode, and HUD scale for the first test. Double-click `smart-tft-companion.exe` once the game window is available. In the Windows picker, select the **TFT game window** if it appears. If you select a monitor, keep TFT visible on that monitor and open the status page on another display if possible.
-3. Open the [local status page](http://127.0.0.1:8765/) and check the four values against the HUD at round 1-3. Compare gold after a buy, level after levelling, HP after taking damage, and stage after a round change. Allow two readable samples for a changed value to appear.
-4. During carousel, check that the page keeps the last confirmed values and marks hidden readings **Stale**. When the HUD returns, check that current readings resume without reopening the companion. Close the game window to verify that readings stop updating. Reopen the companion and cancel the picker to verify the cancellation message.
+3. Open the [local status page](http://127.0.0.1:8765/). Choose a **Planned comp** for the match or leave it on **Any comp**. The chooser is ready when the page says it is waiting for an augment choice. A failed live data check shows **Recommendations unavailable**.
+4. Open the offer screen at **2-1**. A pass means the three displayed names match the three visible cards in order without typing, each readable card has a TAKE, REROLL, or SKIP call with an S/A/B/X fit tier, and associated comps are named where a fit exists. After an in-game reroll, check that the replacement appears in the same slot. When the chooser closes, the recommendations should disappear. Repeat at 3-2 and 4-2 if possible.
+5. Compare gold, HP, level, and stage against the HUD. During carousel, last confirmed readings stay visible as **Stale** until the HUD is readable again.
 
 The page leaves a field blank until it confirms a value. When a confirmed field becomes unreadable or expires, the page holds its last confirmed value and marks it **Stale**. The [JSON feed](http://127.0.0.1:8765/state) reports per-field confidence, freshness, and the last confirmed value and time. See [architecture](docs/architecture.md) for the feed contract and verification.
 
@@ -17,7 +18,7 @@ The page leaves a field blank until it confirms a value. When a confirmed field 
 - If images arrive and OCR finds no values, check the frame size, viewport, crop coordinates, raw OCR text, and confidence in the diagnostics. If you chose a monitor, try reopening the companion and selecting the game window. Record the original picker selection before changing it.
 - For a follow-up, send the TFT resolution and window mode, in-game HUD scale (if shown), Windows display scaling, whether you selected a window or monitor, and the diagnostics JSON (linked on the page). Include a screenshot showing the full HUD during a round if you’re comfortable sharing it. Review the screenshot and OCR text for personal details before sharing.
 
-The app reads four HUD fields and needs no Riot API key, separate account, Overwolf, or paid service. It keeps screen frames in memory and does not access game memory, capture augment offers, or analyze the shop, board, bench, or items.
+The app keeps game pixels and OCR on the machine. It reads public HTTPS data from TFT Academy and MetaTFT to verify the patch and build the recommendations. It needs no account, API key, Overwolf, paid service, or runtime LLM. It reads the four HUD fields and augment offers for personal use. Shop, board, bench, and items remain outside its capture scope.
 
 ## Develop and verify
 
