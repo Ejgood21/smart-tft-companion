@@ -3,12 +3,32 @@ from pathlib import Path
 from time import perf_counter
 import unittest
 
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 
 from companion.capture import CaptureWorker, read_packet
 from companion.hud import HudReader
 from companion.service import Feed
 from companion.state import ConfirmReadings, Reading
+
+
+def ultrawide_ranked_frame(highlighted: tuple[int, ...]) -> Image.Image:
+    fixture = Path(__file__).with_name("fixtures") / "standard.png"
+    with Image.open(fixture) as source:
+        frame = source.resize((3440, 1440), Image.Resampling.BICUBIC).convert("RGB")
+    draw = ImageDraw.Draw(frame)
+    draw.rectangle((3110, 180, 3439, 1100), fill=(55, 58, 75))
+    for y, hp in [(265, 100), (371, 97), (480, 96), (585, 95), (692, 94), (807, 94), (916, 86), (1023, 91)]:
+        local = y in highlighted
+        radius = 50 if local else 36
+        outline = (245, 194, 55) if local else (190, 60, 54)
+        center = 3373 if local else 3388
+        badge = (3242, y - 21, 3342, y + 21) if local else (3302, y - 14, 3360, y + 14)
+        draw.rounded_rectangle(badge, radius=5, fill=(29, 32, 43), outline=(151, 111, 58), width=2)
+        draw.ellipse((center - radius, y - radius, center + radius, y + radius), fill=(62, 78, 104),
+                     outline=outline, width=8 if local else 5)
+        draw.text((3279 if local else 3321, y), str(hp), anchor="mm", fill=(248, 246, 235),
+                  font=ImageFont.load_default(size=34 if local else 19))
+    return frame
 
 
 class CaptureTests(unittest.TestCase):
@@ -38,6 +58,40 @@ class CaptureTests(unittest.TestCase):
         self.assertIsNone(gate.update({})["gold"].value)
         self.assertIsNone(gate.update({"gold": Reading(10, 0.97)})["gold"].value)
 
+    def test_confirmed_values_recover_after_one_short_miss_only(self):
+        gate = ConfirmReadings()
+        data = {"gold": Reading(19, 0.95), "level": Reading(4, 0.92), "stage": Reading("2-3", 0.96)}
+        self.assertIsNone(gate.update(data, 0.0)["gold"].value)
+        self.assertEqual(gate.update(data, 0.65)["gold"].value, 19)
+        missed = gate.update({"stage": data["stage"]}, 1.3)
+        self.assertIsNone(missed["gold"].value)
+        self.assertEqual(missed["stage"].value, "2-3")
+        self.assertEqual(gate.update(data, 1.95)["gold"].value, 19)
+        self.assertIsNone(gate.update({}, 2.6)["gold"].value)
+        self.assertIsNone(gate.update(data, 4.55)["gold"].value)
+
+        changed = {**data, "gold": Reading(28, 0.97)}
+        self.assertEqual(gate.update(data, 5.2)["gold"].value, 19)
+        gate.update({}, 5.85)
+        self.assertIsNone(gate.update(changed, 6.5)["gold"].value)
+        self.assertEqual(gate.update(changed, 7.15)["gold"].value, 28)
+
+    def test_hp_ocr_reads_only_the_highlighted_row_and_rejects_ambiguity(self):
+        reader = HudReader()
+        self.addCleanup(reader.close)
+        for rows, expected in [((916,), 86), ((480,), 96), ((), None), ((480, 916), None)]:
+            with self.subTest(rows=rows):
+                observation = reader.observe(ultrawide_ranked_frame(rows))
+                attempts = observation.attempts["hp"]
+                self.assertEqual(observation.readings["hp"].value, expected, attempts)
+                if expected is None:
+                    self.assertTrue(all("psm" not in crop for crop in attempts))
+                else:
+                    for crop in attempts:
+                        left, top, right, bottom = crop["region"]
+                        self.assertTrue(left < 3279 < right < 3345, crop)
+                        self.assertTrue(rows[0] - 37 <= top < rows[0] < bottom <= rows[0] + 41, crop)
+
     def test_ultrawide_feed_keeps_last_values_while_hud_is_hidden_and_recovers(self):
         feed = Feed()
         feed.set_capture("capturing")
@@ -45,10 +99,8 @@ class CaptureTests(unittest.TestCase):
         reader = HudReader()
         self.addCleanup(reader.close)
         gate = ConfirmReadings()
-        fixture_dir = Path(__file__).with_name("fixtures")
         frame_size = (3440, 1440)
-        with Image.open(fixture_dir / "standard.png") as source:
-            in_match = source.resize(frame_size, Image.Resampling.BICUBIC)
+        in_match = ultrawide_ranked_frame((916,))
         hidden_hud = Image.new("RGB", frame_size, (45, 55, 65))
 
         def analyze(frame):
@@ -60,6 +112,10 @@ class CaptureTests(unittest.TestCase):
         live = analyze(in_match)
         expected = {"gold": 42, "hp": 86, "level": 6, "stage": "3-2"}
         self.assertEqual({field: live["game"][field] for field in expected}, expected)
+        isolated_miss = analyze(hidden_hud)
+        self.assertEqual(isolated_miss["status"], "stale")
+        live = analyze(in_match)
+        self.assertEqual(live["status"], "live")
         for _ in range(3):
             stale = analyze(hidden_hud)
             self.assertEqual((stale["status"], stale["capture"]), ("stale", "capturing"))

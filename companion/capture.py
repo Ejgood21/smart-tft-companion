@@ -11,8 +11,8 @@ from typing import BinaryIO
 from PIL import Image
 
 from .hud import HudReader, Layout, ROOT
-from .service import CaptureStatus, FRESH_SECONDS, Feed
-from .state import ConfirmReadings
+from .service import CaptureStatus, Feed
+from .state import FRESH_SECONDS, ConfirmReadings
 
 MAX_PIXELS = 16_000_000
 STATUSES: dict[bytes, CaptureStatus] = {
@@ -83,16 +83,18 @@ class CaptureWorker:
 
     def analyze(self, reader: HudReader, confirmed: ConfirmReadings, image: Image.Image, timestamp: float) -> None:
         observation = reader.observe(image)
-        if observation.layout != self.last_layout:
-            confirmed.previous.clear()
+        layout_changed = observation.layout != self.last_layout
+        if layout_changed:
+            confirmed.reset()
         self.last_layout = observation.layout
-        readings = confirmed.update(observation.readings)
+        readings = confirmed.update(observation.readings, timestamp)
         if perf_counter() - timestamp >= FRESH_SECONDS:
-            confirmed.previous.clear()
+            confirmed.reset()
         self.feed.update(readings, timestamp, {
             "frameSize": image.size,
             "layout": observation.layout.name,
             "viewport": observation.layout.viewport,
+            "layoutChanged": layout_changed,
             "hudScaleTried": observation.layout.scale,
             "missingAnchors": observation.missing_anchors,
             "candidates": {field: reading.value for field, reading in observation.readings.items()},
@@ -158,10 +160,10 @@ class CaptureWorker:
                     if timestamp <= last_timestamp or not 0 <= age < FRESH_SECONDS:
                         reason = "Frame timestamp did not advance" if timestamp <= last_timestamp else f"Frame timestamp outside freshness window ({round(age * 1000)} ms old)"
                         self.feed.frame_skipped(reason)
-                        confirmed.previous.clear()
+                        confirmed.reset()
                         continue
                     if timestamp - last_timestamp > FRESH_SECONDS:
-                        confirmed.previous.clear()
+                        confirmed.reset()
                     last_timestamp = timestamp
                     self.analyze(reader, confirmed, image, timestamp)
             finally:

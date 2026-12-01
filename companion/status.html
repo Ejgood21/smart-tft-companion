@@ -86,6 +86,7 @@
       if (!attempt) return;
       const lines = [attempt.layout + ` [${attempt.viewport.join(", ")}] at ${Math.round(attempt.hudScaleTried * 100)}% HUD scale`,
         `Frame ${attempt.frameSize.join(" × ")}, ${attempt.frameAgeAtCompletionMs} ms old when OCR completed.`, ""];
+      if (attempt.layoutChanged) lines.push("Capture layout changed. Frame agreement restarted.", "");
       for (const field of fields) {
         const candidate = attempt.candidates[field];
         const outcome = candidate == null ? "no accepted value" :
@@ -95,7 +96,8 @@
         for (const crop of attempt.attempts[field]) {
           const words = crop.words.map(word => `${JSON.stringify(word.text)} ${Math.round(word.confidence * 100)}%`);
           const mode = crop.threshold == null ? "automatic contrast" : `threshold ${crop.threshold}`;
-          lines.push(`  [${crop.region.join(", ")}] (${mode}, PSM ${crop.psm}) · ` +
+          const method = crop.psm == null ? crop.preprocessing : [crop.preprocessing, mode, `PSM ${crop.psm}`].filter(Boolean).join(", ");
+          lines.push(`  [${crop.region.join(", ")}] (${method}) · ` +
             (crop.error ?? (words.length ? words.join(", ") : "no OCR text")));
         }
       }

@@ -8,13 +8,12 @@ from threading import Lock
 from time import perf_counter
 from typing import Literal
 
-from .state import FIELDS, Field, Reading, Value, game_state
+from .state import FIELDS, FRESH_SECONDS, Field, Reading, Value, game_state
 
 LOOPBACK = "127.0.0.1"
 FEED_PORT = 8765
 WEB_COMPANION_ORIGIN = "https://ejgood21.github.io"
 STATUS_PAGE = Path(__file__).with_name("status.html")
-FRESH_SECONDS = 2.5
 
 type CaptureStatus = Literal["picking", "capturing", "declined", "ended", "error", "unsupported", "fixture"]
 
