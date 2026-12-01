@@ -1,0 +1,54 @@
+"""Verify the normal localhost entry point against the packaged OCR pipeline."""
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+from time import monotonic, sleep
+from urllib.request import urlopen
+
+ADDRESS = "http://127.0.0.1:8765"
+FIXTURE = Path(__file__).with_name("fixtures") / "standard.png"
+
+
+def main(command):
+    app = subprocess.Popen([*command, "--fixture", str(FIXTURE.resolve())])
+    try:
+        deadline = monotonic() + 30
+        state = None
+        while monotonic() < deadline:
+            if app.poll() is not None:
+                raise RuntimeError(f"Companion exited with code {app.returncode}")
+            try:
+                with urlopen(ADDRESS + "/state", timeout=1) as response:
+                    state = json.load(response)
+                if state["status"] == "live":
+                    break
+            except OSError:
+                pass
+            sleep(0.2)
+        assert state and state["status"] == "live", state
+        assert state["source"] == "fixture", state
+        expected = {"gold": 42, "level": 6, "hp": 86, "stage": "3-2"}
+        assert {field: state["game"][field] for field in expected} == expected, state
+        assert all(state["fields"][field]["fresh"] for field in ("gold", "level", "hp", "stage")), state
+        assert {field: state["fields"][field]["lastKnown"]["value"] for field in expected} == expected, state
+        with urlopen(ADDRESS, timeout=2) as response:
+            assert b"Capture and OCR diagnostics" in response.read()
+        with urlopen(ADDRESS + "/diagnostics", timeout=2) as response:
+            diagnostics = json.load(response)
+        assert diagnostics["framesReceived"] >= diagnostics["framesAnalyzed"] >= 2, diagnostics
+        assert diagnostics["frameSize"] == [1920, 1080], diagnostics
+        assert all(diagnostics["lastAttempt"]["attempts"][field] for field in expected), diagnostics
+        print(json.dumps(state, indent=2))
+    finally:
+        if app.poll() is None:
+            if sys.platform == "win32":
+                subprocess.run(["taskkill", "/PID", str(app.pid), "/T", "/F"], check=False)
+            else:
+                app.terminate()
+        app.wait(timeout=10)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

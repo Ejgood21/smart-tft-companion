@@ -1,0 +1,1 @@
+"""Smart TFT Companion."""
