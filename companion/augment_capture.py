@@ -6,9 +6,10 @@ from subprocess import SubprocessError
 
 from PIL import Image
 
-from .augment_advice import match_name, name_groups, normalize_name
+from .augment_advice import match_name, name_groups
 from .hud import Layout, Tesseract, Word
 from .live_data import Catalog
+from .ocr_names import normalize_name
 
 HEADINGS = ("chooseone", "selectanaugment", "chooseanaugment", "chooseyouraugment")
 
