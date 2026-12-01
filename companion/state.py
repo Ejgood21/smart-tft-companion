@@ -38,17 +38,18 @@ class Vote:
 class ConfirmReadings:
     """Require two agreeing frames for new values and reacquire after one miss."""
 
-    def __init__(self) -> None:
-        self._votes: dict[Field, Vote] = {}
+    def __init__(self, fields: tuple[str, ...] = FIELDS) -> None:
+        self._fields = fields
+        self._votes: dict[str, Vote] = {}
 
     def reset(self) -> None:
         self._votes.clear()
 
-    def update(self, readings: dict[Field, Reading], captured: float | None = None) -> dict[Field, Reading]:
+    def update(self, readings: dict[str, Reading], captured: float | None = None) -> dict[str, Reading]:
         if captured is None:
             captured = perf_counter()
         confirmed = {}
-        for field in FIELDS:
+        for field in self._fields:
             current = readings.get(field, Reading())
             vote = self._votes.get(field)
             if vote and not 0 <= captured - vote.captured < FRESH_SECONDS:

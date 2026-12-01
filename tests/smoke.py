@@ -30,6 +30,9 @@ def main(command):
         assert state and state["status"] == "live", state
         assert state["source"] == "fixture", state
         assert state["augment"]["offers"] == [], state
+        assert state["shop"]["status"] == "unavailable", state
+        slots = state["shop"]["slots"]
+        assert len(slots) == 5 and all(not slot["fresh"] and slot["name"] is None for slot in slots), state
         expected = {"gold": 42, "level": 6, "hp": 86, "stage": "3-2"}
         assert {field: state["game"][field] for field in expected} == expected, state
         assert all(state["fields"][field]["fresh"] for field in ("gold", "level", "hp", "stage")), state
@@ -37,6 +40,7 @@ def main(command):
         with urlopen(ADDRESS, timeout=2) as response:
             page = response.read()
             assert b"Capture and OCR diagnostics" in page and b"Augment offers" in page
+            assert b'id="shop-slots"' in page
         with urlopen(ADDRESS + "/diagnostics", timeout=2) as response:
             diagnostics = json.load(response)
         assert diagnostics["framesReceived"] >= diagnostics["framesAnalyzed"] >= 2, diagnostics

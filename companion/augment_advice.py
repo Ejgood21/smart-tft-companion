@@ -3,9 +3,9 @@
 from collections import Counter
 from dataclasses import dataclass
 import re
-import unicodedata
 
 from .live_data import COMP_TIERS, Augment, Catalog, Comp
+from .ocr_names import glyph_key, normalize_name, single_glyph_change
 
 OFFER_STAGES = ("2-1", "3-2", "4-2")
 
@@ -24,13 +24,6 @@ REROLLS = re.compile(r"shop rerolls?|shop refresh(?:es)?|free rerolls?|duplicato
 DELAYED = re.compile(r"after (?:\d+|every)|next \d+ rounds|every \d+ player|hatches in|reach level", re.I)
 COMBAT = re.compile(r"\b(?:armor|magic resist|durability|max health|ability power|attack damage|attack speed|damage amp)\b", re.I)
 CONDITIONAL_EQUIPMENT = re.compile(r"\bholders? of\b|\bequipped\b|\bwith (?:an? |\d+ )?(?:items?|components?)\b", re.I)
-GLYPH_FOLD = str.maketrans({"0": "o", "1": "i", "l": "i", "5": "s", "8": "b"})
-
-
-def normalize_name(text: str) -> str:
-    text = unicodedata.normalize("NFKD", text.casefold())
-    # Preserve + and numbers. Both distinguish effects in the catalog.
-    return "".join(ch for ch in text if ch.isascii() and (ch.isalnum() or ch == "+"))
 
 
 def eligible(augment: Augment, stage: str) -> bool:
@@ -48,12 +41,6 @@ def name_groups(catalog: Catalog, stage: str) -> dict[str, list[Augment]]:
 def same_effect(rows: list[Augment]) -> Augment | None:
     effects = {(a.rarity, " ".join(a.description.casefold().split())) for a in rows}
     return rows[0] if len(effects) == 1 else None
-
-
-def glyph_key(value: str) -> str:
-    tail = re.search(r"(?:\+{1,2}|iii|ii|iv|[0-9]+)$", value)
-    end = tail.start() if tail else len(value)
-    return value[:end].translate(GLYPH_FOLD).replace("rn", "m").replace("vv", "w") + value[end:]
 
 
 def has_longer_variant(name: str, groups: dict[str, list[Augment]]) -> bool:
@@ -87,17 +74,7 @@ def match_name(text: str, confidence: float, groups: dict[str, list[Augment]]) -
     name = possible[0]
     if has_longer_variant(name, groups):
         return None
-    # A single glyph group may change length by one (rn/m or vv/w).
-    start = 0
-    while start < min(len(name), len(key)) and name[start] == key[start]:
-        start += 1
-    end = 0
-    while end < min(len(name), len(key)) - start and name[-end - 1] == key[-end - 1]:
-        end += 1
-    left = name[start:len(name) - end]
-    right = key[start:len(key) - end]
-    one_glyph = (len(left) == len(right) == 1 or {left, right} in ({"rn", "m"}, {"vv", "w"}))
-    return same_effect(groups[name]) if one_glyph else None
+    return same_effect(groups[name]) if single_glyph_change(name, key) else None
 
 
 @dataclass(frozen=True)
