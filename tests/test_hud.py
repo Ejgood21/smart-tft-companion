@@ -3,14 +3,47 @@ from pathlib import Path
 from time import perf_counter
 import unittest
 
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 
-from companion.hud import HudReader, MIN_CONFIDENCE
+from companion.hud import HudReader, HudView, Layout, MIN_CONFIDENCE
+from companion.state import ConfirmReadings
 
 FIXTURE_DIRECTORY = Path(__file__).with_name("fixtures")
 
 
 class HudTests(unittest.TestCase):
+    def test_ultrawide_gold_uses_center_badge_and_ignores_streak(self):
+        frame = Image.new("RGB", (3440, 1440), (37, 47, 61))
+        draw = ImageDraw.Draw(frame)
+        font = ImageFont.load_default(size=27)
+        draw.rounded_rectangle((880, 1161, 1170, 1212), radius=5, fill=(24, 29, 33))
+        draw.text((902, 1187), "Lvl. 3", anchor="lm", fill=(242, 237, 229), font=font)
+        draw.text((1090, 1190), "4/6", anchor="mm", fill=(183, 202, 200), font=ImageFont.load_default(size=21))
+        draw.rounded_rectangle((1690, 1165, 1895, 1212), radius=8, fill=(26, 30, 32), outline=(114, 81, 43), width=3)
+        draw.ellipse((1768, 1181, 1790, 1196), fill=(216, 173, 93))
+        draw.rounded_rectangle((1908, 1166, 1984, 1212), radius=6, fill=(26, 30, 32))
+        draw.text((1950, 1188), "2", anchor="mm", fill=(231, 221, 190), font=font)
+
+        reader = HudReader()
+        self.addCleanup(reader.close)
+        for layout in (Layout("Full frame", (0, 0, 3440, 1440)),
+                       Layout("Centered 16:9 viewport", (440, 0, 3000, 1440), 1.15)):
+            with self.subTest(layout=layout):
+                confirmed = ConfirmReadings()
+                for offset in (0, 2, -2):
+                    sample = frame.copy()
+                    ImageDraw.Draw(sample).text((1816 + offset, 1188), "47", anchor="mm", fill=(239, 234, 210),
+                                                font=ImageFont.load_default(size=29))
+                    view = HudView(sample, layout, reader.ocr)
+                    _, anchor, _ = reader.read_level(view)
+                    self.assertIsNotNone(anchor, view.attempts["level"])
+                    gold = reader.read_gold(view, anchor)
+                    self.assertEqual(gold.value, 47, view.attempts["gold"])
+                    self.assertEqual(confirmed.update({"gold": gold})["gold"].value, None if offset == 0 else 47)
+                    self.assertTrue(all(crop["region"][2] < 1950 for crop in view.attempts["gold"]))
+                without_gold = HudView(frame, layout, reader.ocr)
+                self.assertIsNone(reader.read_gold(without_gold, anchor).value, without_gold.attempts["gold"])
+
     def test_non_widescreen_capture_and_padded_viewport(self):
         with Image.open(FIXTURE_DIRECTORY / "standard.png") as source:
             padded = Image.new("RGB", (2560, 1080))

@@ -124,10 +124,12 @@ class HudView:
         return im.resize((right - left, bottom - top), Image.Resampling.BILINEAR, box=region)
 
     def words(self, field: Field, box: Box, psm: int = 11, chars: str | None = None,
-              threshold: int | None = None, *, right_edge: bool = False, white_text: bool = False) -> list[Word]:
+              threshold: int | None = None, *, right_edge: bool = False, white_text: bool = False,
+              native_pixels: bool = False) -> list[Word]:
         left, top, right, bottom = box
         im, region, source = self.regions(field, box, right_edge)
-        attempt = {"region": [round(pos) for pos in source], "psm": psm, "threshold": threshold, "words": []}
+        frame_box = tuple(round(pos) for pos in source)
+        attempt = {"region": list(frame_box), "psm": psm, "threshold": threshold, "words": []}
         if white_text:
             attempt["preprocessing"] = "white text"
         self.attempts[field].append(attempt)
@@ -135,8 +137,17 @@ class HudView:
         if source[0] < x0 or source[1] < y0 or source[2] > x1 or source[3] > y1:
             attempt["error"] = "Region extends outside the viewport"
             return []
+        if native_pixels and (frame_box[0] >= frame_box[2] or frame_box[1] >= frame_box[3]):
+            attempt["error"] = "Region is smaller than a captured pixel"
+            return []
         try:
-            if not right_edge and self.layout.scale == 1:
+            if native_pixels:
+                sx = (right - left) / (frame_box[2] - frame_box[0])
+                sy = (bottom - top) / (frame_box[3] - frame_box[1])
+                words = [Word(word.text, word.confidence, left + (word.x - frame_box[0]) * sx,
+                              top + (word.y - frame_box[1]) * sy, word.width * sx, word.height * sy)
+                         for word in self.ocr.words(self.frame, frame_box, psm, chars, threshold, white_text)]
+            elif not right_edge and self.layout.scale == 1:
                 words = self.ocr.words(im, box, psm, chars, threshold, white_text)
             else:
                 # Restore canonical crop size so glyph and anchor checks still use reference pixels.
@@ -361,6 +372,11 @@ class HudReader:
     def read_gold(self, view: HudView, anchor: Word) -> Reading:
         # Gold and the level label move together with the bottom bar.
         center_y = round(anchor.y + anchor.height / 2)
+        x0, y0, x1, y1 = view.layout.viewport
+        if (x1 - x0) / (y1 - y0) > 1.9 or (
+            view.layout.name == "Centered 16:9 viewport" and view.frame.width / view.frame.height > 1.9
+        ):
+            return self.read_ultrawide_gold(view, center_y)
         start = round(anchor.x + 656)
         box = (start, center_y - 16, start + 99, center_y + 17)
         tight = (start + 17, center_y - 15, start + 86, center_y + 16)
@@ -371,6 +387,25 @@ class HudReader:
                 for word in words if word.text.isascii() and word.text.isdigit() and
                 len(word.text) <= 3 and 9 <= word.height <= 31 and
                 anchor.x + 670 <= word.x and word.x + word.width < box[2]
+            ])
+            if reading.value is not None:
+                return reading
+        return reading
+
+    def read_ultrawide_gold(self, view: HudView, center_y: int) -> Reading:
+        # Horizontal HUD gaps do not stretch with an ultrawide viewport. Use the screen
+        # center for the gold badge and the level label only for its height.
+        x0, y0, x1, y1 = view.layout.viewport
+        ref_width, ref_height = REFERENCE_SIZE
+        aspect_correction = (y1 - y0) / ref_height * ref_width / (x1 - x0)
+        left, right = (round(ref_width / 2 + offset * aspect_correction) for offset in (16, 108))
+        box = (left, center_y - 20, right, center_y + 21)
+        for threshold in (158, 180):
+            words = view.words("gold", box, 7, "0123456789", threshold, white_text=True, native_pixels=True)
+            reading = unique([
+                Reading(int(word.text), word.confidence)
+                for word in words if word.text.isascii() and word.text.isdigit() and len(word.text) <= 3
+                and 9 <= word.height <= 31 and left + 2 <= word.x and word.x + word.width <= right - 2
             ])
             if reading.value is not None:
                 return reading
