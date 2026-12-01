@@ -47,6 +47,14 @@
     .shop-cost, .shop-action { display: block; }
     [data-action="buy"] .shop-action { color: #8ee5b9; }
     [data-action="unaffordable"] .shop-action, [data-action="gold-unread"] .shop-action { color: #f4c477; }
+    [data-action="buy"][data-priority="upgrade"] .shop-priority { color: #8ee5b9; font-weight: 650; }
+    #roster-units { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: .6rem; }
+    #roster-units article { padding: .65rem; border-left: 3px solid #ba8766; border-radius: .4rem; background: #1a2334; }
+    #roster-units article[data-stars="2"] { border-color: #9ed6ef; }
+    #roster-units article[data-stars="3"] { border-color: #f4c477; }
+    #roster-units h3 { margin: 0; font-size: 1rem; }
+    #roster-units small { display: block; }
+    #roster-units[data-stale="true"] { color: #f4c477; }
     @media (max-width: 600px) { #augment-offers { grid-template-columns: 1fr; } }
   </style>
 </head>
@@ -73,6 +81,15 @@
       <p id="shop-status" role="status">Waiting for shop readings…</p>
       <div id="shop-slots"></div>
     </section>
+    <section aria-labelledby="roster-title">
+      <div class="shop-head">
+        <h2 id="roster-title">Board and bench</h2>
+        <small id="roster-comp"></small>
+      </div>
+      <p id="roster-status" role="status">Waiting for board readings…</p>
+      <div id="roster-units"></div>
+      <p id="roster-traits"></p>
+    </section>
     <dl>
       <div><dt>Gold</dt><dd id="gold" aria-describedby="gold-detail">—</dd><small id="gold-detail"></small></div>
       <div><dt>HP</dt><dd id="hp" aria-describedby="hp-detail">—</dd><small id="hp-detail"></small></div>
@@ -95,6 +112,7 @@
     let compOptions = "";
     let offerCards = "";
     let shopCards = "";
+    let rosterCards = "";
     let savingComp = false;
     const messages = {
       picking: "Choose your TFT game window in the Windows capture picker.",
@@ -249,6 +267,7 @@
       const cards = (shop?.slots ?? []).map(slot => {
         const card = document.createElement("article");
         if (slot.action) card.dataset.action = slot.action;
+        if (slot.priority) card.dataset.priority = slot.priority;
         card.setAttribute("aria-label", `Shop slot ${slot.slot}`);
         const title = document.createElement("h3");
         title.textContent = slot.name ?? "Unread";
@@ -265,9 +284,55 @@
           flag.textContent = `${labels[slot.action]} · ${shop.comp.tier}`;
           card.append(flag);
         }
+        if (slot.priority) {
+          const detail = document.createElement("small");
+          detail.className = "shop-priority";
+          detail.textContent = slot.priority === "upgrade" ? `Completes ${slot.upgradeStars}★` : "Second copy of a board unit";
+          card.append(detail);
+        }
         return card;
       });
       byId("shop-slots").replaceChildren(...cards);
+    }
+
+    function renderRoster(roster) {
+      const key = JSON.stringify(roster);
+      if (rosterCards === key) return;
+      rosterCards = key;
+      const unread = roster?.slots.filter(slot => slot.occupied && !slot.name) ?? [];
+      const badges = [1, 2, 3].map(stars => [stars, unread.filter(slot => slot.visibleStars === stars).length]);
+      const starCounts = badges.filter(([, count]) => count).map(([stars, count]) => `${count} × ${stars}★`);
+      const missing = unread.length ? ` Unread ${unread.length}${starCounts.length ? ` (${starCounts.join(", ")})` : ""}.` : "";
+      const messages = {
+        unavailable: "Owned units unread and traits unavailable until live data is verified.",
+        idle: "Waiting for a visible board and bench.",
+        unread: "Board visible. Champion names are unread.",
+        partial: "Showing confirmed units from the current board and bench.",
+        stale: "Roster stale. Showing last observed readings.",
+      };
+      byId("roster-status").textContent = roster ? messages[roster.status] + missing : "Local feed unavailable.";
+      byId("roster-comp").textContent = roster?.comp ? `${roster.comp.name} · ${roster.comp.tier}` : "";
+      const list = byId("roster-units");
+      list.dataset.stale = roster?.status === "stale";
+      const cards = (roster?.units ?? []).map(unit => {
+        const card = document.createElement("article");
+        card.dataset.stars = unit.stars;
+        const name = document.createElement("h3");
+        name.textContent = `${unit.name} ${"★".repeat(unit.stars)}`;
+        const count = document.createElement("small");
+        count.textContent = `${unit.copies} cop${unit.copies === 1 ? "y" : "ies"} · ${unit.board.length} board · ${unit.bench.length} bench`;
+        card.append(name, count);
+        if (unit.nextUpgrade) {
+          const progress = document.createElement("small");
+          progress.textContent = `${unit.nextUpgrade.copiesNeeded} to ${unit.nextUpgrade.stars}★`;
+          card.append(progress);
+        }
+        return card;
+      });
+      list.replaceChildren(...cards);
+      const traits = roster?.traits.counts ?? [];
+      byId("roster-traits").textContent = traits.length ? (roster.status === "stale" ? "Last known traits · " : "Observed traits · ") +
+        traits.map(t => `${t.name} ${t.count}${t.active ? " (active)" : ""}`).join(" · ") : "";
     }
 
     compSelect.addEventListener("change", async () => {
@@ -300,6 +365,7 @@
       ]);
       renderOffers(snapshot?.augment);
       renderShop(snapshot?.shop);
+      renderRoster(snapshot?.roster);
       render(snapshot, diagnostics);
       renderDiagnostics(diagnostics);
       setTimeout(refresh, 400);

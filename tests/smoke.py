@@ -31,6 +31,7 @@ def main(command):
         assert state["source"] == "fixture", state
         assert state["augment"]["offers"] == [], state
         assert state["shop"]["status"] == "unavailable", state
+        assert state["roster"]["status"] == "unavailable" and state["roster"]["units"] == [], state
         slots = state["shop"]["slots"]
         assert len(slots) == 5 and all(not slot["fresh"] and slot["name"] is None for slot in slots), state
         expected = {"gold": 42, "level": 6, "hp": 86, "stage": "3-2"}
@@ -41,6 +42,7 @@ def main(command):
             page = response.read()
             assert b"Capture and OCR diagnostics" in page and b"Augment offers" in page
             assert b'id="shop-slots"' in page
+            assert b'id="roster-units"' in page
         with urlopen(ADDRESS + "/diagnostics", timeout=2) as response:
             diagnostics = json.load(response)
         assert diagnostics["framesReceived"] >= diagnostics["framesAnalyzed"] >= 2, diagnostics

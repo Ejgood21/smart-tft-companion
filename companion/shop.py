@@ -9,6 +9,7 @@ from PIL import Image
 from .hud import MIN_CONFIDENCE, REFERENCE_SIZE, Layout, Tesseract, Word
 from .live_data import Catalog, Champion, Comp
 from .ocr_names import glyph_key, normalize_name, single_glyph_change
+from .roster import OwnedUnit
 from .state import ConfirmReadings, Reading
 
 SLOT_KEYS = ("1", "2", "3", "4", "5")
@@ -200,13 +201,15 @@ class ShopReader:
 
 
 def shop_state(reading: ShopReading | None, catalog: Catalog | None, comp: Comp | None,
-               gold: int | None, data_status: str) -> dict:
+               gold: int | None, data_status: str, owned: dict[str, OwnedUnit] | None = None) -> dict:
     current = reading is not None and catalog is not None and reading.patch == catalog.patch
     champions = set(catalog.champions) if catalog else set()
     slots = []
     for index, slot in enumerate(reading.slots if current else (ShopSlot(),) * len(SLOT_KEYS), 1):
         champion = slot.champion if slot.champion in champions else None
         action = None
+        priority = None
+        upgrade_stars = None
         if catalog is None:
             action = "unavailable"
         elif champion is not None and comp is not None:
@@ -216,10 +219,17 @@ def shop_state(reading: ShopReading | None, catalog: Catalog | None, comp: Comp 
                 action = "gold-unread"
             else:
                 action = "buy" if gold >= champion.cost else "unaffordable"
+            if action in ("buy", "unaffordable", "gold-unread") and owned and (unit := owned.get(champion.id)):
+                upgrade = unit.next_upgrade
+                if upgrade and upgrade[1] == 1:
+                    priority, upgrade_stars = "upgrade", upgrade[0]
+                elif unit.board_stars == 1 and unit.copies == 1:
+                    priority = "board-copy"
         slots.append({
             "slot": index, "fresh": champion is not None,
             "name": champion.name if champion else None, "cost": champion.cost if champion else None,
             "confidence": slot.confidence if current else 0.0, "action": action,
+            "priority": priority, "upgradeStars": upgrade_stars,
         })
     count = sum(slot["fresh"] for slot in slots)
     status = "unavailable" if catalog is None else "live" if count == len(SLOT_KEYS) else "partial" if count else "stale"

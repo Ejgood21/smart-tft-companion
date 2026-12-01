@@ -12,6 +12,7 @@ from PIL import Image
 
 from .augment_advice import OFFER_STAGES
 from .augment_capture import OfferReader
+from .board_capture import BoardReader
 from .hud import HudReader, Layout, ROOT
 from .service import CaptureStatus, Feed
 from .shop import ShopReader
@@ -59,6 +60,7 @@ class CaptureWorker:
         self.last_layout: Layout | None = None
         self.offer_reader: OfferReader | None = None
         self.shop_reader: ShopReader | None = None
+        self.board_reader: BoardReader | None = None
         self.offer_stage: tuple[str, float] | None = None
 
     def run(self) -> None:
@@ -70,6 +72,7 @@ class CaptureWorker:
             reader = HudReader()
             self.offer_reader = OfferReader(reader.ocr)
             self.shop_reader = ShopReader(reader.ocr, reader.pool)
+            self.board_reader = BoardReader(reader.ocr)
             confirmed = ConfirmReadings()
             if self.fixture is not None:
                 self.feed.set_capture("fixture")
@@ -108,10 +111,17 @@ class CaptureWorker:
             if offer is not None:
                 self.offer_stage = stage, timestamp
         shop = self.shop_reader.read(image, observation.layout, catalog, timestamp) if self.shop_reader else None
+        roster = None
+        if self.board_reader:
+            home_hud = observation.visible_stage is not None and observation.readings["level"].value is not None
+            shop_visible = shop is not None and any(slot.champion is not None for slot in shop.slots)
+            roster = self.board_reader.read(image, observation.layout, catalog, timestamp, home_hud, shop_visible)
         if perf_counter() - timestamp >= FRESH_SECONDS:
             confirmed.reset()
             if self.shop_reader:
                 self.shop_reader.agreement.reset()
+            if self.board_reader:
+                self.board_reader.reset()
         self.feed.update(readings, timestamp, {
             "frameSize": image.size,
             "layout": observation.layout.name,
@@ -122,7 +132,8 @@ class CaptureWorker:
             "candidates": {field: reading.value for field, reading in observation.readings.items()},
             "confirmed": [field for field, reading in readings.items() if reading.value is not None],
             "attempts": observation.attempts,
-        }, offer, shop)
+            "roster": self.board_reader.last_attempt if self.board_reader else None,
+        }, offer, shop, roster)
 
     def native(self, reader: HudReader, confirmed: ConfirmReadings) -> None:
         packaged = ROOT / "capture" / "tft-capture.exe"

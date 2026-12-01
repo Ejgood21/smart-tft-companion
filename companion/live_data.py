@@ -33,6 +33,15 @@ class Champion:
     id: str
     name: str
     cost: int
+    role: str = ""
+    traits: tuple[tuple[str, int], ...] = ()
+
+
+@dataclass(frozen=True)
+class Trait:
+    id: str
+    name: str
+    breakpoints: tuple[int, ...]
 
 
 @dataclass(frozen=True)
@@ -54,6 +63,7 @@ class Catalog:
     augments: tuple[Augment, ...]
     comps: tuple[Comp, ...]
     champions: tuple[Champion, ...] = ()
+    traits: tuple[Trait, ...] = ()
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -66,7 +76,7 @@ def get_json(host: str, path: str, **query) -> dict:
         raise ValueError("Unexpected data endpoint")
     url = f"https://{host}{path}" + ("?" + urlencode(query) if query else "")
     request = Request(url, headers={"Accept": "application/json", "Cache-Control": "no-cache",
-                                    "User-Agent": "SmartTFTCompanion/4"}, method="GET")
+                                    "User-Agent": "SmartTFTCompanion/5"}, method="GET")
     with build_opener(NoRedirect()).open(request, timeout=6) as response:
         data = response.read(MAX_RESPONSE + 1)
     if len(data) > MAX_RESPONSE:
@@ -110,12 +120,13 @@ def load_catalog(fetch=get_json) -> Catalog:
     if not unit:
         raise ValueError("No Academy guide with a playable champion")
     filters = dict(unit=unit, patch="current", queue=1100, days=3, rank=RANKS, permit_filter_adjustment="true")
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=5) as pool:
         assets = pool.submit(fetch, ACADEMY, "/api/assets/augments", set=game_set)
         champion_assets = pool.submit(fetch, ACADEMY, "/api/assets/champions", set=game_set)
+        trait_assets = pool.submit(fetch, ACADEMY, "/api/assets/traits", set=game_set)
         meta_overall = pool.submit(fetch, METATFT, "/tft-stat-api/unit_detail_overall", **filters)
         meta_items = pool.submit(fetch, METATFT, "/tft-stat-api/unit_detail_items", **filters, num_items=3)
-        augments_data, champion_data = assets.result(), champion_assets.result()
+        augments_data, champion_data, trait_data = assets.result(), champion_assets.result(), trait_assets.result()
         overall, items = meta_overall.result(), meta_items.result()
 
     if any(m.get("unit") != unit or m.get("tft_set") != f"TFTSet{game_set}" for m in (overall, items)):
@@ -132,7 +143,8 @@ def load_catalog(fetch=get_json) -> Catalog:
 
     assets = augments_data["augments"]
     unit_assets = champion_data["champions"]
-    if any(a.get("set", game_set) != game_set for a in (*assets, *unit_assets)):
+    trait_rows = trait_data["traits"]
+    if any(a.get("set", game_set) != game_set for a in (*assets, *unit_assets, *trait_rows)):
         raise ValueError("Academy returned mixed-set assets")
     augments = tuple(
         Augment(a["apiName"], a["name"].strip(), a.get("description") or "",
@@ -148,14 +160,19 @@ def load_catalog(fetch=get_json) -> Catalog:
         for g in guides if g.get("id") and g.get("title") and g.get("tier") in COMP_TIERS
     )
     champions = tuple(dict.fromkeys(
-        Champion(c["apiName"], c["name"].strip(), c["cost"])
+        Champion(c["apiName"], c["name"].strip(), c["cost"], c["role"] if isinstance(c.get("role"), str) else "",
+                 tuple(sorted((key, count) for key, count in (c.get("traitContributions") or {}).items()
+                              if type(count) is int and count > 0)))
         for c in unit_assets if not c.get("disabled") and isinstance(c.get("apiName"), str) and c["apiName"]
         and isinstance(c.get("name"), str) and c["name"].strip()
         and type(c.get("cost")) is int and 1 <= c["cost"] <= 5
     ))
-    if not augments or not comps or not champions:
+    traits = tuple(Trait(t["apiName"], t["name"], tuple(sorted({n for n in t.get("breakpoints", ())
+                                                              if type(n) is int and n > 0})))
+                   for t in trait_rows if t.get("apiName") and t.get("name") and not t.get("disabled"))
+    if not augments or not comps or not champions or not traits:
         raise ValueError("Empty Academy catalog")
-    return Catalog(patch, game_set, augments, comps, champions)
+    return Catalog(patch, game_set, augments, comps, champions, traits)
 
 
 class LiveCatalog:

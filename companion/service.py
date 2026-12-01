@@ -11,6 +11,7 @@ from typing import Literal
 from .augment_advice import OFFER_STAGES, MatchContext, recommend
 from .augment_capture import OfferReading
 from .live_data import Catalog, Comp, LiveCatalog
+from .roster import OwnedUnit, RosterReading, owned_units, roster_state
 from .shop import ShopReading, shop_state
 from .state import FIELDS, FRESH_SECONDS, Field, Reading, Value, game_state
 
@@ -43,6 +44,8 @@ class Feed:
         self._comp: str | None = None
         self._offer: tuple[OfferReading, float] | None = None
         self._shop: tuple[ShopReading, float] | None = None
+        self._roster: tuple[RosterReading, float] | None = None
+        self._last_roster: RosterReading | None = None
         self._seen_stage: str | None = None
         self._seen_offers: set[str] = set()
         self._last_stage: str | None = None
@@ -66,11 +69,13 @@ class Feed:
                 self._readable = False
                 self._offer = None
                 self._shop = None
+                self._roster = None
             if status in ("ended", "declined", "error", "unsupported"):
                 self._comp = None
                 self._seen_stage = None
                 self._seen_offers.clear()
                 self._last_stage = None
+                self._last_roster = None
 
     def frame_received(self, size: tuple[int, int]) -> None:
         with self._lock:
@@ -99,7 +104,8 @@ class Feed:
             }
 
     def update(self, readings: dict[Field, Reading], captured: float, attempt: dict | None = None,
-               offer: OfferReading | None = None, shop: ShopReading | None = None) -> None:
+               offer: OfferReading | None = None, shop: ShopReading | None = None,
+               roster: RosterReading | None = None) -> None:
         with self._lock:
             self._readings = readings
             age = perf_counter() - captured
@@ -110,9 +116,15 @@ class Feed:
                     self._comp = None
                     self._seen_stage = None
                     self._seen_offers.clear()
+                    self._last_roster = None
                 self._last_stage = stage
             self._offer = (offer, captured) if active and offer is not None else None
             self._shop = (shop, captured) if active and shop is not None else None
+            self._roster = (roster, captured) if active and roster is not None else None
+            if self._roster is not None and (any(slot.champion for slot in roster.slots)
+                                             or not any(slot.occupied for slot in roster.slots)):
+                # Keep confirmed names through unread frames, and replace them on a visible change.
+                self._last_roster = roster
             if self._offer is not None:
                 if self._seen_stage != offer.stage:
                     self._seen_offers.clear()
@@ -139,7 +151,7 @@ class Feed:
         return value if isinstance(value, int) else None
 
     def augment_state(self, now: float, live: bool, catalog: Catalog | None, data_status: str,
-                      selected: Comp | None) -> dict:
+                      selected: Comp | None, roster: dict[str, OwnedUnit]) -> dict:
         comps = [] if catalog is None else [
             {"id": c.id, "name": c.name, "tier": c.tier} for c in sorted(catalog.comps, key=lambda c: c.name.casefold())
         ]
@@ -156,7 +168,7 @@ class Feed:
             return result
 
         ctx = MatchContext(offer.stage, self.measured("gold", live), self.measured("hp", live),
-                           self.measured("level", live))
+                           self.measured("level", live), tuple(roster.values()))
         result["offers"] = recommend(offer.ids, catalog, ctx, selected, frozenset(self._seen_offers))
         result["status"] = "ready" if all(row["action"] != "unread" for row in result["offers"]) else "partial"
         return result
@@ -184,6 +196,10 @@ class Feed:
             catalog, data_status = self.catalog()
             selected = next((c for c in catalog.comps if c.id == self._comp), None) if catalog else None
             shop = self._shop[0] if self._shop and 0 <= now - self._shop[1] < FRESH_SECONDS else None
+            roster = self._roster[0] if self._roster and 0 <= now - self._roster[1] < FRESH_SECONDS else None
+            if catalog is None:
+                self._roster = self._last_roster = None
+            units = owned_units(roster, catalog)
             return {
                 "status": status,
                 "updatedAt": self._updated_at,
@@ -192,8 +208,9 @@ class Feed:
                 "capture": self._capture,
                 "ageMs": None if age is None else max(0, round(age * 1000)),
                 "fields": fields,
-                "augment": self.augment_state(now, live, catalog, data_status, selected),
-                "shop": shop_state(shop, catalog, selected, self.measured("gold", live), data_status),
+                "augment": self.augment_state(now, live, catalog, data_status, selected, units),
+                "shop": shop_state(shop, catalog, selected, self.measured("gold", live), data_status, units),
+                "roster": roster_state(roster, self._last_roster, catalog, selected, units),
             }
 
 

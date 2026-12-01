@@ -6,6 +6,7 @@ import re
 
 from .live_data import COMP_TIERS, Augment, Catalog, Comp
 from .ocr_names import glyph_key, normalize_name, single_glyph_change
+from .roster import BOARD_SLOTS, OwnedUnit
 
 OFFER_STAGES = ("2-1", "3-2", "4-2")
 
@@ -24,6 +25,14 @@ REROLLS = re.compile(r"shop rerolls?|shop refresh(?:es)?|free rerolls?|duplicato
 DELAYED = re.compile(r"after (?:\d+|every)|next \d+ rounds|every \d+ player|hatches in|reach level", re.I)
 COMBAT = re.compile(r"\b(?:armor|magic resist|durability|max health|ability power|attack damage|attack speed|damage amp)\b", re.I)
 CONDITIONAL_EQUIPMENT = re.compile(r"\bholders? of\b|\bequipped\b|\bwith (?:an? |\d+ )?(?:items?|components?)\b", re.I)
+UNIT_BENEFITS = (
+    (r"starting mana|mana regen|restore mana|gain \d+ mana", r"caster", "Mana helps"),
+    (r"ability power", r"magic (?!tank)", "Ability power helps"),
+    (r"attack damage", r"attack (?!tank)", "Attack damage helps"),
+    (r"attack speed", r"marksman", "Attack speed helps"),
+    (r"damage amp|critical strike", r"^(?!.*tank).+", "Combat damage helps"),
+    (r"armor|magic resist|durability|max health", r"tank", "Defensive stats help"),
+)
 
 
 def eligible(augment: Augment, stage: str) -> bool:
@@ -83,6 +92,7 @@ class MatchContext:
     gold: int | None = None
     hp: int | None = None
     level: int | None = None
+    units: tuple[OwnedUnit, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -98,6 +108,29 @@ def effect_ids(augment: Augment, catalog: Catalog, stage: str) -> set[str]:
             and normalize_name(row.name) == normalize_name(augment.name)
             and row.rarity == augment.rarity
             and " ".join(row.description.casefold().split()) == " ".join(augment.description.casefold().split())}
+
+
+def roster_fit(text: str, units: tuple[OwnedUnit, ...], comp: Comp | None) -> tuple[int, str] | None:
+    if REROLLS.search(text):
+        near = [unit.champion.name for unit in units if unit.next_upgrade in ((2, 1), (3, 1))
+                and (comp is None or unit.champion.id in comp.final_units)]
+        if near:
+            return 3, f"More copies can finish an upgrade for {', '.join(near)}."
+    if CONDITIONAL_EQUIPMENT.search(text) or not re.search(r"\b(?:your|allied|allies)\b", text, re.I):
+        return None
+    cost = re.search(r"(?:your|allied) (\d)-cost champions", text, re.I)
+    back_row = re.search(r"back row", text, re.I)
+    eligible_units = [unit for unit in units if unit.board_stars
+                      and (not cost or unit.champion.cost == int(cost[1]))
+                      and (not back_row or any(21 <= index < BOARD_SLOTS for index, _ in unit.slots))]
+    for effect, role, reason in UNIT_BENEFITS:
+        if not re.search(rf"\b(?:{effect})\b", text, re.I):
+            continue
+        matched = [unit for unit in eligible_units if re.search(role, unit.champion.role, re.I)]
+        if matched:
+            return 4 + int(any(unit.board_stars >= 2 for unit in matched)), (
+                f"{reason} {', '.join(unit.champion.name for unit in matched)} on your board.")
+    return None
 
 
 def evaluate(augment: Augment, ids: set[str], comp: Comp | None, ctx: MatchContext, catalog: Catalog) -> Fit:
@@ -143,6 +176,9 @@ def evaluate(augment: Augment, ids: set[str], comp: Comp | None, ctx: MatchConte
     if urgent and delayed:
         points -= 3
         reasons.append(f"The payoff is delayed while you are at {ctx.hp} HP.")
+    if ctx.units and not delayed and (unit_fit := roster_fit(text, ctx.units, comp)):
+        points += unit_fit[0]
+        reasons.append(unit_fit[1])
     if (comp and catalog.game_set == 18 and catalog.patch == "18.3b" and ctx.stage == "2-1"
             and any(OPENER_ROUTES.get(ident) == comp.slug for ident in ids)):
         points += 2

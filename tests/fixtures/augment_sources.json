@@ -13,6 +13,7 @@
     ]
   },
   "/api/assets/champions": { "champions": [{"apiName": "DA_FixtureChampion", "name": "Fixture Champion", "cost": 4, "set": 18}] },
+  "/api/assets/traits": { "traits": [{"apiName": "DA_FixtureTrait", "name": "Fixture Trait", "breakpoints": [2, 4], "set": 18}] },
   "/api/assets/augments": {
     "augments": [
       {"apiName": "level", "name": "Level Up!", "description": "Gain 8 XP immediately. When you buy XP, gain an additional 2.", "stages": ["2-1"], "set": 18, "tier": 3},

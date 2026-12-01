@@ -1,0 +1,16 @@
+{
+  "champions": [
+    {"id": "DA_Annie19", "name": "Annie", "cost": 2, "role": "Magic Tank", "traits": [["arcanist", 1], ["juggernaut", 1]]},
+    {"id": "DA_Elise19", "name": "Elise", "cost": 1, "role": "Magic Caster", "traits": [["arcanist", 1]]},
+    {"id": "DA_Jinx19", "name": "Jinx", "cost": 4, "role": "Attack Marksman", "traits": [["hitmaker", 1]]},
+    {"id": "DA_AkaliKDA19", "name": "Akali", "cost": 5, "role": "Attack Assassin", "traits": []},
+    {"id": "DA_Akali_TrueDamage19", "name": "Akali", "cost": 5, "role": "Attack Assassin", "traits": []}
+  ],
+  "traits": [
+    {"id": "arcanist", "name": "Arcanist", "breakpoints": [2, 4, 6]},
+    {"id": "juggernaut", "name": "Juggernaut", "breakpoints": [2, 4, 6]},
+    {"id": "hitmaker", "name": "Hitmaker", "breakpoints": [2, 4]}
+  ],
+  "initial": [[3, "DA_Annie19", 1], [14, "DA_Elise19", 2], [30, "DA_Annie19", 1], [34, "DA_Jinx19", 3]],
+  "afterSale": [[3, "DA_Annie19", 1], [14, "DA_Elise19", 2], [34, "DA_Jinx19", 3]]
+}

@@ -2,7 +2,7 @@ name: Linux tests
 
 on:
   push:
-    branches: [main, slice-3/augment-auto-detect]
+    branches: [main, slice-3/augment-auto-detect, slice-5/board-bench-reading]
   pull_request:
 
 permissions:
