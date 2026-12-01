@@ -109,13 +109,17 @@ class ShopTests(unittest.TestCase):
         self.addCleanup(reader.close)
         catalog = fixture_catalog()
         names = fixture_data()["offers"]
-        for size, scale in (((1920, 1080), 1.0), ((3440, 1440), 1.0), ((3440, 1440), 1.15)):
+        for size, scale, final_frame in (
+            ((1920, 1080), 1.0, 1), ((1920, 1080), .85, 2),
+            ((3440, 1440), 1.0, 1), ((3440, 1440), 1.15, 3),
+        ):
             with self.subTest(size=size, scale=scale):
                 shop = ShopReader(reader.ocr, reader.pool)
-                layout = Layout("Full frame", (0, 0, *size), scale)
+                layout = Layout("Full frame", (0, 0, *size))
                 frame = shop_frame(names, size, scale)
                 self.assertEqual(slot_ids(shop.read(frame, layout, catalog, 0.0)), [None] * 5)
-                found = shop.read(frame, layout, catalog, 0.65)
+                for index in range(1, final_frame + 1):
+                    found = shop.read(frame, layout, catalog, index * .65)
                 self.assertEqual(slot_ids(found), names)
                 self.assertEqual([s.champion.cost for s in found.slots], [2, 2, 1, 1, 5])
 

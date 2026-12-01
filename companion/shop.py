@@ -39,7 +39,7 @@ def match_champion(
     name: str, price: str, name_confidence: float, price_confidence: float,
     champions: tuple[Champion, ...],
 ) -> Champion | None:
-    if price not in ("1", "2", "3", "4", "5") or min(name_confidence, price_confidence) < MIN_CONFIDENCE:
+    if len(price) != 1 or price not in PRICES or min(name_confidence, price_confidence) < MIN_CONFIDENCE:
         return None
     key = normalize_name(name)
     if not key:
@@ -69,6 +69,12 @@ def slot_words(words: list[Word]) -> list[list[Word]]:
         if 0 <= slot < len(lines) and 8 <= word.height <= 27 and middle % ROW_STRIDE < ROW_HEIGHT:
             lines[slot].append(word)
     return [sorted(row, key=lambda word: word.x) for row in lines]
+
+
+def confirmed_price(words: list[Word]) -> Word | None:
+    if len(words) == 1 and len(words[0].text) == 1 and words[0].text in PRICES:
+        return words[0] if words[0].confidence >= MIN_CONFIDENCE else None
+    return None
 
 
 def footer_rows(frame: Image.Image, viewport: tuple[int, int, int, int], hud_scale: float,
@@ -156,12 +162,23 @@ class ShopReader:
         prices_found = price_job.result()
         name_slots, price_slots = slot_words(names_found), slot_words(prices_found)
         result = [self.parse_slot(name, price, champions) for name, price in zip(name_slots, price_slots)]
-        if any(len(price) == 1 and price[0].confidence >= MIN_CONFIDENCE and slot.champion is None
-               for price, slot in zip(price_slots, result)):
-            alternate = slot_words(self.words(names, 155))
-            for index, (name, price, slot) in enumerate(zip(alternate, price_slots, result)):
-                if slot.champion is None:
-                    result[index] = self.parse_slot(name, price, champions)
+        if not (names_found or prices_found) or all(slot.champion for slot in result):
+            return tuple(result)
+
+        # Low-contrast digits can vanish during automatic contrast adjustment.
+        # Retain any accepted price so a retry can't override it to fit a name.
+        needs_price_retry = any(not confirmed_price(price) for price in price_slots)
+        price_retry = self.pool.submit(self.words, prices, 115, PRICES) if needs_price_retry else None
+        other_names = slot_words(self.words(names, 115))
+        other_prices = slot_words(price_retry.result()) if price_retry else price_slots
+        for index, slot in enumerate(result):
+            if slot.champion is None:
+                price = price_slots[index] if confirmed_price(price_slots[index]) else other_prices[index]
+                original = self.parse_slot(name_slots[index], price, champions)
+                alternate = self.parse_slot(other_names[index], price, champions)
+                if original.champion and alternate.champion and original.champion != alternate.champion:
+                    continue
+                result[index] = original if original.champion else alternate
         return tuple(result)
 
     def words(self, image: Image.Image, threshold: int | None, chars: str | None = None) -> list[Word]:
@@ -173,12 +190,13 @@ class ShopReader:
 
     @staticmethod
     def parse_slot(name: list[Word], price: list[Word], champions: tuple[Champion, ...]) -> ShopSlot:
-        if not name or len(price) != 1:
+        price_word = confirmed_price(price)
+        if not name or price_word is None:
             return ShopSlot()
         name_confidence = min(token.confidence for token in name)
-        champion = match_champion(" ".join(token.text for token in name), price[0].text,
-                                  name_confidence, price[0].confidence, champions)
-        return ShopSlot(champion, min(name_confidence, price[0].confidence) if champion else 0.0)
+        champion = match_champion(" ".join(token.text for token in name), price_word.text,
+                                  name_confidence, price_word.confidence, champions)
+        return ShopSlot(champion, min(name_confidence, price_word.confidence) if champion else 0.0)
 
 
 def shop_state(reading: ShopReading | None, catalog: Catalog | None, comp: Comp | None,
