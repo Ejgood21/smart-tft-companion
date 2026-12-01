@@ -32,6 +32,7 @@ def main(command):
         expected = {"gold": 42, "level": 6, "hp": 86, "stage": "3-2"}
         assert {field: state["game"][field] for field in expected} == expected, state
         assert all(state["fields"][field]["fresh"] for field in ("gold", "level", "hp", "stage")), state
+        assert {field: state["fields"][field]["lastKnown"]["value"] for field in expected} == expected, state
         with urlopen(ADDRESS, timeout=2) as response:
             assert b"Capture and OCR diagnostics" in response.read()
         with urlopen(ADDRESS + "/diagnostics", timeout=2) as response:

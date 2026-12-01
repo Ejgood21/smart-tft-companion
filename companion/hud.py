@@ -186,6 +186,8 @@ class HudReader:
         self.frame_size = None
         self.candidates: list[Layout] = []
         self.candidate_index = 0
+        self.previous_layout: Layout | None = None
+        self.retry_previous = True
 
     def close(self) -> None:
         self.pool.shutdown(cancel_futures=True)
@@ -194,11 +196,17 @@ class HudReader:
         return self.observe(frame).readings
 
     def observe(self, frame: Image.Image) -> Observation:
-        if self.frame_size != frame.size or not self.candidates:
-            self.candidates = layouts(frame)
+        if self.frame_size != frame.size:
             self.frame_size = frame.size
-            self.candidate_index = 0
-        layout = self.candidates[self.candidate_index]
+            self.previous_layout = None
+            self.candidates.clear()
+        if self.previous_layout is not None and self.retry_previous:
+            layout = self.previous_layout
+        else:
+            if not self.candidates:
+                self.candidates = [layout for layout in layouts(frame) if layout != self.previous_layout]
+                self.candidate_index = 0
+            layout = self.candidates[self.candidate_index]
         view = HudView(frame, layout, self.ocr)
         stage_job = self.pool.submit(self.read_stage, view)
         hp_job = self.pool.submit(self.read_hp, view)
@@ -208,13 +216,17 @@ class HudReader:
         result = {"gold": gold, "hp": hp_job.result(), "level": level, "stage": stage}
         missing = [field for field, reading in (("stage", stage), ("level", level)) if reading.value is None]
         if missing or (used_wide_level_crop and gold.value is None):
-            # A distant level label with no gold can be a partial hit at the wrong scale.
-            self.candidate_index += 1
-            if self.candidate_index == len(self.candidates):
-                self.candidates.clear()
+            # Recheck working geometry between probes. The HUD can disappear during carousel.
+            self.retry_previous = layout != self.previous_layout
+            if self.retry_previous:
+                self.candidate_index += 1
+                if self.candidate_index == len(self.candidates):
+                    self.candidates.clear()
         else:
-            self.candidates.insert(0, self.candidates.pop(self.candidate_index))
-            self.candidate_index = 0
+            if self.previous_layout != layout:
+                self.previous_layout = layout
+                self.candidates.clear()
+            self.retry_previous = True
         if missing:
             # Require both anchors before interpreting any result as a match.
             result = {field: Reading(confidence=result[field].confidence) for field in FIELDS}

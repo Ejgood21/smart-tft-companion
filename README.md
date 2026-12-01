@@ -7,9 +7,9 @@ A Windows companion that reads your visible Teamfight Tactics HUD and serves you
 1. Download the **Smart TFT Companion Windows x64** artifact from a successful **Windows executable** workflow and unzip it. The executable bundles its OCR engine and model.
 2. Start a ranked match with the English HUD visible. Keep your usual resolution, window mode, and HUD scale for the first test. Double-click `smart-tft-companion.exe` once the game window is available. In the Windows picker, select the **TFT game window** if it appears. If you select a monitor, keep TFT visible on that monitor and open the status page on another display if possible.
 3. Open the [local status page](http://127.0.0.1:8765/) and check the four values against the HUD at round 1-3. Compare gold after a buy, level after levelling, HP after taking damage, and stage after a round change. Allow two readable samples for a changed value to appear.
-4. Close the game window and verify that the page stops showing current readings. Reopen the companion and cancel the picker to verify the cancellation message. Close the companion window when finished.
+4. During carousel, check that the page keeps the last confirmed values and marks hidden readings **Stale**. When the HUD returns, check that current readings resume without reopening the companion. Close the game window to verify that readings stop updating. Reopen the companion and cancel the picker to verify the cancellation message.
 
-The page leaves a field blank when it cannot read it confidently or the last sample has expired. Use the [JSON feed](http://127.0.0.1:8765/state) to inspect per-field confidence and freshness. The capture heuristics have a small fixture benchmark and still need validation on current ranked Windows matches. See [architecture](docs/architecture.md) for the feed contract and evidence.
+The page leaves a field blank until it confirms a value. When a confirmed field becomes unreadable or expires, the page holds its last confirmed value and marks it **Stale**. The [JSON feed](http://127.0.0.1:8765/state) reports per-field confidence, freshness, and the last confirmed value and time. See [architecture](docs/architecture.md) for the feed contract and verification.
 
 ### If the page shows no readings
 

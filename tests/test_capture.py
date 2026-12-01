@@ -1,7 +1,13 @@
 from io import BytesIO
+from pathlib import Path
+from time import perf_counter
 import unittest
 
-from companion.capture import read_packet
+from PIL import Image
+
+from companion.capture import CaptureWorker, read_packet
+from companion.hud import HudReader
+from companion.service import Feed
 from companion.state import ConfirmReadings, Reading
 
 
@@ -31,3 +37,42 @@ class CaptureTests(unittest.TestCase):
         self.assertIsNone(gate.update({"gold": Reading(10, 0.97)})["gold"].value)
         self.assertIsNone(gate.update({})["gold"].value)
         self.assertIsNone(gate.update({"gold": Reading(10, 0.97)})["gold"].value)
+
+    def test_ultrawide_feed_keeps_last_values_while_hud_is_hidden_and_recovers(self):
+        feed = Feed()
+        feed.set_capture("capturing")
+        worker = CaptureWorker(feed)
+        reader = HudReader()
+        self.addCleanup(reader.close)
+        gate = ConfirmReadings()
+        fixture_dir = Path(__file__).with_name("fixtures")
+        frame_size = (3440, 1440)
+        with Image.open(fixture_dir / "standard.png") as source:
+            in_match = source.resize(frame_size, Image.Resampling.BICUBIC)
+        hidden_hud = Image.new("RGB", frame_size, (45, 55, 65))
+
+        def analyze(frame):
+            feed.frame_received(frame.size)
+            worker.analyze(reader, gate, frame, perf_counter())
+            return feed.read()
+
+        self.assertEqual(analyze(in_match)["status"], "idle")
+        live = analyze(in_match)
+        expected = {"gold": 42, "hp": 86, "level": 6, "stage": "3-2"}
+        self.assertEqual({field: live["game"][field] for field in expected}, expected)
+        for _ in range(3):
+            stale = analyze(hidden_hud)
+            self.assertEqual((stale["status"], stale["capture"]), ("stale", "capturing"))
+            for field, value in expected.items():
+                self.assertFalse(stale["fields"][field]["fresh"])
+                self.assertIsNone(stale["fields"][field]["observedAt"])
+                self.assertEqual(stale["fields"][field]["lastKnown"], {
+                    "value": value, "observedAt": live["updatedAt"],
+                })
+        self.assertEqual(analyze(in_match)["status"], "stale")
+        for _ in range(2):
+            recovered = analyze(in_match)
+            if recovered["status"] == "live":
+                break
+        self.assertEqual(recovered["status"], "live")
+        self.assertTrue(all(recovered["fields"][field]["fresh"] for field in expected))

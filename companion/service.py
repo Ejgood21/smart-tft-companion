@@ -8,7 +8,7 @@ from threading import Lock
 from time import perf_counter
 from typing import Literal
 
-from .state import FIELDS, Field, Reading, game_state
+from .state import FIELDS, Field, Reading, Value, game_state
 
 LOOPBACK = "127.0.0.1"
 FEED_PORT = 8765
@@ -26,6 +26,7 @@ class Feed:
         self._captured: float | None = None
         self._updated_at: str | None = None
         self._readings: dict[Field, Reading] = {}
+        self._last_known: dict[Field, tuple[Value, str]] = {}
         self._game = None
         self._readable = False
         self._received = 0
@@ -86,6 +87,9 @@ class Feed:
                 timestamp = datetime.now(UTC) - timedelta(seconds=age)
                 self._updated_at = timestamp.isoformat(timespec="milliseconds").replace("+00:00", "Z")
                 self._game = game_state(readings)
+                for field, reading in readings.items():
+                    if reading.value is not None:
+                        self._last_known[field] = (reading.value, self._updated_at)
 
     def read(self) -> dict:
         with self._lock:
@@ -98,10 +102,12 @@ class Feed:
             for field in FIELDS:
                 reading = self._readings.get(field, Reading())
                 fresh = live and reading.value is not None
+                known = self._last_known.get(field)
                 fields[field] = {
                     "confidence": reading.confidence,
                     "fresh": fresh,
                     "observedAt": self._updated_at if fresh else None,
+                    "lastKnown": None if known is None else {"value": known[0], "observedAt": known[1]},
                 }
             status = "live" if live else "stale" if self._game is not None else "idle"
             return {

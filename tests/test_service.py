@@ -32,6 +32,7 @@ class FeedServerTests(unittest.TestCase):
     def test_feed_transitions_idle_live_stale_and_recovers(self):
         idle = json.loads(self.request()[2])
         self.assertEqual((idle["status"], idle["updatedAt"], idle["game"]), ("idle", None, None))
+        self.assertIsNone(idle["fields"]["hp"]["lastKnown"])
 
         self.feed.set_capture("capturing")
         self.feed.update(READINGS, perf_counter())
@@ -54,6 +55,7 @@ class FeedServerTests(unittest.TestCase):
         self.assertEqual(recovered["game"]["gold"], 0)
         self.assertIsNone(recovered["game"]["hp"])
         self.assertFalse(recovered["fields"]["hp"]["fresh"])
+        self.assertEqual(recovered["fields"]["hp"]["lastKnown"], {"value": 86, "observedAt": live["updatedAt"]})
 
     def test_decline_stays_idle(self):
         self.feed.set_capture("declined")

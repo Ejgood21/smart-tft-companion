@@ -14,6 +14,7 @@
     dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr)); gap: .75rem; }
     dl div { padding: .8rem; background: #1a2334; border-radius: .4rem; }
     dd { margin: .2rem 0 0; font-size: 1.4rem; font-weight: 600; }
+    dd[data-state="stale"] { color: #f4c477; }
     small { color: #b8c5dc; }
     a { color: #a6cbfd; }
     summary { cursor: pointer; }
@@ -25,10 +26,10 @@
     <h1>Smart TFT Companion</h1>
     <p id="status" role="status">Connecting to the local feed…</p>
     <dl>
-      <div><dt>Gold</dt><dd id="gold">—</dd><small id="gold-detail"></small></div>
-      <div><dt>HP</dt><dd id="hp">—</dd><small id="hp-detail"></small></div>
-      <div><dt>Level</dt><dd id="level">—</dd><small id="level-detail"></small></div>
-      <div><dt>Stage</dt><dd id="stage">—</dd><small id="stage-detail"></small></div>
+      <div><dt>Gold</dt><dd id="gold" aria-describedby="gold-detail">—</dd><small id="gold-detail"></small></div>
+      <div><dt>HP</dt><dd id="hp" aria-describedby="hp-detail">—</dd><small id="hp-detail"></small></div>
+      <div><dt>Level</dt><dd id="level" aria-describedby="level-detail">—</dd><small id="level-detail"></small></div>
+      <div><dt>Stage</dt><dd id="stage" aria-describedby="stage-detail">—</dd><small id="stage-detail"></small></div>
     </dl>
     <p id="updated" hidden></p>
     <details id="diagnostics" open>
@@ -52,16 +53,16 @@
     };
 
     function recognitionMessage(diagnostics, stale) {
-      if (!diagnostics) return "Waiting for capture diagnostics.";
-      if (!diagnostics.framesReceived) return "Capture started. No frames have reached the companion yet.";
-      if (diagnostics.lastFrameReceivedAgeMs >= 2500) return "Capture started, but fresh frames have stopped arriving.";
-      if (!diagnostics.lastAttempt) return diagnostics.lastSkip ?? "Frames received. Waiting for the first OCR result.";
+      const prefix = stale ? "HUD readings are stale. Showing last-known values. " : "";
+      if (!diagnostics) return prefix + "Waiting for capture diagnostics.";
+      if (!diagnostics.framesReceived) return prefix + "Capture started. No frames have reached the companion yet.";
+      if (diagnostics.lastFrameReceivedAgeMs >= 2500) return prefix + "Fresh frames have stopped arriving.";
+      if (!diagnostics.lastAttempt) return prefix + (diagnostics.lastSkip ?? "Waiting for the first OCR result.");
       const attempt = diagnostics.lastAttempt;
-      const prefix = stale ? "HUD readings are stale. " : "";
       if (attempt.frameAgeAtCompletionMs >= 2500) return prefix + "The OCR result expired before it could be published.";
       if (attempt.missingAnchors.length) {
-        return prefix + "Frames received. OCR could not confirm the " + attempt.missingAnchors.join(" and ") +
-          " HUD. Check the regions and raw text below.";
+        return prefix + "The " + attempt.missingAnchors.join(" and ") +
+          " HUD labels are hidden or unreadable. Readings resume when the HUD returns.";
       }
       return prefix + "HUD found. Waiting for values to agree across frames.";
     }
@@ -115,9 +116,12 @@
       for (const field of fields) {
         const reading = snapshot?.fields?.[field];
         const fresh = live && reading?.fresh;
-        byId(field).textContent = fresh ? snapshot.game[field] : "—";
-        byId(field + "-detail").textContent = fresh ?
-          Math.round(reading.confidence * 100) + "% OCR confidence" : "";
+        const known = reading?.lastKnown;
+        const value = byId(field);
+        value.textContent = fresh ? snapshot.game[field] : (known?.value ?? "—");
+        value.dataset.state = fresh ? "live" : (known ? "stale" : "unavailable");
+        byId(field + "-detail").textContent = fresh ? Math.round(reading.confidence * 100) + "% OCR confidence" :
+          (known ? "Last confirmed at " + new Date(known.observedAt).toLocaleTimeString() + " · Stale" : "");
       }
 
       const updated = byId("updated");
