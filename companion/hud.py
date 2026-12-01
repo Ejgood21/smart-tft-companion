@@ -82,6 +82,7 @@ class Observation:
     attempts: dict[Field, list[dict]]
     readings: dict[Field, Reading]
     missing_anchors: list[Field]
+    visible_stage: str | None
 
 
 class HudView:
@@ -183,7 +184,7 @@ class Tesseract:
             self.command += ["--tessdata-dir", str(packaged.parent / "tessdata")]
 
     def words(self, im: Image.Image, box: Box, psm: int = 11, chars: str | None = None,
-              threshold: int | None = None, white_text: bool = False) -> list[Word]:
+              threshold: int | None = None, white_text: bool = False, *, upscale: int = UPSCALE) -> list[Word]:
         crop = im.crop(box)
         if white_text:
             # Bright digits have signal in all three channels. The gold rim has less blue.
@@ -195,7 +196,8 @@ class Tesseract:
             crop = ImageOps.invert(ImageOps.autocontrast(crop, cutoff=1))
         else:
             crop = crop.point([0 if intensity >= threshold else 255 for intensity in range(256)])
-        crop = crop.resize((crop.width * UPSCALE, crop.height * UPSCALE), Image.Resampling.BICUBIC)
+        if upscale > 1:
+            crop = crop.resize((crop.width * upscale, crop.height * upscale), Image.Resampling.BICUBIC)
         crop = ImageOps.expand(crop, border=12, fill="white")
         buffer = BytesIO()
         crop.save(buffer, format="PNG")
@@ -216,9 +218,9 @@ class Tesseract:
                 continue
             result.append(Word(
                 row["text"].strip(), max(0.0, min(1.0, float(row["conf"]) / 100)),
-                box[0] + (int(row["left"]) - 12) / UPSCALE,
-                box[1] + (int(row["top"]) - 12) / UPSCALE,
-                int(row["width"]) / UPSCALE, int(row["height"]) / UPSCALE,
+                box[0] + (int(row["left"]) - 12) / upscale,
+                box[1] + (int(row["top"]) - 12) / upscale,
+                int(row["width"]) / upscale, int(row["height"]) / upscale,
             ))
         return result
 
@@ -329,7 +331,7 @@ class HudReader:
         if missing:
             # Require both anchors before interpreting any result as a match.
             result = {field: Reading(confidence=result[field].confidence) for field in FIELDS}
-        return Observation(layout, view.attempts, result, missing)
+        return Observation(layout, view.attempts, result, missing, stage.value)
 
     def read_stage(self, view: HudView) -> Reading:
         for box, psm, threshold in (

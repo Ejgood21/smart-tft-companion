@@ -4,6 +4,7 @@ import sys
 import webbrowser
 
 from companion.capture import CaptureWorker
+from companion.live_data import LiveCatalog
 from companion.service import FEED_PORT, LOOPBACK, Feed, make_server
 
 
@@ -11,7 +12,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Serve the visible TFT HUD on your own PC.")
     parser.add_argument("--fixture", type=Path, help="Replay a local screenshot for verification.")
     args = parser.parse_args()
-    feed = Feed()
+    catalog = LiveCatalog() if args.fixture is None else None
+    feed = Feed(catalog)
     try:
         server = make_server(feed)
     except OSError as error:
@@ -24,6 +26,8 @@ def main() -> int:
     print("Keep this window open while you play. Press Ctrl+C to stop.", flush=True)
     try:
         with server:
+            if catalog is not None:
+                catalog.thread.start()
             if sys.platform == "win32" and args.fixture is None:
                 webbrowser.open(url)
             capture.thread.start()
@@ -31,6 +35,8 @@ def main() -> int:
     except KeyboardInterrupt:
         pass
     finally:
+        if catalog is not None:
+            catalog.stop.set()
         capture.stop.set()
         if capture.thread.is_alive():
             capture.thread.join(timeout=3)

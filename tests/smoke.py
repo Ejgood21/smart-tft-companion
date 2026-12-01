@@ -29,12 +29,14 @@ def main(command):
             sleep(0.2)
         assert state and state["status"] == "live", state
         assert state["source"] == "fixture", state
+        assert state["augment"]["offers"] == [], state
         expected = {"gold": 42, "level": 6, "hp": 86, "stage": "3-2"}
         assert {field: state["game"][field] for field in expected} == expected, state
         assert all(state["fields"][field]["fresh"] for field in ("gold", "level", "hp", "stage")), state
         assert {field: state["fields"][field]["lastKnown"]["value"] for field in expected} == expected, state
         with urlopen(ADDRESS, timeout=2) as response:
-            assert b"Capture and OCR diagnostics" in response.read()
+            page = response.read()
+            assert b"Capture and OCR diagnostics" in page and b"Augment offers" in page
         with urlopen(ADDRESS + "/diagnostics", timeout=2) as response:
             diagnostics = json.load(response)
         assert diagnostics["framesReceived"] >= diagnostics["framesAnalyzed"] >= 2, diagnostics
