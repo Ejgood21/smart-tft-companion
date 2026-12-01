@@ -6,7 +6,7 @@ import unittest
 from PIL import Image, ImageDraw, ImageFont
 
 from companion.capture import CaptureWorker, read_packet
-from companion.hud import HudReader
+from companion.hud import DIGITS, HudReader
 from companion.service import Feed
 from companion.state import ConfirmReadings, Reading
 
@@ -88,6 +88,7 @@ class CaptureTests(unittest.TestCase):
                     self.assertTrue(all("psm" not in crop for crop in attempts))
                 else:
                     for crop in attempts:
+                        self.assertEqual(crop["charWhitelist"], DIGITS)
                         left, top, right, bottom = crop["region"]
                         self.assertTrue(left < 3279 < right < 3345, crop)
                         self.assertTrue(rows[0] - 37 <= top < rows[0] < bottom <= rows[0] + 41, crop)

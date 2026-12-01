@@ -19,8 +19,9 @@ from .state import FIELDS, Field, Reading
 ROOT = Path(__file__).parent.parent
 REFERENCE_SIZE = (1920, 1080)
 MIN_CONFIDENCE = 0.72
-LEVEL_LABEL = re.compile(r"(?:lv[l1i]?|level)\.?\s*(1[01]|[1-9])?", re.IGNORECASE)
-STAGE_LABEL = re.compile(r"[1-9][\-–][1-9]")
+DIGITS = "0123456789"
+LEVEL_LABEL = re.compile(r"(?:lv[l1i]?|level)\.?\s*([0-9?]{0,2})", re.IGNORECASE)
+STAGE_LABEL = re.compile(r"[1-9]-[1-9]")
 UPSCALE = 3
 PORTRAIT_STRIP = (1798, 130, 1920, 879)
 BADGE_STRIP = (1755, 141, 1859, 866)
@@ -130,6 +131,8 @@ class HudView:
         im, region, source = self.regions(field, box, right_edge)
         frame_box = tuple(round(pos) for pos in source)
         attempt = {"region": list(frame_box), "psm": psm, "threshold": threshold, "words": []}
+        if chars is not None:
+            attempt["charWhitelist"] = chars
         if white_text:
             attempt["preprocessing"] = "white text"
         self.attempts[field].append(attempt)
@@ -332,9 +335,9 @@ class HudReader:
         for box, psm, threshold in (
             ((747, 2, 837, 36), 11, 178), ((762, 5, 832, 37), 7, None), ((710, 0, 875, 57), 11, None),
         ):
-            words = view.words("stage", box, psm, "0123456789-", threshold)
+            words = view.words("stage", box, psm, DIGITS + "-", threshold)
             reading = unique([
-                Reading(word.text.replace("–", "-"), word.confidence)
+                Reading(word.text, word.confidence)
                 for word in words if STAGE_LABEL.fullmatch(word.text) and 9 <= word.height <= 32
             ])
             if reading.value is not None:
@@ -342,32 +345,37 @@ class HudReader:
         return reading
 
     def read_level(self, view: HudView) -> tuple[Reading, Word | None, bool]:
-        for box, threshold in (((240, 863, 538, 916), 172), ((240, 872, 538, 908), None)):
-            words = view.words("level", box, psm=7, threshold=threshold)
-            reading, anchor = self.level_from_words(words)
-            if anchor is not None:
-                return reading, anchor, False
-        reading, anchor = self.level_from_words(view.words("level", (206, 830, 575, 945)))
-        return reading, anchor, True
-
-    @staticmethod
-    def level_from_words(words: list[Word]) -> tuple[Reading, Word | None]:
-        matches = []
-        for word in words:
-            label = LEVEL_LABEL.fullmatch(word.text.rstrip(".,:"))
-            if label is None or word.confidence < 0.50 or not 10 <= word.height <= 32:
+        reading = Reading()
+        for box, psm, threshold, wide in (
+            ((240, 863, 538, 916), 7, 172, False),
+            ((240, 872, 538, 908), 7, None, False),
+            ((206, 830, 575, 945), 11, None, True),
+        ):
+            labels = []
+            for word in view.words("level", box, psm=psm, threshold=threshold):
+                match = LEVEL_LABEL.fullmatch(word.text.rstrip(".,:"))
+                if match is not None and word.confidence >= 0.50 and 10 <= word.height <= 32:
+                    labels.append((word, match[1]))
+            if len(labels) != 1:
                 continue
-            if label[1]:
-                matches.append((Reading(int(label[1]), word.confidence), word))
-                continue
-            right = word.x + word.width
-            for candidate in words:
-                if (candidate.text in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11")
-                        and 0 <= candidate.x - right <= 24 and abs(candidate.y - word.y) <= 6):
-                    matches.append((Reading(int(candidate.text), candidate.confidence), word))
-        reading = unique([entry[0] for entry in matches])
-        anchor = next((word for level, word in matches if level == reading), None)
-        return reading, anchor
+            anchor, suffix = labels[0]
+            edge = round(anchor.x + anchor.width)
+            if suffix:
+                # OCR sometimes joins the digits to the label. Use the right end of that word.
+                left = round(edge - anchor.height * (0.60 * len(suffix) + 0.18)) - 3
+                right = edge + 4
+            else:
+                left, right = edge, edge + 55
+            digits_box = (left, round(anchor.y) - 6, right, round(anchor.y + anchor.height) + 7)
+            reading = unique([
+                Reading(int(word.text), word.confidence)
+                for word in view.words("level", digits_box, psm=7, chars=DIGITS, threshold=threshold)
+                if word.text in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11")
+                and 9 <= word.height <= 32
+            ])
+            if reading.value is not None:
+                return reading, anchor, wide
+        return reading, None, True
 
     def read_gold(self, view: HudView, anchor: Word) -> Reading:
         # Gold and the level label move together with the bottom bar.
@@ -381,7 +389,7 @@ class HudReader:
         box = (start, center_y - 16, start + 99, center_y + 17)
         tight = (start + 17, center_y - 15, start + 86, center_y + 16)
         for region, threshold in ((box, 175), (tight, 165), (tight, None)):
-            words = view.words("gold", region, psm=7, chars="0123456789", threshold=threshold)
+            words = view.words("gold", region, psm=7, chars=DIGITS, threshold=threshold)
             reading = unique([
                 Reading(int(word.text), word.confidence)
                 for word in words if word.text.isascii() and word.text.isdigit() and
@@ -401,7 +409,7 @@ class HudReader:
         left, right = (round(ref_width / 2 + offset * aspect_correction) for offset in (16, 108))
         box = (left, center_y - 20, right, center_y + 21)
         for threshold in (158, 180):
-            words = view.words("gold", box, 7, "0123456789", threshold, white_text=True, native_pixels=True)
+            words = view.words("gold", box, 7, DIGITS, threshold, white_text=True, native_pixels=True)
             reading = unique([
                 Reading(int(word.text), word.confidence)
                 for word in words if word.text.isascii() and word.text.isdigit() and len(word.text) <= 3
@@ -437,7 +445,7 @@ class HudReader:
         for box, threshold, white_text in crops:
             if portrait is not None and not white_text and any(r.confidence >= MIN_CONFIDENCE for r in readings):
                 break
-            for word in view.words("hp", box, psm=7, chars="0123456789", threshold=threshold,
+            for word in view.words("hp", box, psm=7, chars=DIGITS, threshold=threshold,
                                    right_edge=portrait is not None, white_text=white_text):
                 if (word.text.isascii() and word.text.isdigit() and len(word.text) <= 3
                         and int(word.text) <= 150 and 9 <= word.height <= 35):

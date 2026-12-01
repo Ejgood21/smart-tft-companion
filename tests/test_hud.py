@@ -2,16 +2,47 @@ import json
 from pathlib import Path
 from time import perf_counter
 import unittest
+from unittest.mock import Mock
 
 from PIL import Image, ImageDraw, ImageFont
 
-from companion.hud import HudReader, HudView, Layout, MIN_CONFIDENCE
+from companion.hud import DIGITS, HudReader, HudView, Layout, MIN_CONFIDENCE, Word
 from companion.state import ConfirmReadings
 
 FIXTURE_DIRECTORY = Path(__file__).with_name("fixtures")
 
 
 class HudTests(unittest.TestCase):
+    def test_numeric_hud_words_are_checked_before_confirmation(self):
+        reader = HudReader()
+        self.addCleanup(reader.close)
+        ocr = Mock()
+        view = HudView(Image.new("RGB", (1920, 1080)), Layout("Full frame", (0, 0, 1920, 1080)), ocr)
+        label = Word("Lvl.4?", 0.95, 277, 883, 63, 17)
+
+        def level_words(im, box, psm, chars, threshold, white_text):
+            if chars is None:
+                return [label]
+            return [Word("4?", 0.98, 326, 883, 12, 17)]
+
+        ocr.words.side_effect = level_words
+        self.assertIsNone(reader.read_level(view)[0].value)
+        digit_attempts = [attempt for attempt in view.attempts["level"] if "charWhitelist" in attempt]
+        self.assertTrue(digit_attempts)
+        self.assertTrue(all(attempt["charWhitelist"] == DIGITS for attempt in digit_attempts))
+
+        ocr.words.side_effect = lambda *args: [label] if args[3] is None else [Word("4", 0.98, 326, 883, 12, 17)]
+        self.assertEqual(reader.read_level(view)[0].value, 4)
+
+        ocr.words.side_effect = None
+        ocr.words.return_value = [Word("4?", 0.98, 975, 883, 16, 17)]
+        self.assertIsNone(reader.read_gold(view, label).value)
+        self.assertTrue(all(attempt["charWhitelist"] == DIGITS for attempt in view.attempts["gold"]))
+
+        ocr.words.return_value = [Word("2-?", 0.98, 773, 12, 24, 16)]
+        self.assertIsNone(reader.read_stage(view).value)
+        self.assertTrue(all(attempt["charWhitelist"] == DIGITS + "-" for attempt in view.attempts["stage"]))
+
     def test_ultrawide_gold_uses_center_badge_and_ignores_streak(self):
         frame = Image.new("RGB", (3440, 1440), (37, 47, 61))
         draw = ImageDraw.Draw(frame)
