@@ -134,7 +134,7 @@ class Feed:
             self._carousel = (carousel, captured) if active and carousel is not None else None
             if active and held:
                 self._held = held
-            if self._bench and isinstance(stage, str) and not bench.unread:
+            if self._bench and bench.patch is not None and isinstance(stage, str) and not bench.unread:
                 if self._loot_patch != bench.patch:
                     self._loot = OpenerLoot()
                     self._loot_patch = bench.patch
@@ -213,10 +213,8 @@ class Feed:
             bench = self._bench[0] if self._bench and 0 <= now - self._bench[1] < FRESH_SECONDS else None
             carousel = self._carousel[0] if self._carousel and 0 <= now - self._carousel[1] < FRESH_SECONDS else None
             offer = self._offer[0] if self._offer and 0 <= now - self._offer[1] < FRESH_SECONDS else None
-            if catalog is None:
-                self._bench = None
             patch = catalog.patch if catalog else None
-            fresh_bench = bool(bench and bench.patch == patch and (bench.counts or not bench.unread))
+            fresh_bench = bool(catalog and bench and bench.patch == patch and (bench.counts or not bench.unread))
             live_champions = set(catalog.champions) if catalog and shop else set()
             held = self._held[1] if self._held and self._held[0] == patch and (live or carousel or fresh_bench) else ()
             offered = tuple(ident for ident in offer.ids if ident) if offer and offer.patch == patch else ()

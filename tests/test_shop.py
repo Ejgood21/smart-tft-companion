@@ -8,7 +8,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from companion.capture import CaptureWorker
 from companion.hud import HudReader, Layout
-from companion.live_data import Catalog, Champion, Comp, LiveCatalog, load_catalog
+from companion.live_data import ACADEMY, METATFT, Catalog, Champion, Comp, LiveCatalog, load_catalog
 from companion.service import Feed
 from companion.shop import ShopReader, ShopReading, ShopSlot, match_champion, shop_state
 from companion.state import ConfirmReadings
@@ -79,15 +79,17 @@ class ShopTests(unittest.TestCase):
                 champ = match_champion(text, cost, name_score, price_score, champions)
                 self.assertEqual(champ.id if champ else None, expected)
 
-    def test_loads_current_champions_and_final_comp_members_from_live_schema(self):
+    def test_loads_newest_public_guides_and_assets_when_page_patch_is_old(self):
         source = json.loads((FIXTURES / "augment_sources.json").read_text())
         catalog = fixture_catalog()
-        source["/tierlist/comps/__data.json"]["nodes"][0]["data"][1] = catalog.patch
-        for guide in source["/api/tierlist/comps"]["guides"]:
-            guide["set"] = catalog.game_set
-        source["/api/tierlist/comps"]["guides"][0]["finalComp"] = [
+        guide_data = source["/api/tierlist/comps"]
+        del guide_data["patch"]
+        newest = dict(guide_data["guides"][0], id="new", title="New current guide", set=19,
+                      updated="2026-12-02 15:47:29.987Z", mainChampion={"apiName": "DA_Zeri19", "cost": 5})
+        newest["finalComp"] = [
             {"apiName": ident} for ident in catalog.comps[0].final_units
         ]
+        guide_data["guides"].extend([newest, dict(newest, set=20, isPublic=False)])
         source["/api/assets/champions"]["champions"] = [
             {"apiName": c.id, "name": c.name, "cost": c.cost, "set": catalog.game_set} for c in catalog.champions
         ] + [
@@ -99,12 +101,32 @@ class ShopTests(unittest.TestCase):
         for item in source["/api/assets/items"]["items"]:
             item["set"] = catalog.game_set
         overall = source["/tft-stat-api/unit_detail_overall"]
-        overall.update(tft_set="TFTSet19", games=[{"day": 1, "count": 100, "patch": ["19.1", ""]}])
+        overall.update(unit="DA_Zeri19", tft_set="TFTSet19", updated=1796231160494,
+                       games=[{"day": 1, "count": 100, "patch": ["19.1", ""]}])
         items = source["/tft-stat-api/unit_detail_items"]
-        items.update(tft_set="TFTSet19", build_games=[{"patch": "19.1", "b_patch_version": ""}])
-        fetched = load_catalog(lambda host, path, **query: source[path])
+        items.update(unit="DA_Zeri19", tft_set="TFTSet19", build_games=[{"patch": "19.1", "b_patch_version": ""}])
+
+        def fetch(host, path, **query):
+            if host == ACADEMY:
+                self.assertEqual(query, {"set": 19} if path.startswith("/api/assets/") else {})
+                self.assertNotEqual(path, "/tierlist/comps/__data.json")
+            if host == METATFT:
+                self.assertEqual(query["unit"], "DA_Zeri19")
+            return source[path]
+
+        fetched = load_catalog(fetch)
+        self.assertEqual((fetched.game_set, fetched.patch), (19, "19.1"))
         self.assertEqual(fetched.champions, catalog.champions)
+        self.assertEqual([c.id for c in fetched.comps], ["new"])
         self.assertEqual(fetched.comps[0].final_units, catalog.comps[0].final_units)
+        newest["updated"] = "2026-12-01 13:00:00Z"
+        with self.assertRaisesRegex(ValueError, "patches could not be matched"):
+            load_catalog(fetch)
+        source["/api/assets/champions"]["patch"] = "19.1"
+        self.assertEqual(load_catalog(fetch).patch, "19.1")
+        source["/api/assets/champions"]["patch"] = "19.2"
+        with self.assertRaisesRegex(ValueError, "patches differ"):
+            load_catalog(fetch)
 
     def test_ocr_reads_five_names_and_prices_in_full_and_ultrawide_capture(self):
         reader = HudReader()
@@ -143,7 +165,7 @@ class ShopTests(unittest.TestCase):
         hidden_state = shop_state(shop.read(hidden, layout, catalog, 2.6), catalog, catalog.comps[0], 5, "live")
         self.assertEqual(hidden_state["status"], "stale")
         self.assertTrue(all(s["name"] is None and s["action"] is None for s in hidden_state["slots"]))
-        self.assertIsNone(shop.read(frame, layout, None, 3.25))
+        self.assertEqual(slot_ids(shop.read(frame, layout, None, 3.25)), [None] * 5)
         self.assertEqual(slot_ids(shop.read(frame, layout, catalog, 3.9)), [None] * 5)
 
     def test_buy_flags_require_membership_and_fresh_affordable_gold(self):
@@ -162,9 +184,11 @@ class ShopTests(unittest.TestCase):
                 self.assertEqual([s["action"] for s in state["slots"]], expected)
                 self.assertEqual(state["comp"]["tier"] if state["comp"] else None, "S" if selected else None)
         unverified = shop_state(reading, None, None, 99, "unavailable")
-        self.assertTrue(all(s["name"] is None and s["action"] == "unavailable" for s in unverified["slots"]))
+        self.assertEqual(unverified["status"], "live")
+        self.assertEqual([s["name"] for s in unverified["slots"]], [c.name for c in catalog.champions[:5]])
+        self.assertTrue(all(s["action"] is None for s in unverified["slots"]))
 
-    def test_capture_feed_expires_shop_slots_and_discards_them_on_source_failure(self):
+    def test_capture_feed_keeps_confirmed_shop_read_only_on_source_failure(self):
         catalog = fixture_catalog()
         source = LiveCatalog(lambda: catalog)
         source.refresh()
@@ -187,6 +211,14 @@ class ShopTests(unittest.TestCase):
             self.assertEqual(feed.read()["shop"]["status"], "stale")
         with patch.object(source, "_load", side_effect=OSError("offline")):
             source.refresh()
-        unavailable = feed.read()["shop"]
-        self.assertEqual(unavailable["status"], "unavailable")
-        self.assertTrue(all(s["name"] is None and s["action"] == "unavailable" for s in unavailable["slots"]))
+        offline = feed.read()["shop"]
+        self.assertEqual((offline["status"], offline["dataStatus"], offline["comp"]), ("live", "unavailable", None))
+        self.assertTrue(all(s["name"] and s["action"] is None for s in offline["slots"]))
+        worker.analyze(reader, agreement, frame, perf_counter())
+        self.assertEqual(feed.read()["shop"]["status"], "unavailable")
+        worker.analyze(reader, agreement, frame, perf_counter())
+        self.assertEqual(feed.read()["shop"], offline)
+        with patch("companion.service.perf_counter", return_value=perf_counter() + 3):
+            self.assertEqual(feed.read()["shop"]["status"], "unavailable")
+        source.refresh()
+        self.assertEqual(feed.read()["shop"]["status"], "stale")

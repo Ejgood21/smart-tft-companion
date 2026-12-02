@@ -8,6 +8,7 @@ from PIL import Image
 
 from .hud import MIN_CONFIDENCE, REFERENCE_SIZE, Layout, Tesseract, Word
 from .live_data import Catalog, Champion, Comp
+from .observation_labels import labels
 from .ocr_names import glyph_key, normalize_name, single_glyph_change
 from .state import ConfirmReadings, Reading
 
@@ -31,7 +32,7 @@ class ShopSlot:
 
 @dataclass(frozen=True)
 class ShopReading:
-    patch: str
+    patch: str | None
     slots: tuple[ShopSlot, ...]
 
 
@@ -102,7 +103,7 @@ class ShopReader:
         self.ocr = ocr
         self.pool = pool
         self.agreement = ConfirmReadings(SLOT_KEYS)
-        self._catalog: Catalog | None = None
+        self._source_key: tuple[str | None, tuple[Champion, ...]] | None = None
         self._viewport: tuple[int, int, int, int] | None = None
         self._scales: tuple[float, ...] = ()
         self._index = 0
@@ -112,15 +113,11 @@ class ShopReader:
 
     def read(self, frame: Image.Image, layout: Layout, catalog: Catalog | None,
              captured: float) -> ShopReading | None:
-        if catalog is None:
+        patch, champions = (catalog.patch, catalog.champions) if catalog else (None, labels()[1])
+        key = (patch, champions)
+        if self._source_key != key:
             self.agreement.reset()
-            self._catalog = None
-            return None
-        if self._catalog is not catalog:
-            if (self._catalog is None or self._catalog.patch != catalog.patch
-                    or self._catalog.champions != catalog.champions):
-                self.agreement.reset()
-            self._catalog = catalog
+            self._source_key = key
         if layout.viewport != self._viewport:
             self.agreement.reset()
             self._viewport = layout.viewport
@@ -133,7 +130,7 @@ class ShopReader:
         if scale != self._last_scale:
             self.agreement.reset()
             self._last_scale = scale
-        observed = self.scan(frame, layout, scale, catalog.champions)
+        observed = self.scan(frame, layout, scale, champions)
         if any(slot.champion for slot in observed):
             self._working_scale, self._missed = scale, False
         else:
@@ -146,7 +143,7 @@ class ShopReader:
             for key, slot in zip(SLOT_KEYS, observed)
         }
         confirmed = self.agreement.update(readings, captured)
-        return ShopReading(catalog.patch, tuple(
+        return ShopReading(patch, tuple(
             ShopSlot(slot.champion if confirmed[key].value is not None else None, confirmed[key].confidence)
             for key, slot in zip(SLOT_KEYS, observed)
         ))
@@ -201,15 +198,15 @@ class ShopReader:
 
 def shop_state(reading: ShopReading | None, catalog: Catalog | None, comp: Comp | None,
                gold: int | None, data_status: str) -> dict:
-    current = reading is not None and catalog is not None and reading.patch == catalog.patch
-    champions = set(catalog.champions) if catalog else set()
+    current = reading is not None and (catalog is None or reading.patch == catalog.patch)
+    if catalog is None:
+        comp = None
+    champions = set(catalog.champions) if catalog else None
     slots = []
     for index, slot in enumerate(reading.slots if current else (ShopSlot(),) * len(SLOT_KEYS), 1):
-        champion = slot.champion if slot.champion in champions else None
+        champion = slot.champion if champions is None or slot.champion in champions else None
         action = None
-        if catalog is None:
-            action = "unavailable"
-        elif champion is not None and comp is not None:
+        if champion is not None and comp is not None:
             if champion.id not in comp.final_units:
                 action = "ignore"
             elif gold is None:
@@ -222,6 +219,6 @@ def shop_state(reading: ShopReading | None, catalog: Catalog | None, comp: Comp 
             "confidence": slot.confidence if current else 0.0, "action": action,
         })
     count = sum(slot["fresh"] for slot in slots)
-    status = "unavailable" if catalog is None else "live" if count == len(SLOT_KEYS) else "partial" if count else "stale"
+    status = "live" if count == len(SLOT_KEYS) else "partial" if count else "stale" if catalog else "unavailable"
     return {"status": status, "dataStatus": data_status, "slots": slots,
             "comp": {"id": comp.id, "name": comp.name, "tier": comp.tier} if comp else None}

@@ -13,6 +13,7 @@ from PIL import Image, ImageStat
 
 from .hud import REFERENCE_SIZE, Layout
 from .live_data import Catalog, Comp, Item
+from .observation_labels import labels
 from .state import ConfirmReadings, Reading
 
 ICON_FILE = Path(__file__).with_name("item_icons.json")
@@ -29,7 +30,7 @@ type SlotOrigin = tuple[int, int, float]
 
 @dataclass(frozen=True)
 class BenchReading:
-    patch: str
+    patch: str | None
     counts: tuple[tuple[str, int], ...]
     confidence: float
     unread: int
@@ -185,13 +186,9 @@ class ItemBenchReader:
     def read(self, frame: Image.Image, layout: Layout, catalog: Catalog | None, captured: float,
              own_view: bool) -> BenchReading | None:
         self.last_attempt = None
-        if catalog is None:
-            self.reset()
-            self._catalog_key = None
-            return None
-
-        known = frozenset(item.id for item in catalog.items if item.kind == "components")
-        key = (catalog.patch, known)
+        patch = catalog.patch if catalog else None
+        known = frozenset(item.id for item in catalog.items if item.kind == "components") if catalog else frozenset(labels()[0])
+        key = (patch, known)
         if self._catalog_key != key or self._viewport != layout.viewport:
             self.reset()
             self._grid = None
@@ -210,7 +207,7 @@ class ItemBenchReader:
         self.last_attempt = {"visible": True, "scale": grid.scale, "slots": total, "unread": unread,
                              "candidates": dict(counts), "confidence": round(score if counts else 0, 3)}
         vote = self.agreement.update({"bench": Reading(repr((counts, unread)), score)}, captured)["bench"]
-        return BenchReading(catalog.patch, counts, vote.confidence, unread) if vote.value is not None else None
+        return BenchReading(patch, counts, vote.confidence, unread) if vote.value is not None else None
 
 
 def craftable_items(counts: Counter, item_index: dict[str, Item], comp: Comp) -> list[dict]:
@@ -229,26 +226,27 @@ def craftable_items(counts: Counter, item_index: dict[str, Item], comp: Comp) ->
 
 def item_bench_state(reading: BenchReading | None, catalog: Catalog | None, comp: Comp | None,
                      data_status: str) -> dict:
-    result = {"status": "unavailable", "dataStatus": data_status, "fresh": False,
+    if catalog is None:
+        comp = None
+    result = {"status": "stale" if catalog else "unavailable", "dataStatus": data_status, "fresh": False,
               "confidence": 0.0, "unreadSlots": None, "components": [],
               "comp": {"id": comp.id, "name": comp.name, "tier": comp.tier} if comp else None,
               "suggestionStatus": "unavailable", "suggestions": []}
-    if catalog is None:
-        return result
-    result["suggestionStatus"] = "stale" if comp else "read-only"
-    if reading is None or reading.patch != catalog.patch:
-        result["status"] = "stale"
+    if catalog:
+        result["suggestionStatus"] = "stale" if comp else "read-only"
+    if reading is None or (catalog and reading.patch != catalog.patch):
         return result
 
-    index = {item.id: item for item in catalog.items}
-    counts = Counter({ident: count for ident, count in reading.counts if ident in index and index[ident].kind == "components"})
+    index = {item.id: item for item in catalog.items} if catalog else {}
+    names = {ident: item.name for ident, item in index.items() if item.kind == "components"} if catalog else labels()[0]
+    counts = Counter({ident: count for ident, count in reading.counts if ident in names})
     unread = reading.unread + sum(count for ident, count in reading.counts if ident not in counts)
     if unread and not counts:
         result.update(status="stale", unreadSlots=unread)
         return result
     result.update(status="partial" if unread else "live", fresh=True, confidence=round(reading.confidence, 3),
                   unreadSlots=unread, components=[
-                      {"id": ident, "name": index[ident].name, "count": count, "icon": f"/component-icons/{ident}"}
+                      {"id": ident, "name": names[ident], "count": count, "icon": f"/component-icons/{ident}"}
                       for ident, count in counts.items()
                   ])
     if comp:
