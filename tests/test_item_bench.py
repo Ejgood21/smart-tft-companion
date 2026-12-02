@@ -169,5 +169,25 @@ class ItemBenchTests(unittest.TestCase):
             self.assertEqual((expired["status"], expired["suggestions"]), ("stale", []))
         with patch.object(source, "_load", side_effect=OSError("offline")):
             source.refresh()
-        failed = feed.read()["itemBench"]
-        self.assertEqual((failed["status"], failed["components"], failed["suggestions"]), ("unavailable", [], []))
+        state = feed.read()
+        failed = state["itemBench"]
+        self.assertEqual((failed["status"], failed["dataStatus"], failed["suggestionStatus"]),
+                         ("live", "unavailable", "unavailable"))
+        self.assertEqual((failed["components"][0]["count"], failed["suggestions"]), (2, []))
+        self.assertEqual(state["compRecommendation"]["status"], "unavailable")
+        self.assertEqual(state["carousel"]["status"], "unavailable")
+
+    def test_item_bench_confirms_two_frames_without_ever_loading_a_catalog(self):
+        layout = Layout("Full frame", (0, 0, 3440, 1440))
+        reader = ItemBenchReader()
+        frame = bench_frame([ROD, ROD], size=(3440, 1440), scale=1.15)
+        self.assertIsNone(reader.read(frame, layout, None, 0, True))
+        reading = reader.read(frame, layout, None, .6, True)
+        self.assertIsNotNone(reading, reader.last_attempt)
+        self.assertIsNone(reading.patch)
+        offline = item_bench_state(reading, None, None, "unavailable")
+        self.assertEqual(offline["components"], [
+            {"id": ROD, "name": "Needlessly Large Rod", "count": 2, "icon": f"/component-icons/{ROD}"},
+        ])
+        live = catalog()
+        self.assertEqual(item_bench_state(reading, live, live.comps[0], "live")["suggestions"], [])

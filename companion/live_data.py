@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from datetime import datetime
 from http.client import HTTPException
 import json
 import re
@@ -17,6 +18,7 @@ REFRESH_SECONDS = 120
 DATA_TTL_SECONDS = 300
 RANKS = "CHALLENGER,DIAMOND,EMERALD,GRANDMASTER,MASTER,PLATINUM"
 COMP_TIERS = ("S", "A", "B", "X", "C", "D")
+DAY_MS = 86_400_000
 
 
 @dataclass(frozen=True)
@@ -99,15 +101,49 @@ def patch_id(patch, revision="") -> str:
     return value.lower() if re.fullmatch(r"[0-9]+\.[0-9]+[a-z]?", value, re.I) else ""
 
 
-def academy_patch(payload: dict) -> str:
-    # The Svelte endpoint puts patch metadata in an indexed data node.
-    for node in payload["nodes"]:
-        values = node.get("data") if isinstance(node, dict) else None
-        if values and isinstance(values[0], dict) and "patch" in values[0]:
-            index = values[0]["patch"]
-            if type(index) is int and 0 < index < len(values) and (patch := patch_id(values[index])):
-                return patch
-    raise ValueError("Academy did not identify the current patch")
+def game_patch(row: dict) -> str:
+    value = row["patch"]
+    return patch_id(*value) if isinstance(value, list) else patch_id(value)
+
+
+def guide_updated(timestamp) -> int:
+    try:
+        updated = datetime.fromisoformat(timestamp)
+    except (TypeError, ValueError):
+        return 0
+    return int(updated.timestamp() * 1000) if updated.tzinfo is not None else 0
+
+
+def verified_patch(game_set: int, guides: list[dict], sources: tuple[dict, ...], overall: dict, items: dict) -> str:
+    days = [row for row in overall["games"] if row.get("count", 0) > 0
+            and type(row.get("day")) is int and row["day"] > 0]
+    latest_day = min((row["day"] for row in days), default=None)
+    current = {game_patch(row) for row in days if row["day"] == latest_day}
+    builds = {patch_id(row["patch"], row.get("b_patch_version")) for row in items["build_games"]}
+    if len(current) != 1 or builds != current:
+        raise ValueError("Academy and MetaTFT patches differ")
+    patch = next(iter(current))
+    prefix = f"{game_set}."
+    if not patch.startswith(prefix):
+        raise ValueError("Academy and MetaTFT patches differ")
+
+    academy = {label for entry in (*sources, *guides)
+               if (label := patch_id(entry.get("patch"))).startswith(prefix)}
+    if academy:
+        if academy != {patch}:
+            raise ValueError("Academy and MetaTFT patches differ")
+        return patch
+
+    # Match v1's patch window check when current-set Academy guides omit a patch.
+    latest_other = min((row["day"] for row in days if game_patch(row) != patch), default=float("inf"))
+    oldest_current = max(row["day"] for row in days if game_patch(row) == patch)
+    first_full_day = min(latest_other - 1, oldest_current)
+    meta_updated = overall.get("updated", 0)
+    current_window = meta_updated // DAY_MS * DAY_MS - (first_full_day - 1) * DAY_MS
+    academy_updated = guide_updated(sources[0].get("lastUpdated")) or max(guide_updated(g.get("updated")) for g in guides)
+    if not (first_full_day >= 1 and 0 < current_window <= academy_updated <= meta_updated):
+        raise ValueError("Academy and MetaTFT patches could not be matched")
+    return patch
 
 
 def augment_id(row) -> str | None:
@@ -196,13 +232,13 @@ def comp_from_guide(guide: dict, items: tuple[Item, ...]) -> Comp:
 
 
 def load_catalog(fetch=get_json) -> Catalog:
-    patch = academy_patch(fetch(ACADEMY, "/tierlist/comps/__data.json"))
-    game_set = int(patch.split(".", 1)[0])
-    guide_data = fetch(ACADEMY, "/api/tierlist/comps", set=game_set)
-    guides = [g for g in guide_data["guides"] if g.get("isPublic") and g.get("set") == game_set
-              and isinstance(g.get("finalComp"), list)]
-    unit = next((g["mainChampion"]["apiName"] for g in guides
-                 if g.get("mainChampion", {}).get("apiName") and g["mainChampion"].get("cost", 0) > 0), None)
+    guide_data = fetch(ACADEMY, "/api/tierlist/comps")
+    public = [g for g in guide_data["guides"] if g.get("isPublic") and isinstance(g.get("finalComp"), list)
+              and type(g.get("set")) is int and g["set"] > 0]
+    game_set = max((g["set"] for g in public), default=0)
+    guides = [g for g in public if g["set"] == game_set]
+    unit = next((main["apiName"] for g in guides if (main := g.get("mainChampion"))
+                 and main.get("apiName") and main.get("cost", 0) > 0), None)
     if not unit:
         raise ValueError("No Academy guide with a playable champion")
     filters = dict(unit=unit, patch="current", queue=1100, days=3, rank=RANKS, permit_filter_adjustment="true")
@@ -217,15 +253,7 @@ def load_catalog(fetch=get_json) -> Catalog:
 
     if any(m.get("unit") != unit or m.get("tft_set") != f"TFTSet{game_set}" for m in (overall, items)):
         raise ValueError("Academy and MetaTFT sets differ")
-    days = [row for row in overall["games"] if row.get("count", 0) > 0 and row.get("day", 0) > 0]
-    current_day = min((row["day"] for row in days), default=None)
-    def game_patch(row: dict) -> str:
-        value = row["patch"]
-        return patch_id(*value) if isinstance(value, list) else patch_id(value)
-    current_patches = {game_patch(row) for row in days if row["day"] == current_day}
-    build_patches = {patch_id(row["patch"], row.get("b_patch_version")) for row in items["build_games"]}
-    if current_patches != {patch} or build_patches != {patch}:
-        raise ValueError("Academy and MetaTFT patches differ")
+    patch = verified_patch(game_set, guides, (guide_data, augments_data, champion_data, item_data), overall, items)
 
     assets = augments_data["augments"]
     unit_assets = champion_data["champions"]

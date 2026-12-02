@@ -296,8 +296,10 @@
     }
 
     function renderShop(shop) {
+      const ready = shop?.status === "live" || shop?.status === "partial";
       const message = !shop ? "Local feed unavailable." :
         shop.dataStatus === "loading" ? "Checking live Academy and MetaTFT data…" :
+        shop.dataStatus === "unavailable" && ready ? "Showing confirmed shop slots. Buy flags unavailable." :
         shop.status === "unavailable" ? "Shop unread. Buy flags unavailable until live data is verified." :
         shop.status === "stale" ? "Shop stale. Waiting for readable slots." :
         shop.status === "partial" ? "Some shop slots are unread." : "";
@@ -340,6 +342,9 @@
       itemCards = key;
       const message = !bench ? "Local feed unavailable." :
         bench.dataStatus === "loading" ? "Checking live Academy and MetaTFT data…" :
+        bench.dataStatus === "unavailable" && bench.fresh ?
+          (bench.components.length ? "Showing confirmed components. Item suggestions unavailable." :
+            "No loose components detected. Item suggestions unavailable.") :
         bench.status === "unavailable" ? "Components unread. Item suggestions unavailable until live data is verified." :
         bench.status === "stale" ? "Item bench stale. Waiting for a confirmed read." :
         bench.status === "partial" ? `${bench.unreadSlots} unread ${bench.unreadSlots === 1 ? "slot" : "slots"}.` :

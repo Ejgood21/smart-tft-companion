@@ -75,7 +75,8 @@ class AugmentTests(unittest.TestCase):
         catalog = load_catalog(fetch)
         self.assertEqual((catalog.game_set, catalog.patch), (18, "18.7"))
         self.assertEqual({host for host, _, _ in calls}, {ACADEMY, METATFT})
-        self.assertIn((ACADEMY, "/api/tierlist/comps", {"set": 18}), calls)
+        self.assertIn((ACADEMY, "/api/tierlist/comps", {}), calls)
+        self.assertIn((ACADEMY, "/api/assets/champions", {"set": 18}), calls)
         source["/tft-stat-api/unit_detail_items"]["build_games"][0]["patch"] = "18.6"
         with self.assertRaisesRegex(ValueError, "patches differ"):
             load_catalog(fetch)

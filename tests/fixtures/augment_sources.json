@@ -1,6 +1,7 @@
 {
   "/tierlist/comps/__data.json": {"nodes": [{"data": [{"patch": 1}, "18.7"]}]},
   "/api/tierlist/comps": {
+    "patch": "18.7",
     "guides": [
       {"id": "fast", "compSlug": "fast", "title": "High Tower Fast 9", "set": 18, "tier": "S", "style": "Fast 9",
        "isPublic": true, "finalComp": [], "mainChampion": {"apiName": "DA_FixtureChampion", "cost": 4},
