@@ -12,6 +12,7 @@ from PIL import Image
 
 from .augment_advice import OFFER_STAGES
 from .augment_capture import OfferReader
+from .carousel_capture import CarouselReader, HeldAugmentReader
 from .hud import HudReader, Layout, ROOT
 from .item_bench import ItemBenchReader
 from .service import CaptureStatus, Feed
@@ -61,7 +62,10 @@ class CaptureWorker:
         self.offer_reader: OfferReader | None = None
         self.shop_reader: ShopReader | None = None
         self.item_reader: ItemBenchReader | None = None
+        self.carousel_reader: CarouselReader | None = None
+        self.held_reader: HeldAugmentReader | None = None
         self.offer_stage: tuple[str, float] | None = None
+        self.match_stage: str | None = None
 
     def run(self) -> None:
         reader = None
@@ -73,6 +77,8 @@ class CaptureWorker:
             self.offer_reader = OfferReader(reader.ocr)
             self.shop_reader = ShopReader(reader.ocr, reader.pool)
             self.item_reader = ItemBenchReader()
+            self.carousel_reader = CarouselReader()
+            self.held_reader = HeldAugmentReader()
             confirmed = ConfirmReadings()
             if self.fixture is not None:
                 self.feed.set_capture("fixture")
@@ -100,6 +106,12 @@ class CaptureWorker:
         self.last_layout = observation.layout
         readings = confirmed.update(observation.readings, timestamp)
         catalog, _ = self.feed.catalog()
+        if observation.visible_stage:
+            if observation.visible_stage.startswith("1-") and self.match_stage and not self.match_stage.startswith("1-"):
+                self.offer_stage = None
+                if self.held_reader:
+                    self.held_reader.reset()
+            self.match_stage = observation.visible_stage
         offer = None
         if observation.visible_stage in OFFER_STAGES:
             self.offer_stage = observation.visible_stage, timestamp
@@ -111,16 +123,23 @@ class CaptureWorker:
             if offer is not None:
                 self.offer_stage = stage, timestamp
         shop = self.shop_reader.read(image, observation.layout, catalog, timestamp) if self.shop_reader else None
+        own_view = observation.readings["level"].value is not None
+        carousel = self.carousel_reader.read(image, observation.layout, catalog, observation.visible_stage,
+                                              own_view, timestamp) if self.carousel_reader else None
+        held = self.held_reader.observe(image, observation.layout, catalog, observation.visible_stage,
+                                        offer, timestamp, own_view) if self.held_reader else ()
         bench = None
         if self.item_reader:
-            own_view = observation.readings["level"].value is not None
-            bench = self.item_reader.read(image, observation.layout, catalog, timestamp, own_view)
+            shared_draft = bool(carousel and any(candidate.item for candidate in carousel.candidates))
+            bench = self.item_reader.read(image, observation.layout, catalog, timestamp, own_view or shared_draft)
         if perf_counter() - timestamp >= FRESH_SECONDS:
             confirmed.reset()
             if self.shop_reader:
                 self.shop_reader.agreement.reset()
             if self.item_reader:
                 self.item_reader.reset()
+            if self.carousel_reader:
+                self.carousel_reader.reset()
         self.feed.update(readings, timestamp, {
             "frameSize": image.size,
             "layout": observation.layout.name,
@@ -132,7 +151,8 @@ class CaptureWorker:
             "confirmed": [field for field, reading in readings.items() if reading.value is not None],
             "attempts": observation.attempts,
             "itemBench": self.item_reader.last_attempt if self.item_reader else None,
-        }, offer, shop, bench)
+            "carouselCandidates": len(carousel.candidates) if carousel else None,
+        }, offer, shop, bench, carousel, (catalog.patch, held) if catalog and held else None)
 
     def native(self, reader: HudReader, confirmed: ConfirmReadings) -> None:
         packaged = ROOT / "capture" / "tft-capture.exe"

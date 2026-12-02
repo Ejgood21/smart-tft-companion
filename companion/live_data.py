@@ -54,6 +54,13 @@ class Comp:
     listed: tuple[str, ...]
     final_units: frozenset[str] = frozenset()
     item_targets: tuple[str, ...] = ()
+    core_units: frozenset[str] = frozenset()
+    early_units: frozenset[str] = frozenset()
+    gate: tuple[str, str] | None = None
+    primary_emblems: frozenset[str] = frozenset()
+    flex_emblems: frozenset[str] = frozenset()
+    target_holders: tuple[str, ...] = ()
+    component_priorities: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -109,36 +116,83 @@ def augment_id(row) -> str | None:
     return None
 
 
-def item_order(guide: dict, items: tuple[Item, ...]) -> tuple[str, ...]:
+def guide_targets(guide: dict, items: tuple[Item, ...]) -> tuple[tuple[str, str], ...]:
     """Apply the guide's Item Priority order to the actual lineup, one copy at a time."""
     recipes = {item.id: item.recipe for item in items if item.recipe}
     components = {item.id for item in items if item.kind == "components"}
     carry = (guide.get("mainChampion") or {}).get("apiName")
     units = sorted(guide["finalComp"], key=lambda unit: unit.get("apiName") != carry)
-    available = [ident for unit in units for ident in unit.get("items") or () if ident in recipes]
+    available = [(ident, unit.get("apiName", "")) for unit in units for ident in unit.get("items") or ()
+                 if ident in recipes]
     priorities = [row.get("apiName") for row in guide.get("carousel") or ()]
     chosen = {}
     for index, ident in enumerate(priorities):
-        if ident in available:
-            chosen[index] = ident
-            available.remove(ident)
+        entry = next((row for row in available if row[0] == ident), None)
+        if entry:
+            chosen[index] = entry
+            available.remove(entry)
 
     ordered = []
     if not any(ident in recipes for ident in priorities):
         for unit in guide.get("earlyComp") or ():
             for ident in unit.get("items") or ():
-                if ident in available:
-                    ordered.append(ident)
-                    available.remove(ident)
+                entry = next((row for row in available if row[0] == ident), None)
+                if entry:
+                    ordered.append(entry)
+                    available.remove(entry)
     for index, ident in enumerate(priorities):
         if index in chosen:
             ordered.append(chosen[index])
         elif ident in components:
-            match = next((target for target in available if ident in recipes[target]), None)
+            match = next((target for target in available if ident in recipes[target[0]]), None)
             if match:
                 ordered.append(match)
                 available.remove(match)
     return tuple(ordered + available)
+
+
+def item_order(guide: dict, items: tuple[Item, ...]) -> tuple[str, ...]:
+    return tuple(item for item, _ in guide_targets(guide, items))
+
+
+def comp_from_guide(guide: dict, items: tuple[Item, ...]) -> Comp:
+    units = guide["finalComp"]
+    final = frozenset(u["apiName"] for u in units if isinstance(u.get("apiName"), str))
+    carry = (guide.get("mainChampion") or {}).get("apiName")
+    core = frozenset(u["apiName"] for u in units if u.get("apiName") in final
+                     and (u["apiName"] == carry or len(u.get("items") or ()) >= 2))
+    by_id = {item.id: item for item in items}
+    emblems = {item.id for item in items if item.kind == "emblems"}
+    targets = guide_targets(guide, items)
+    featured_item = (guide.get("mainItem") or {}).get("apiName")
+    featured_augment = augment_id(guide.get("mainAugment"))
+    primary = {ident for unit in units for ident in unit.get("items") or () if ident in emblems}
+    if featured_item in emblems:
+        primary.add(featured_item)
+    flex = set()
+    base = {ident for unit in units for ident in unit.get("items") or () if ident in emblems}
+    for alt in guide.get("altBuilds") or ():
+        if alt.get("apiName") in final:
+            alternatives = set(alt.get("items") or ()) & emblems
+            (primary if len(alternatives) == 1 else flex).update(alternatives)
+    raw_gate = guide.get("gatedBy") or {}
+    gate = None
+    if raw_gate.get("type") in ("augment", "item", "emblem") and isinstance(raw_gate.get("id"), str):
+        gate = raw_gate["type"], raw_gate["id"]
+    elif guide["tier"] == "X":
+        if featured_augment:
+            gate = "augment", featured_augment
+        elif featured_item in by_id and by_id[featured_item].kind != "components":
+            gate = ("emblem" if featured_item in emblems else "item"), featured_item
+        elif len(base) == 1:
+            gate = "emblem", next(iter(base))
+    preferences = tuple(row["apiName"] for row in guide.get("carousel") or ()
+                        if row.get("apiName") in by_id and by_id[row["apiName"]].kind == "components")
+    return Comp(str(guide["id"]), guide.get("compSlug") or "", guide["title"], guide["tier"], guide.get("style") or "",
+                featured_augment, tuple(filter(None, map(augment_id, guide.get("augments") or ()))), final,
+                tuple(ident for ident, _ in targets), core,
+                frozenset(u["apiName"] for u in guide.get("earlyComp") or () if isinstance(u.get("apiName"), str)),
+                gate, frozenset(primary), frozenset(flex - primary), tuple(holder for _, holder in targets), preferences)
 
 
 def load_catalog(fetch=get_json) -> Catalog:
@@ -180,11 +234,10 @@ def load_catalog(fetch=get_json) -> Catalog:
         raise ValueError("Academy returned mixed-set assets")
     components = {row["apiName"] for row in item_rows if not row.get("disabled") and row.get("type") == "components"}
     items = tuple(
-        Item(row["apiName"], row["name"], row["type"], tuple(recipe) if len(recipe) == 2 else ())
+        Item(row["apiName"], row["name"], row["type"], tuple(recipe)
+             if row["type"] in ("craftables", "emblems") and len(recipe) == 2 and all(p in components for p in recipe) else ())
         for row in item_rows for recipe in (row.get("composition") or (),)
-        if not row.get("disabled") and row.get("apiName") and row.get("name")
-        and row.get("type") in ("components", "craftables", "emblems")
-        and all(part in components for part in recipe)
+        if not row.get("disabled") and row.get("apiName") and row.get("name") and row.get("type")
     )
     augments = tuple(
         Augment(a["apiName"], a["name"].strip(), a.get("description") or "",
@@ -193,11 +246,7 @@ def load_catalog(fetch=get_json) -> Catalog:
         and a.get("tier") in (1, 2, 3)
     )
     comps = tuple(
-        Comp(str(g["id"]), g.get("compSlug") or "", g["title"], g["tier"], g.get("style") or "",
-             augment_id(g.get("mainAugment")),
-             tuple(filter(None, map(augment_id, g.get("augments") or ()))),
-             frozenset(u["apiName"] for u in g["finalComp"] if isinstance(u.get("apiName"), str)),
-             item_order(g, items))
+        comp_from_guide(g, items)
         for g in guides if g.get("id") and g.get("title") and g.get("tier") in COMP_TIERS
     )
     champions = tuple(dict.fromkeys(

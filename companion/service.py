@@ -10,6 +10,8 @@ from typing import Literal
 
 from .augment_advice import OFFER_STAGES, MatchContext, recommend
 from .augment_capture import OfferReading
+from .carousel_advice import CarouselReading, OpenerLoot, carousel_state
+from .comp_recommendation import MatchEvidence, comp_state
 from .item_bench import OTHER, BenchReading, icon_art, item_bench_state
 from .live_data import Catalog, Comp, LiveCatalog
 from .shop import ShopReading, shop_state
@@ -45,6 +47,10 @@ class Feed:
         self._offer: tuple[OfferReading, float] | None = None
         self._shop: tuple[ShopReading, float] | None = None
         self._bench: tuple[BenchReading, float] | None = None
+        self._carousel: tuple[CarouselReading, float] | None = None
+        self._held: tuple[str, tuple[tuple[str, str], ...]] | None = None
+        self._loot = OpenerLoot()
+        self._loot_patch: str | None = None
         self._seen_stage: str | None = None
         self._seen_offers: set[str] = set()
         self._last_stage: str | None = None
@@ -69,11 +75,15 @@ class Feed:
                 self._offer = None
                 self._shop = None
                 self._bench = None
+                self._carousel = None
             if status in ("ended", "declined", "error", "unsupported"):
                 self._comp = None
                 self._seen_stage = None
                 self._seen_offers.clear()
                 self._last_stage = None
+                self._held = None
+                self._loot = OpenerLoot()
+                self._loot_patch = None
 
     def frame_received(self, size: tuple[int, int]) -> None:
         with self._lock:
@@ -103,7 +113,8 @@ class Feed:
 
     def update(self, readings: dict[Field, Reading], captured: float, attempt: dict | None = None,
                offer: OfferReading | None = None, shop: ShopReading | None = None,
-               bench: BenchReading | None = None) -> None:
+               bench: BenchReading | None = None, carousel: CarouselReading | None = None,
+               held: tuple[str, tuple[tuple[str, str], ...]] | None = None) -> None:
         with self._lock:
             self._readings = readings
             age = perf_counter() - captured
@@ -114,10 +125,20 @@ class Feed:
                     self._comp = None
                     self._seen_stage = None
                     self._seen_offers.clear()
+                    self._held = None
+                    self._loot = OpenerLoot()
                 self._last_stage = stage
             self._offer = (offer, captured) if active and offer is not None else None
             self._shop = (shop, captured) if active and shop is not None else None
             self._bench = (bench, captured) if active and bench is not None else None
+            self._carousel = (carousel, captured) if active and carousel is not None else None
+            if active and held:
+                self._held = held
+            if self._bench and isinstance(stage, str) and not bench.unread:
+                if self._loot_patch != bench.patch:
+                    self._loot = OpenerLoot()
+                    self._loot_patch = bench.patch
+                self._loot.record(stage, captured, bench.counts)
             if self._offer is not None:
                 if self._seen_stage != offer.stage:
                     self._seen_offers.clear()
@@ -190,8 +211,27 @@ class Feed:
             selected = next((c for c in catalog.comps if c.id == self._comp), None) if catalog else None
             shop = self._shop[0] if self._shop and 0 <= now - self._shop[1] < FRESH_SECONDS else None
             bench = self._bench[0] if self._bench and 0 <= now - self._bench[1] < FRESH_SECONDS else None
+            carousel = self._carousel[0] if self._carousel and 0 <= now - self._carousel[1] < FRESH_SECONDS else None
+            offer = self._offer[0] if self._offer and 0 <= now - self._offer[1] < FRESH_SECONDS else None
             if catalog is None:
                 self._bench = None
+            patch = catalog.patch if catalog else None
+            fresh_bench = bool(bench and bench.patch == patch and (bench.counts or not bench.unread))
+            live_champions = set(catalog.champions) if catalog and shop else set()
+            held = self._held[1] if self._held and self._held[0] == patch and (live or carousel or fresh_bench) else ()
+            offered = tuple(ident for ident in offer.ids if ident) if offer and offer.patch == patch else ()
+            stage = self._readings.get("stage", Reading()).value if live else None
+            evidence = MatchEvidence(
+                stage if isinstance(stage, str) else (carousel.stage if carousel and carousel.patch == patch else None),
+                self.measured("gold", live), self.measured("hp", live), self.measured("level", live),
+                bench.counts if fresh_bench else (),
+                tuple(slot.champion.id for slot in shop.slots if slot.champion in live_champions)
+                if shop and shop.patch == patch else (),
+                (offer.stage, offered) if offered else None, held,
+            )
+            decisions, chosen = comp_state(catalog, evidence, selected)
+            decisions["heldAugments"] = [item.name for _, ident in held for item in catalog.augments if item.id == ident] if catalog else []
+            bag = self._loot.snapshot() if self._loot_patch == patch else ()
             return {
                 "status": status,
                 "updatedAt": self._updated_at,
@@ -203,6 +243,8 @@ class Feed:
                 "augment": self.augment_state(now, live, catalog, data_status, selected),
                 "shop": shop_state(shop, catalog, selected, self.measured("gold", live), data_status),
                 "itemBench": item_bench_state(bench, catalog, selected, data_status),
+                "compRecommendation": decisions,
+                "carousel": carousel_state(catalog, chosen, carousel, evidence, fresh_bench, bag),
             }
 
 
