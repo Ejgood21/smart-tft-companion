@@ -92,6 +92,12 @@ class FeedServerTests(unittest.TestCase):
         self.assertEqual(headers["Cross-Origin-Resource-Policy"], "same-origin")
         self.assertEqual(headers["Cache-Control"], "no-store")
         self.assertEqual(self.request(headers=origin)[0], 403)
+        status, headers, _ = self.request("OPTIONS", headers={
+            **origin, "Access-Control-Request-Method": "GET",
+            "Access-Control-Request-Private-Network": "true",
+        })
+        self.assertEqual(status, 403)
+        self.assertIsNone(headers["Access-Control-Allow-Private-Network"])
 
     def test_admitted_slow_pass_stays_current_only_while_frames_and_analysis_progress(self):
         from unittest.mock import patch
@@ -107,13 +113,6 @@ class FeedServerTests(unittest.TestCase):
             self.assertEqual(self.feed.read()["status"], "live")
         with patch("companion.service.perf_counter", return_value=104.3):
             self.assertEqual(self.feed.read()["status"], "stale")
-
-        status, headers, _ = self.request("OPTIONS", headers={
-            **origin, "Access-Control-Request-Method": "GET",
-            "Access-Control-Request-Private-Network": "true",
-        })
-        self.assertEqual(status, 403)
-        self.assertIsNone(headers["Access-Control-Allow-Private-Network"])
 
     def test_other_origins_cannot_read_the_feed_in_a_browser(self):
         origin = {"Origin": "https://example.org"}
