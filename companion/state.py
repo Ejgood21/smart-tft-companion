@@ -4,9 +4,10 @@ from dataclasses import dataclass
 from time import perf_counter
 from typing import Literal, TypedDict
 
-type Field = Literal["gold", "hp", "level", "stage"]
+type Field = Literal["gold", "hp", "level", "stage", "xp"]
 type Value = int | str
 FIELDS: tuple[Field, ...] = ("gold", "hp", "level", "stage")
+HUD_FIELDS: tuple[Field, ...] = (*FIELDS, "xp")
 FRESH_SECONDS = 2.5
 
 
@@ -16,7 +17,7 @@ class GameState(TypedDict):
     level: int | None
     stage: str | None
     stageEstimate: str | None
-    xp: None
+    xp: str | None
     gameTimeSeconds: None
     players: list[object]
 
@@ -38,7 +39,7 @@ class Vote:
 class ConfirmReadings:
     """Require two agreeing frames for new values and reacquire after one miss."""
 
-    def __init__(self, fields: tuple[str, ...] = FIELDS) -> None:
+    def __init__(self, fields: tuple[str, ...] = HUD_FIELDS) -> None:
         self._fields = fields
         self._votes: dict[str, Vote] = {}
 
@@ -78,7 +79,7 @@ def game_state(readings: dict[Field, Reading]) -> GameState:
         "level": readings["level"].value,
         "stage": stage,
         "stageEstimate": stage,  # Compatibility with Slice 1 consumers.
-        "xp": None,
+        "xp": readings.get("xp", Reading()).value,
         "gameTimeSeconds": None,
         "players": [],
     }

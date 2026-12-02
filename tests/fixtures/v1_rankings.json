@@ -1,0 +1,111 @@
+[
+  {
+    "owned": {},
+    "held": [],
+    "ranked": [
+      [
+        "fast",
+        0,
+        24,
+        24
+      ],
+      [
+        "rock",
+        0,
+        12,
+        12
+      ],
+      [
+        "flex",
+        0,
+        0,
+        0
+      ]
+    ]
+  },
+  {
+    "owned": {
+      "DA_Component_NeedlesslyLargeRod": 2
+    },
+    "held": [],
+    "ranked": [
+      [
+        "fast",
+        0,
+        24,
+        24
+      ],
+      [
+        "rock",
+        10,
+        12,
+        22
+      ],
+      [
+        "flex",
+        4,
+        0,
+        4
+      ]
+    ]
+  },
+  {
+    "owned": {
+      "DA_Component_BFSword": 1,
+      "DA_Component_TearOfTheGoddess": 1
+    },
+    "held": [],
+    "ranked": [
+      [
+        "fast",
+        10,
+        24,
+        34
+      ],
+      [
+        "rock",
+        0,
+        12,
+        12
+      ],
+      [
+        "flex",
+        0,
+        0,
+        0
+      ]
+    ]
+  },
+  {
+    "owned": {},
+    "held": [
+      "DA_18_FOURcing"
+    ],
+    "ranked": [
+      [
+        "hero",
+        28,
+        12,
+        40
+      ],
+      [
+        "rock",
+        28,
+        12,
+        40
+      ],
+      [
+        "fast",
+        0,
+        24,
+        24
+      ],
+      [
+        "flex",
+        0,
+        0,
+        0
+      ]
+    ]
+  }
+]

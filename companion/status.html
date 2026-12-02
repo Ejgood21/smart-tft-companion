@@ -139,6 +139,7 @@
       <div><dt>HP</dt><dd id="hp" aria-describedby="hp-detail">—</dd><small id="hp-detail"></small></div>
       <div><dt>Level</dt><dd id="level" aria-describedby="level-detail">—</dd><small id="level-detail"></small></div>
       <div><dt>Stage</dt><dd id="stage" aria-describedby="stage-detail">—</dd><small id="stage-detail"></small></div>
+      <div><dt>XP</dt><dd id="xp" aria-describedby="xp-detail">—</dd><small id="xp-detail"></small></div>
     </dl>
     <p id="updated" hidden></p>
     <details id="diagnostics">
@@ -147,11 +148,17 @@
       <pre id="ocr-attempts" hidden></pre>
       <p><a href="/diagnostics">View local diagnostics JSON</a></p>
     </details>
-    <p><a href="/state">View JSON feed</a></p>
+    <details>
+      <summary>Side-by-side inputs</summary>
+      <p>Use these readings for the same-state comparison in Carousel.</p>
+      <button id="freeze-inputs" type="button" aria-pressed="false">Freeze inputs</button>
+      <pre id="comparison-inputs"></pre>
+    </details>
+    <p><a href="/">Back to Carousel</a> · <a href="/state">View JSON feed</a></p>
   </main>
   <script>
     const byId = (id) => document.getElementById(id);
-    const fields = ["gold", "hp", "level", "stage"];
+    const fields = ["gold", "hp", "level", "stage", "xp"];
     const compSelect = byId("comp-select");
     let compOptions = "";
     let offerCards = "";
@@ -201,7 +208,7 @@
       const details = byId("ocr-attempts");
       details.hidden = attempt == null;
       if (!attempt) return;
-      const lines = [attempt.layout + ` [${attempt.viewport.join(", ")}] at ${Math.round(attempt.hudScaleTried * 100)}% HUD scale`,
+      const lines = [attempt.layout + ` [${attempt.viewport.join(", ")}] · ${Math.round(attempt.hudScaleTried * 100)}% text crop profile`,
         `Frame ${attempt.frameSize.join(" × ")}, ${attempt.frameAgeAtCompletionMs} ms old when OCR completed.`, ""];
       if (attempt.layoutChanged) lines.push("Capture layout changed. Frame agreement restarted.", "");
       for (const field of fields) {
@@ -209,14 +216,19 @@
         const outcome = candidate == null ? "no accepted value" :
           `${candidate} (${attempt.confirmed.includes(field) ? "confirmed" : "awaiting another frame"})`;
         lines.push(`${field.toUpperCase()} · ${outcome}`);
-        if (!attempt.attempts[field].length) lines.push("  Skipped because the level label could not be used to locate gold.");
-        for (const crop of attempt.attempts[field]) {
+        if (!attempt.attempts[field]?.length) lines.push("  No crop attempted.");
+        for (const crop of attempt.attempts[field] ?? []) {
           const words = crop.words.map(word => `${JSON.stringify(word.text)} ${Math.round(word.confidence * 100)}%`);
           const mode = crop.threshold == null ? "automatic contrast" : `threshold ${crop.threshold}`;
           const method = crop.psm == null ? crop.preprocessing : [crop.preprocessing, mode, `PSM ${crop.psm}`].filter(Boolean).join(", ");
           lines.push(`  [${crop.region.join(", ")}] (${method}) · ` +
             (crop.error ?? (words.length ? words.join(", ") : "no OCR text")));
         }
+      }
+      if (attempt.itemBench) {
+        const bench = attempt.itemBench;
+        lines.push("", "ITEM BENCH", ...((bench.regions ?? []).map(box => "  [" + box.join(", ") + "]")));
+        lines.push(bench.reason ?? (bench.visible ? `  ${bench.slots} slots · ${bench.unread} unread · ${Math.round(bench.scale * 100)}% grid` : ""));
       }
       details.textContent = lines.join("\n");
     }
@@ -504,8 +516,23 @@
       renderCarousel(snapshot?.carousel);
       render(snapshot, diagnostics);
       renderDiagnostics(diagnostics);
+      if (snapshot && byId("freeze-inputs").getAttribute("aria-pressed") === "false") {
+        const basis = {
+          ...snapshot.inputs, compBasedOn: snapshot.compRecommendation?.basedOn,
+          tempoBasedOn: snapshot.compRecommendation?.tempo?.basedOn,
+          augmentBasedOn: snapshot.augment?.basedOn, carouselBasis: snapshot.carousel?.priorityBasis
+        };
+        const values = JSON.stringify(basis, null, 2);
+        if (byId("comparison-inputs").textContent !== values) byId("comparison-inputs").textContent = values;
+      }
       setTimeout(refresh, 400);
     }
+    byId("freeze-inputs").addEventListener("click", event => {
+      const button = event.currentTarget;
+      const freeze = button.getAttribute("aria-pressed") === "false";
+      button.setAttribute("aria-pressed", String(freeze));
+      button.textContent = freeze ? "Resume updating" : "Freeze inputs";
+    });
     refresh();
   </script>
 </body>

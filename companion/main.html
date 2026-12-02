@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0d1318">
+  <title>Carousel · Smart TFT Companion</title>
+  <link rel="stylesheet" href="/main.css">
+  <script src="/main.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M16 2 29 9v14l-13 7L3 23V9Z" stroke="currentColor" stroke-width="1.8"/><path d="m16 8 7 4v8l-7 4-7-4v-8Z" stroke="currentColor" stroke-width="1.8"/></svg>
+      <div><h1 id="app-title">Carousel</h1><div id="comp-fit"></div></div>
+    </div>
+    <div class="topright">
+      <div class="hud" aria-label="Game HUD">
+        <span>Gold <b id="hud-gold">?</b></span><span>HP <b id="hud-hp">?</b></span>
+        <span>Level <b id="hud-level">?</b></span><span>Round <b id="hud-stage">?</b></span>
+        <span>XP <b id="hud-xp">?</b></span>
+      </div>
+      <a href="/status">Diagnostics</a>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <div class="pagehead">
+      <div class="actions"><button id="explore-mode" type="button" hidden>Explore builds</button></div>
+      <label>Planned comp <select id="comp-select"><option value="">Any comp</option></select></label>
+    </div>
+
+    <div class="climb-layout">
+      <div class="climb-plan">
+        <section id="explore" class="panel comp-finder" aria-labelledby="finder-title">
+          <div class="finder-heading"><h2 id="finder-title">Explore builds</h2></div>
+          <div class="finder-list-heading">Closest routes from what you have</div>
+          <div id="comp-suggestions"></div>
+        </section>
+
+        <div id="pin-plan" hidden>
+          <section id="next-build" aria-label="Next item"></section>
+          <section class="panel pivot-section" aria-labelledby="alternative-title">
+            <div><h2 id="alternative-title">Best alternative</h2><div id="alternative"></div></div>
+          </section>
+        </div>
+
+        <section class="panel shopping" aria-labelledby="shopping-title">
+          <div class="panelhead"><h2 id="shopping-title">Carousel priorities</h2></div>
+          <div id="shopping" class="shoppinglist"></div>
+          <div id="carousel-pick"></div>
+          <div id="carousel-map" class="carousel-map" aria-label="Carousel positions"></div>
+        </section>
+
+        <section class="panel bench" aria-labelledby="game-decisions-title">
+          <div class="panelhead"><h2 id="game-decisions-title">Game decisions</h2></div>
+          <p id="tempo" class="tempo"></p>
+          <section class="decision-section" aria-labelledby="augment-title">
+            <h3 id="augment-title">Augment choices</h3>
+            <div id="augment-offers" class="offer-grid"></div>
+          </section>
+          <section class="decision-section" aria-labelledby="shop-title">
+            <h3 id="shop-title">Shop</h3>
+            <div id="shop-slots" class="shop-grid"></div>
+          </section>
+          <section class="decision-section" aria-labelledby="craft-title">
+            <h3 id="craft-title">Craftable for your comp</h3>
+            <div id="craftable" class="craftable"></div>
+          </section>
+        </section>
+
+        <section id="build-queue" class="plan-queue" aria-labelledby="queue-title" hidden>
+          <div class="queuehead"><h2 id="queue-title">Build Queue</h2></div>
+          <div id="queue"></div>
+        </section>
+      </div>
+      <aside class="component-rail panel" aria-labelledby="component-title">
+        <div class="component-heading"><h2 id="component-title">Components</h2></div>
+        <div id="bench" class="benchgrid"></div>
+      </aside>
+    </div>
+  </main>
+
+  <dialog id="pivot-dialog" aria-labelledby="pivot-title">
+    <div class="panelhead"><h2 id="pivot-title">Pivot</h2><form method="dialog"><button aria-label="Close">×</button></form></div>
+    <div id="pivot-results"></div>
+  </dialog>
+</body>
+</html>

@@ -6,7 +6,7 @@ import unittest
 from PIL import Image, ImageDraw, ImageFont
 
 from companion.capture import CaptureWorker, read_packet
-from companion.hud import DIGITS, HudReader
+from companion.hud import DIGITS, HudReader, HudView, Layout
 from companion.service import Feed
 from companion.state import ConfirmReadings, Reading
 
@@ -133,3 +133,13 @@ class CaptureTests(unittest.TestCase):
                 break
         self.assertEqual(recovered["status"], "live")
         self.assertTrue(all(recovered["fields"][field]["fresh"] for field in expected))
+
+    def test_centered_text_view_does_not_clip_ultrawide_hp_badge(self):
+        reader = HudReader()
+        self.addCleanup(reader.close)
+        text_layout = Layout("Centered 16:9 viewport", (440, 0, 3000, 1440))
+        for rows, expected in [((916,), 86), ((480, 916), None)]:
+            with self.subTest(rows=rows):
+                view = HudView(ultrawide_ranked_frame(rows), text_layout, reader.ocr)
+                self.assertEqual(reader.read_hp(view).value, expected, view.attempts["hp"])
+                self.assertTrue(all(box["region"][0] > 3000 for box in view.attempts["hp"]))

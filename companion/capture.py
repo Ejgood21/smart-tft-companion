@@ -104,7 +104,8 @@ class CaptureWorker:
         if layout_changed:
             confirmed.reset()
         self.last_layout = observation.layout
-        readings = confirmed.update(observation.readings, timestamp)
+        candidates = {**observation.readings, "xp": observation.xp}
+        readings = confirmed.update(candidates, timestamp)
         catalog, _ = self.feed.catalog()
         if observation.visible_stage:
             if observation.visible_stage.startswith("1-") and self.match_stage and not self.match_stage.startswith("1-"):
@@ -147,7 +148,7 @@ class CaptureWorker:
             "layoutChanged": layout_changed,
             "hudScaleTried": observation.layout.scale,
             "missingAnchors": observation.missing_anchors,
-            "candidates": {field: reading.value for field, reading in observation.readings.items()},
+            "candidates": {field: reading.value for field, reading in candidates.items()},
             "confirmed": [field for field, reading in readings.items() if reading.value is not None],
             "attempts": observation.attempts,
             "itemBench": self.item_reader.last_attempt if self.item_reader else None,

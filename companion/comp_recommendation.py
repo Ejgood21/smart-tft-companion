@@ -62,9 +62,20 @@ def desired_level(comp: Comp | None, stage: tuple[int, int]) -> int:
 def level_roll(evidence: MatchEvidence, comp: Comp | None) -> dict:
     stage = round_number(evidence.stage)
     gold, level, hp = evidence.gold, evidence.level, evidence.hp
-    if stage is None or gold is None or level is None or hp is None:
-        return {"action": "unavailable", "text": "Waiting for confirmed gold, HP, level, and stage."}
-    target = desired_level(comp, stage)
+    target = desired_level(comp, stage) if stage else None
+    if stage is None and gold is None and level is None and hp is None:
+        return {"action": "unavailable", "text": "No confirmed tempo inputs."}
+    if not stage or gold is None or level is None:
+        notes = []
+        if target is not None:
+            notes.append(f"Level {target} is the target for {evidence.stage}.")
+        if gold is not None:
+            notes.append(f"{gold} gold available. XP costs 4 gold and a refresh costs 2.")
+        elif hp is not None:
+            notes.append(f"{hp} HP. Check gold before buying XP or refreshing.")
+        elif level is not None:
+            notes.append(f"Level {level}. Check the round before leveling or rolling.")
+        return {"action": "plan", "text": " ".join(notes)}
     urgent = bleeding(evidence)
     if stage[0] < 2:
         return {"action": "save", "text": f"Save gold for the opener. You have {gold} gold."}
@@ -82,7 +93,7 @@ def level_roll(evidence: MatchEvidence, comp: Comp | None) -> dict:
     reroll = comp and "reroll" in comp.style.casefold()
     if reroll and gold >= 52 and stage[0] >= 3:
         return {"action": "roll", "text": f"Slow roll above 50 gold. You can afford {(gold - 50) // 2} refreshes above interest."}
-    return {"action": "save", "text": f"Save gold at level {level}. You have {gold} gold and {hp} HP."}
+    return {"action": "save", "text": f"Save gold at level {level}. You have {gold} gold."}
 
 
 def component_fit(index: dict[str, Item], targets: tuple[str, ...], owned: Counter):
@@ -232,6 +243,7 @@ def score_comp(comp: Comp, evidence: MatchEvidence, catalog: Catalog, index: dic
 
 
 @lru_cache(maxsize=24)
+@lru_cache(maxsize=32)
 def rank_comps(catalog: Catalog, evidence: MatchEvidence) -> tuple[RankedComp, ...]:
     by_item = {item.id: item for item in catalog.items}
     by_champion = {unit.id: unit.name for unit in catalog.champions}
@@ -266,19 +278,27 @@ def comp_state(catalog: Catalog | None, evidence: MatchEvidence, selected: Comp 
     result["status"] = "waiting"
     rows = rank_comps(catalog, evidence)
     candidates = [row for row in rows if not row.blocked]
-    any_evidence = bool(evidence.components or evidence.shop or evidence.offered or evidence.held or
-                        all(value is not None for value in (evidence.gold, evidence.hp, evidence.level, evidence.stage)))
+    hud = [name for name, value in (("gold", evidence.gold), ("HP", evidence.hp), ("level", evidence.level),
+                                    ("stage", evidence.stage)) if value is not None]
+    result["basedOn"] = ["Academy tiers", *hud]
+    result["basedOn"] += [label for label, used in (
+        ("loose components", evidence.components), ("visible shop offers", evidence.shop),
+        ("offered augments", evidence.offered), ("held augments", evidence.held),
+    ) if used]
+    any_evidence = len(result["basedOn"]) > 1
     standing = {row.comp.id: rank for rank, row in enumerate(candidates, 1)}
 
     def view(row):
         return {"id": row.comp.id, "name": row.comp.name, "tier": row.comp.tier, "rank": standing.get(row.comp.id),
-                "score": row.score, "fit": row.fit, "tierPoints": row.bonus, "driver": row.driver, "blocked": row.blocked}
+                "score": row.score, "fit": row.fit, "tierPoints": row.bonus, "driver": row.driver, "blocked": row.blocked,
+                "carryId": row.comp.carry}
 
     if any_evidence and candidates:
         result["status"] = "ready"
         result["top"] = [view(row) for row in candidates[:3]]
     chosen = selected or (candidates[0].comp if any_evidence and candidates else None)
     result["tempo"] = level_roll(evidence, chosen)
+    result["tempo"]["basedOn"] = hud + ([chosen.name] if chosen and hud else [])
     if selected:
         pinned = next((row for row in rows if row.comp.id == selected.id), None)
         if pinned:
@@ -286,16 +306,20 @@ def comp_state(catalog: Catalog | None, evidence: MatchEvidence, selected: Comp 
         alternative = next((row for row in candidates if row.comp.id != selected.id), None) if any_evidence else None
         if alternative:
             result["alternative"] = view(alternative)
+            outlook = alternative.driver
             if pinned is None or pinned.blocked:
                 change = "Already playable while the pinned line has an unmet or unread requirement."
             elif standing[alternative.comp.id] < standing[selected.id]:
                 change = "Already ranks ahead on current evidence."
+                outlook = f"{alternative.driver}. Already ranks ahead."
             else:
                 ahead = pinned.score - alternative.score
                 needed = round(ahead + (.01 if alternative.fit + ahead <= pinned.fit else 0), 2)
                 change = f"Needs {needed:g} more fit points from components, shop offers, or augments to rank ahead."
                 if part := swing_component(catalog, evidence, pinned.comp, alternative.comp):
                     change = f"Needs {needed:g} more fit points. One more {part} would put it ahead."
+                    outlook = f"One more {part} would put it ahead."
             result["alternative"]["change"] = change
+            result["alternative"]["outlook"] = outlook
     result["unitSignal"] = "Visible shop offers"
     return result, chosen

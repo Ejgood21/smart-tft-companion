@@ -191,3 +191,20 @@ class ItemBenchTests(unittest.TestCase):
         ])
         live = catalog()
         self.assertEqual(item_bench_state(reading, live, live.comps[0], "live")["suggestions"], [])
+
+    def test_centered_text_view_reads_the_left_edge_item_tray(self):
+        size = (3440, 1440)
+        layout = Layout("Centered 16:9 viewport", (440, 0, 3000, 1440))
+        for edge in (0, 440):
+            with self.subTest(edge=edge):
+                frame = bench_frame([ROD, ROD, TEAR], size, 1.15)
+                if edge:
+                    stripe = frame.crop((0, 0, 185, size[1]))
+                    frame.paste("#11171d", (0, 0, 185, size[1]))
+                    frame.paste(stripe, (edge, 0))
+                reader = ItemBenchReader()
+                self.assertIsNone(reader.read(frame, layout, None, 0, True))
+                found = reader.read(frame, layout, None, .7, True)
+                self.assertIsNotNone(found, reader.last_attempt)
+                self.assertEqual(dict(found.counts), {ROD: 2, TEAR: 1})
+                self.assertEqual(reader.last_attempt["regions"][-1][0], edge)
