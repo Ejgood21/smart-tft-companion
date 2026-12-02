@@ -13,6 +13,10 @@
     ]
   },
   "/api/assets/champions": { "champions": [{"apiName": "DA_FixtureChampion", "name": "Fixture Champion", "cost": 4, "set": 18}] },
+  "/api/assets/items": { "items": [
+    {"apiName": "DA_Component_NeedlesslyLargeRod", "name": "Needlessly Large Rod", "type": "components", "composition": [], "set": 18},
+    {"apiName": "DA_RabadonsDeathcap", "name": "Rabadon's Deathcap", "type": "craftables", "composition": ["DA_Component_NeedlesslyLargeRod", "DA_Component_NeedlesslyLargeRod"], "set": 18}
+  ] },
   "/api/assets/augments": {
     "augments": [
       {"apiName": "level", "name": "Level Up!", "description": "Gain 8 XP immediately. When you buy XP, gain an additional 2.", "stages": ["2-1"], "set": 18, "tier": 3},

@@ -1,0 +1,173 @@
+"""Item tray fixtures exercise the visual reader and live-guide recipe ranking."""
+
+from collections import Counter
+from dataclasses import replace
+from io import BytesIO
+import json
+from pathlib import Path
+from time import perf_counter
+import unittest
+from unittest.mock import patch
+
+from PIL import Image, ImageDraw, ImageEnhance
+
+from companion.capture import CaptureWorker
+from companion.hud import HudReader, Layout
+from companion.item_bench import BenchReading, ItemBenchReader, icon_art, item_bench_state, match_icon
+from companion.live_data import LiveCatalog, item_order, load_catalog
+from companion.service import Feed
+from companion.state import ConfirmReadings
+
+FIXTURES = Path(__file__).with_name("fixtures")
+SWORD = "DA_Component_BFSword"
+TEAR = "DA_Component_TearOfTheGoddess"
+BOW = "DA_Component_RecurveBow"
+GLOVES = "DA_Component_SparringGloves"
+ROD = "DA_Component_NeedlesslyLargeRod"
+SHOJIN = "DA_SpearOfShojin"
+GAUNTLET = "DA_JeweledGauntlet"
+DEATHCAP = "DA_RabadonsDeathcap"
+
+
+def catalog():
+    sources = json.loads((FIXTURES / "augment_sources.json").read_text())
+    item_data = json.loads((FIXTURES / "item_bench_catalog.json").read_text())
+    sources["/api/tierlist/comps"]["guides"][0].update(item_data["guide"])
+    sources["/api/assets/items"]["items"] = [dict(row, set=18) for row in item_data["items"]]
+    return load_catalog(lambda host, path, **query: sources[path])
+
+
+def icon(ident):
+    return Image.open(BytesIO(icon_art()[ident])).convert("RGB")
+
+
+def bench_frame(icons, size=(1920, 1080), scale=1.0, expanded=False, dimmed=False):
+    with Image.open(FIXTURES / "standard.png") as base:
+        image = base.resize(size, Image.Resampling.BICUBIC).convert("RGB")
+    unit = size[1] / 1080
+    if size[0] > 1920:
+        # Preserve the centered 16:9 HUD placement of the existing offline frame.
+        width = round(1920 * unit)
+        with Image.open(FIXTURES / "standard.png") as base:
+            image.paste(base.resize((width, size[1]), Image.Resampling.BICUBIC).convert("RGB"), ((size[0] - width) // 2, 0))
+    step = unit * scale
+    top = round((540 - (540 - 260) * scale) * unit)
+    left = round(9 * step)
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((0, top - round(21 * step), round((125 if expanded else 58) * step),
+                    top + round(554 * step)), fill="#162021")
+    tiles = 20 if expanded else 10
+    for index in range(tiles):
+        x = left + round((index // 10) * 54 * step)
+        y = top + round((index % 10) * 54 * step)
+        n = round(47 * step)
+        ident = icons[index] if index < len(icons) else None
+        draw.rectangle((x, y, x + n - 1, y + n - 1), fill="#000000")
+        for padding, fill in ((1, "#987f51" if ident else "#393a40"),
+                              (2, "#c1a569" if ident else "#3c3f44"), (5, "#000000")):
+            lead = round(padding * step)
+            draw.rectangle((x + lead, y + lead, x + n - lead - 1, y + n - lead - 1), fill=fill)
+        if ident:
+            pad = round(5 * step)
+            content = Image.new("RGB", (n - 2 * pad, n - 2 * pad), "#f606d9") if ident == "unknown" else icon(ident)
+            image.paste(content.resize((n - 2 * pad, n - 2 * pad), Image.Resampling.BICUBIC), (x + pad, y + pad))
+    if dimmed:
+        image = Image.blend(Image.new("RGB", size, "#111111"), image, .58)
+    return image
+
+
+class ItemBenchTests(unittest.TestCase):
+    def test_recognizes_real_art_and_abstains_on_ambiguous_and_blank_tiles(self):
+        for ident in (SWORD, TEAR, BOW, GLOVES, ROD, "other:JeweledGauntlet"):
+            with self.subTest(ident=ident):
+                reduced = ImageEnhance.Brightness(icon(ident).resize((25, 25))).enhance(.68)
+                found, confidence = match_icon(reduced)
+                self.assertEqual(found, ident)
+                self.assertGreater(confidence, .92)
+        near_tie = Image.blend(icon(SWORD), icon(BOW), .5)
+        self.assertEqual(match_icon(near_tie), (None, 0.0))
+        self.assertEqual(match_icon(Image.new("RGB", (38, 38), "#222222")), (None, 0.0))
+
+    def test_tray_tracks_duplicates_in_16_by_9_and_ultrawide_expanded(self):
+        live = catalog()
+        for size, scale, dimmed, expanded in (
+            ((1920, 1080), 1.0, True, False),
+            ((3440, 1440), 1.15, False, True),
+        ):
+            with self.subTest(size=size, scale=scale):
+                entries = [SWORD, ROD, ROD, BOW, "other:JeweledGauntlet", "unknown"]
+                if expanded:
+                    entries += [GLOVES, TEAR, SWORD, GLOVES, BOW, TEAR]
+                layout = Layout("Full frame", (0, 0, *size))
+                reader = ItemBenchReader()
+                frame = bench_frame(entries, size, scale, expanded, dimmed)
+                self.assertIsNone(reader.read(frame, layout, live, .0, True))
+                found = reader.read(frame, layout, live, .6, True)
+                self.assertIsNotNone(found, reader.last_attempt)
+                self.assertEqual(dict(found.counts), Counter(row for row in entries if row.startswith("DA_")), reader.last_attempt)
+                self.assertEqual(found.unread, 1, reader.last_attempt)
+                self.assertEqual(reader.last_attempt["slots"], 20 if expanded else 10)
+
+    def test_change_and_empty_tray_require_two_frames_and_hidden_is_stale(self):
+        live = catalog()
+        size = (1920, 1080)
+        layout = Layout("Full frame", (0, 0, *size))
+        reader = ItemBenchReader()
+        first = bench_frame([ROD, ROD])
+        reduced = bench_frame([ROD])
+        empty = bench_frame([])
+        hidden = Image.new("RGB", size, "#16242b")
+        self.assertIsNone(reader.read(first, layout, live, 0, True))
+        self.assertEqual(dict(reader.read(first, layout, live, .6, True).counts), {ROD: 2})
+        self.assertIsNone(reader.read(reduced, layout, live, 1.2, True))
+        self.assertEqual(dict(reader.read(reduced, layout, live, 1.8, True).counts), {ROD: 1})
+        self.assertIsNone(reader.read(empty, layout, live, 2.4, True))
+        self.assertEqual(reader.read(empty, layout, live, 3.0, True).counts, ())
+        self.assertIsNone(reader.read(hidden, layout, live, 3.6, True))
+        self.assertIsNone(reader.read(first, layout, live, 4.2, False))
+
+    def test_live_item_guide_priorities_and_recipe_counts(self):
+        live = catalog()
+        comp = live.comps[0]
+        self.assertEqual(comp.item_targets, (GAUNTLET, SHOJIN, DEATHCAP, SHOJIN))
+        raw = json.loads((FIXTURES / "item_bench_catalog.json").read_text())["guide"]
+        early_first = item_order({**raw, "carousel": [{"apiName": ROD}]}, live.items)
+        self.assertEqual(early_first, (SHOJIN, DEATHCAP, GAUNTLET, SHOJIN))
+        holdings = BenchReading(live.patch, ((ROD, 1), (GLOVES, 1), (SWORD, 2), (TEAR, 2), (BOW, 1)), .95, 0)
+        state = item_bench_state(holdings, live, comp, "live")
+        self.assertEqual([(i["id"], i["count"]) for i in state["suggestions"]], [(GAUNTLET, 1), (SHOJIN, 2)])
+        item = state["suggestions"][0]
+        self.assertEqual([part["count"] for part in item["recipe"]], [1, 1])
+        holdings = replace(holdings, counts=((ROD, 2),))
+        suggestions = item_bench_state(holdings, live, comp, "live")["suggestions"]
+        self.assertEqual([(i["id"], i["count"], i["recipe"][0]["count"]) for i in suggestions], [(DEATHCAP, 1, 2)])
+        self.assertEqual(item_bench_state(holdings, live, None, "live")["components"][0]["count"], 2)
+        self.assertEqual(item_bench_state(holdings, live, None, "live")["suggestionStatus"], "read-only")
+        self.assertEqual(item_bench_state(holdings, live, None, "live")["suggestions"], [])
+
+    def test_capture_feed_rechecks_selection_age_and_live_metadata(self):
+        live = catalog()
+        source = LiveCatalog(lambda: live)
+        source.refresh()
+        feed = Feed(source)
+        feed.set_capture("fixture")
+        hud = HudReader()
+        self.addCleanup(hud.close)
+        worker = CaptureWorker(feed)
+        worker.item_reader = ItemBenchReader()
+        readings = ConfirmReadings()
+        frame = bench_frame([ROD, ROD])
+        worker.analyze(hud, readings, frame, perf_counter())
+        worker.analyze(hud, readings, frame, perf_counter())
+        self.assertEqual(feed.read()["itemBench"]["suggestionStatus"], "read-only")
+        self.assertTrue(feed.set_comp(live.comps[0].id))
+        bench = feed.read()["itemBench"]
+        self.assertEqual(bench["components"][0]["count"], 2)
+        self.assertEqual(bench["suggestions"][0]["id"], DEATHCAP)
+        with patch("companion.service.perf_counter", return_value=perf_counter() + 3):
+            expired = feed.read()["itemBench"]
+            self.assertEqual((expired["status"], expired["suggestions"]), ("stale", []))
+        with patch.object(source, "_load", side_effect=OSError("offline")):
+            source.refresh()
+        failed = feed.read()["itemBench"]
+        self.assertEqual((failed["status"], failed["components"], failed["suggestions"]), ("unavailable", [], []))

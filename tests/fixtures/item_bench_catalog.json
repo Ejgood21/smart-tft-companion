@@ -1,0 +1,22 @@
+{
+  "items": [
+    {"apiName": "DA_Component_BFSword", "name": "B.F. Sword", "type": "components"},
+    {"apiName": "DA_Component_TearOfTheGoddess", "name": "Tear of the Goddess", "type": "components"},
+    {"apiName": "DA_Component_RecurveBow", "name": "Recurve Bow", "type": "components"},
+    {"apiName": "DA_Component_SparringGloves", "name": "Sparring Gloves", "type": "components"},
+    {"apiName": "DA_Component_NeedlesslyLargeRod", "name": "Needlessly Large Rod", "type": "components"},
+    {"apiName": "DA_SpearOfShojin", "name": "Spear of Shojin", "type": "craftables", "composition": ["DA_Component_BFSword", "DA_Component_TearOfTheGoddess"]},
+    {"apiName": "DA_JeweledGauntlet", "name": "Jeweled Gauntlet", "type": "craftables", "composition": ["DA_Component_NeedlesslyLargeRod", "DA_Component_SparringGloves"]},
+    {"apiName": "DA_RabadonsDeathcap", "name": "Rabadon's Deathcap", "type": "craftables", "composition": ["DA_Component_NeedlesslyLargeRod", "DA_Component_NeedlesslyLargeRod"]},
+    {"apiName": "DA_GiantSlayer", "name": "Giant Slayer", "type": "craftables", "composition": ["DA_Component_BFSword", "DA_Component_RecurveBow"]}
+  ],
+  "guide": {
+    "mainChampion": {"apiName": "DA_FixtureChampion", "cost": 4},
+    "finalComp": [
+      {"apiName": "support", "items": ["DA_SpearOfShojin"]},
+      {"apiName": "DA_FixtureChampion", "items": ["DA_RabadonsDeathcap", "DA_JeweledGauntlet", "DA_SpearOfShojin"]}
+    ],
+    "earlyComp": [{"apiName": "support", "items": ["DA_SpearOfShojin"]}],
+    "carousel": [{"apiName": "DA_JeweledGauntlet"}, {"apiName": "DA_Component_BFSword"}]
+  }
+}
