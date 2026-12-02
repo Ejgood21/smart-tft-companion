@@ -1,0 +1,13 @@
+{
+  "rows": [
+    {"id":"fast","name":"Fast Allegro","tier":"S","style":"Fast 9","items":["DA_SpearOfShojin"],"carry":"DA_19_Ahri"},
+    {"id":"rock","name":"Rock Encore","tier":"A","style":"2-Cost Reroll","items":["DA_RabadonsDeathcap","DA_JeweledGauntlet"],"carry":"DA_Annie19"},
+    {"id":"flex","name":"Flex Zeri","tier":"B","style":"4-Cost Fast 8","items":["DA_JeweledGauntlet"],"carry":"DA_Zeri19"},
+    {"id":"hero","name":"Hero Annie","tier":"X","style":"2-Cost Reroll","items":["DA_JeweledGauntlet"],"carry":"DA_Annie19","gate":"DA_18_FOURcing"}
+  ],
+  "carousel": [
+    ["DA_Component_RecurveBow", "DA_19_Ahri", 650, 360],
+    ["DA_Component_BFSword", "DA_Annie19", 871, 453],
+    ["DA_Component_TearOfTheGoddess", null, 1092, 546]
+  ]
+}
