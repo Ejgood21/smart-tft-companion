@@ -18,6 +18,7 @@ from companion.comp_recommendation import MatchEvidence, comp_state, component_f
 from companion.hud import Layout
 from companion.item_bench import BenchReading
 from companion.live_data import Augment, Catalog, Champion, Comp, Item, LiveCatalog
+from companion.plan_view import pinned_plan
 from companion.service import Feed
 from companion.shop import ShopReading, ShopSlot
 from companion.state import FIELDS, Reading
@@ -76,6 +77,19 @@ def carousel_frame(size, scale=1.0, move=0):
 
 
 class DecisionTests(unittest.TestCase):
+    def test_pinned_queue_reserves_components_and_offers_similar_pivots(self):
+        live = catalog()
+        comp = replace(live.comps[0], item_targets=("shojin", "shojin"),
+                       target_holders=("DA_19_Ahri", "DA_19_Ahri"))
+        items = (*live.items,
+                 Item("shojin", "Shojin", "craftables", (SWORD, TEAR), ("AD", "mana")),
+                 Item("helm", "Helm", "craftables", (ROD, TEAR), ("mana",)),
+                 Item("other", "Other", "craftables", (ROD, ROD), ("armor",)))
+        plan = pinned_plan(replace(live, comps=(comp,), items=items), comp, ((SWORD, 1), (TEAR, 1), (ROD, 1)), True)
+        self.assertEqual([row["ready"] for row in plan["queue"]], [True, False])
+        self.assertEqual([[row["id"] for row in item["pivots"]] for item in plan["queue"]], [["helm"], ["helm"]])
+        self.assertEqual([item["pivots"][0]["craftable"] for item in plan["queue"]], [True, False])
+
     def test_v1_ranking_reference_on_shared_inputs(self):
         live = catalog()
         cases = json.loads((FIXTURES / "v1_rankings.json").read_text())

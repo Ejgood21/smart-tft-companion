@@ -43,6 +43,7 @@ class Item:
     name: str
     kind: str
     recipe: tuple[str, ...] = ()
+    roles: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -152,6 +153,24 @@ def augment_id(row) -> str | None:
     if isinstance(row, dict) and not row.get("disabled") and isinstance(row.get("apiName"), str):
         return row["apiName"]
     return None
+
+
+# The v1 item pivot profile reads these tags from the verified Academy catalog.
+ITEM_ROLE_TAGS = {"ad": "AD", "ap": "AP", "tank": "tank"}
+ITEM_ROLE_TEXT = {
+    "mana": r"\bmana\b", "sustain": r"\b(?:heal(?:s|ing)?|omnivamp)\b",
+    "attack speed": r"\battack speed\b", "crit": r"\bcrit(?:ical)?\b",
+    "armor": r"\barmor\b", "magic defense": r"\bmagic resist\b",
+    "survival": r"\b(?:shield|non-lethal|immunity)\b", "sunder": r"\bsunder\b",
+    "shred": r"\bshred\b", "anti-heal": r"\bwound\b", "scaling": r"\bstack(?:s|ing)?\b",
+}
+
+
+def item_roles(row: dict) -> tuple[str, ...]:
+    tags = [ITEM_ROLE_TAGS[tag] for tag in row.get("filterType") or () if tag in ITEM_ROLE_TAGS]
+    description = row.get("description") or ""
+    tags.extend(label for label, pattern in ITEM_ROLE_TEXT.items() if re.search(pattern, description, re.I))
+    return tuple(dict.fromkeys(tags))
 
 
 def guide_targets(guide: dict, items: tuple[Item, ...]) -> tuple[tuple[str, str], ...]:
@@ -267,7 +286,8 @@ def load_catalog(fetch=get_json) -> Catalog:
     components = {row["apiName"] for row in item_rows if not row.get("disabled") and row.get("type") == "components"}
     items = tuple(
         Item(row["apiName"], row["name"], row["type"], tuple(recipe)
-             if row["type"] in ("craftables", "emblems") and len(recipe) == 2 and all(p in components for p in recipe) else ())
+             if row["type"] in ("craftables", "emblems") and len(recipe) == 2 and all(p in components for p in recipe) else (),
+             item_roles(row))
         for row in item_rows for recipe in (row.get("composition") or (),)
         if not row.get("disabled") and row.get("apiName") and row.get("name") and row.get("type")
     )

@@ -259,7 +259,7 @@ document.addEventListener("click", event => {
     put("pivot-results", item.pivots.map(pivot => `<article class="pivot-option">
       ${icon(pivot.id, "item", pivot.name)}<strong>${esc(pivot.name)}</strong>
       <span class="ingredients">${pivot.parts.map(part => componentIcon(part.id, part.name)).join("")}</span>
-      <small>${pivot.craftable ? "Ready to make" : ""}</small></article>`).join(""));
+      <small>${pivot.craftable ? "Ready to make · " : ""}${esc(pivot.reason)}</small></article>`).join(""));
     el("pivot-dialog").showModal();
   }
 });
