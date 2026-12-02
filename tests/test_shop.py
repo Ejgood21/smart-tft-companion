@@ -96,6 +96,8 @@ class ShopTests(unittest.TestCase):
         ]
         for augment in source["/api/assets/augments"]["augments"]:
             augment["set"] = catalog.game_set
+        for item in source["/api/assets/items"]["items"]:
+            item["set"] = catalog.game_set
         overall = source["/tft-stat-api/unit_detail_overall"]
         overall.update(tft_set="TFTSet19", games=[{"day": 1, "count": 100, "patch": ["19.1", ""]}])
         items = source["/tft-stat-api/unit_detail_items"]
