@@ -63,6 +63,8 @@ class Comp:
     flex_emblems: frozenset[str] = frozenset()
     target_holders: tuple[str, ...] = ()
     component_priorities: tuple[str, ...] = ()
+    carry: str | None = None
+    alt_builds: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -154,7 +156,7 @@ def augment_id(row) -> str | None:
 
 def guide_targets(guide: dict, items: tuple[Item, ...]) -> tuple[tuple[str, str], ...]:
     """Apply the guide's Item Priority order to the actual lineup, one copy at a time."""
-    recipes = {item.id: item.recipe for item in items if item.recipe}
+    recipes = {item.id: item.recipe for item in items if item.kind != "components"}
     components = {item.id for item in items if item.kind == "components"}
     carry = (guide.get("mainChampion") or {}).get("apiName")
     units = sorted(guide["finalComp"], key=lambda unit: unit.get("apiName") != carry)
@@ -228,7 +230,9 @@ def comp_from_guide(guide: dict, items: tuple[Item, ...]) -> Comp:
                 featured_augment, tuple(filter(None, map(augment_id, guide.get("augments") or ()))), final,
                 tuple(ident for ident, _ in targets), core,
                 frozenset(u["apiName"] for u in guide.get("earlyComp") or () if isinstance(u.get("apiName"), str)),
-                gate, frozenset(primary), frozenset(flex - primary), tuple(holder for _, holder in targets), preferences)
+                gate, frozenset(primary), frozenset(flex - primary), tuple(holder for _, holder in targets), preferences,
+                carry, tuple((row["apiName"], tuple(ident for ident in row.get("items") or () if ident in by_id))
+                             for row in guide.get("altBuilds") or () if row.get("apiName") in final))
 
 
 def load_catalog(fetch=get_json) -> Catalog:

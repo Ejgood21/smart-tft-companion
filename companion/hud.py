@@ -14,7 +14,7 @@ import subprocess
 
 from PIL import Image, ImageChops, ImageOps
 
-from .state import FIELDS, Field, Reading
+from .state import FIELDS, HUD_FIELDS, Field, Reading
 
 ROOT = Path(__file__).parent.parent
 REFERENCE_SIZE = (1920, 1080)
@@ -22,6 +22,8 @@ MIN_CONFIDENCE = 0.72
 DIGITS = "0123456789"
 LEVEL_LABEL = re.compile(r"(?:lv[l1i]?|level)\.?\s*([0-9?]{0,2})", re.IGNORECASE)
 STAGE_LABEL = re.compile(r"[1-9]-[1-9]")
+XP_LABEL = re.compile(r"([0-9]{1,3})/([1-9][0-9]{0,2})")
+XP_MIN_CONFIDENCE = 0.60
 UPSCALE = 3
 PORTRAIT_STRIP = (1798, 130, 1920, 879)
 BADGE_STRIP = (1755, 141, 1859, 866)
@@ -49,6 +51,14 @@ class Layout:
     name: str
     viewport: Box
     scale: float = 1.0
+
+
+def edge_viewports(frame: Image.Image, layout: Layout) -> tuple[Box, ...]:
+    """A centered HUD crop is a text OCR model. Side panels can still use the full width."""
+    x0, y0, x1, y1 = layout.viewport
+    if layout.name == "Centered 16:9 viewport" and (x0 > 0 or x1 < frame.width):
+        return (0, y0, frame.width, y1), layout.viewport
+    return (layout.viewport,)
 
 
 def layouts(frame: Image.Image) -> list[Layout]:
@@ -83,11 +93,12 @@ class Observation:
     readings: dict[Field, Reading]
     missing_anchors: list[Field]
     visible_stage: str | None
+    xp: Reading = Reading()
 
 
 class HudView:
     # These fixed points are where the HUD groups are attached to the viewport.
-    anchors = {"stage": (960, 0), "level": (960, 1080), "gold": (960, 1080), "hp": (1920, 0)}
+    anchors = {"stage": (960, 0), "level": (960, 1080), "xp": (960, 1080), "gold": (960, 1080), "hp": (1920, 0)}
 
     def __init__(self, frame: Image.Image, layout: Layout, ocr: "Tesseract") -> None:
         x0, y0, x1, y1 = layout.viewport
@@ -99,17 +110,17 @@ class HudView:
         self.frame = frame
         self.layout = layout
         self.ocr = ocr
-        self.attempts: dict[Field, list[dict]] = {field: [] for field in FIELDS}
+        self.attempts: dict[Field, list[dict]] = {field: [] for field in HUD_FIELDS}
 
-    def regions(self, field: Field, box: Box, right_edge: bool = False) -> tuple[Image.Image, Region, Region]:
+    def regions(self, field: Field, box: Box, right_edge: int | None = None) -> tuple[Image.Image, Region, Region]:
         x0, y0, x1, y1 = self.layout.viewport
         width, height = REFERENCE_SIZE
-        if right_edge:
-            # The portrait stays round and attached to the viewport's right edge on ultrawide displays.
+        if right_edge is not None:
+            # Edge HUD elements keep their aspect ratio even when the center is letterboxed.
             unit = (y1 - y0) / height
             left, top, right, bottom = box
-            source = (x1 + (left - width) * unit, y0 + top * unit,
-                      x1 + (right - width) * unit, y0 + bottom * unit)
+            source = (right_edge + (left - width) * unit, y0 + top * unit,
+                      right_edge + (right - width) * unit, y0 + bottom * unit)
             return self.frame, source, source
         left, top, right, bottom = box
         ax, ay = self.anchors[field]
@@ -120,13 +131,13 @@ class HudView:
                   x0 + region[2] * (x1 - x0) / width, y0 + region[3] * (y1 - y0) / height)
         return self.im, region, source
 
-    def pixels(self, field: Field, box: Box, right_edge: bool = False) -> Image.Image:
+    def pixels(self, field: Field, box: Box, right_edge: int | None = None) -> Image.Image:
         im, region, _ = self.regions(field, box, right_edge)
         left, top, right, bottom = box
         return im.resize((right - left, bottom - top), Image.Resampling.BILINEAR, box=region)
 
     def words(self, field: Field, box: Box, psm: int = 11, chars: str | None = None,
-              threshold: int | None = None, *, right_edge: bool = False, white_text: bool = False,
+              threshold: int | None = None, *, right_edge: int | None = None, white_text: bool = False,
               native_pixels: bool = False) -> list[Word]:
         left, top, right, bottom = box
         im, region, source = self.regions(field, box, right_edge)
@@ -138,6 +149,8 @@ class HudView:
             attempt["preprocessing"] = "white text"
         self.attempts[field].append(attempt)
         x0, y0, x1, y1 = self.layout.viewport
+        if right_edge is not None:
+            x0, x1 = 0, self.frame.width
         if source[0] < x0 or source[1] < y0 or source[2] > x1 or source[3] > y1:
             attempt["error"] = "Region extends outside the viewport"
             return []
@@ -309,6 +322,7 @@ class HudReader:
         hp_job = self.pool.submit(self.read_hp, view)
         level, anchor, used_wide_level_crop = self.read_level(view)
         stage = stage_job.result()
+        xp_job = self.pool.submit(self.read_xp, view, anchor) if anchor is not None and stage.value is not None else None
         gold = self.read_gold(view, anchor) if anchor is not None else Reading()
         result = {"gold": gold, "hp": hp_job.result(), "level": level, "stage": stage}
         missing = [field for field, reading in (("stage", stage), ("level", level)) if reading.value is None]
@@ -331,7 +345,7 @@ class HudReader:
         if missing:
             # Require both anchors before interpreting any result as a match.
             result = {field: Reading(confidence=result[field].confidence) for field in FIELDS}
-        return Observation(layout, view.attempts, result, missing, stage.value)
+        return Observation(layout, view.attempts, result, missing, stage.value, xp_job.result() if xp_job else Reading())
 
     def read_stage(self, view: HudView) -> Reading:
         for box, psm, threshold in (
@@ -402,6 +416,21 @@ class HudReader:
                 return reading
         return reading
 
+    def read_xp(self, view: HudView, anchor: Word) -> Reading:
+        x0, y0, x1, y1 = view.layout.viewport
+        ratio = (y1 - y0) * REFERENCE_SIZE[0] / ((x1 - x0) * REFERENCE_SIZE[1])
+        left, right = (round(anchor.x + delta * ratio / view.layout.scale) for delta in (79, 181))
+        center = round(anchor.y + anchor.height / 2)
+        words = view.words("xp", (left, center - 12, right, center + 18), psm=7, chars=DIGITS + "/",
+                           native_pixels=True)
+        for word in words:
+            parts = XP_LABEL.fullmatch(word.text)
+            if (len(words) == 1 and parts and int(parts[1]) < int(parts[2])
+                    and word.confidence >= XP_MIN_CONFIDENCE and 7 <= word.height <= 29):
+                # XP is display-only. Even well-formed ratios need two agreeing frames.
+                return Reading(word.text, word.confidence)
+        return Reading()
+
     def read_ultrawide_gold(self, view: HudView, center_y: int) -> Reading:
         # Horizontal HUD gaps do not stretch with an ultrawide viewport. Use the screen
         # center for the gold badge and the level label only for its height.
@@ -422,17 +451,22 @@ class HudReader:
         return reading
 
     def read_hp(self, view: HudView) -> Reading:
-        portrait, ambiguous = highlighted_portrait(view.pixels("hp", PORTRAIT_STRIP, right_edge=True))
         x0, y0, x1, y1 = view.layout.viewport
-        badge = None
-        if portrait is None and not ambiguous and view.layout.name != "Centered 16:9 viewport" and (x1 - x0) / (y1 - y0) < 1.9:
-            badge = larger_hp_badge(view.pixels("hp", BADGE_STRIP))
-        if portrait is None and badge is None:
-            _, _, region = view.regions("hp", PORTRAIT_STRIP, right_edge=True)
+        for _, _, right_edge, _ in edge_viewports(view.frame, view.layout):
+            portrait, ambiguous = highlighted_portrait(view.pixels("hp", PORTRAIT_STRIP, right_edge))
+            if portrait is not None:
+                break
+            _, _, region = view.regions("hp", PORTRAIT_STRIP, right_edge)
             view.attempts["hp"].append({
                 "region": [round(pos) for pos in region], "words": [], "preprocessing": "portrait search",
                 "error": "Multiple highlighted rows" if ambiguous else "No unique local-player row",
             })
+            if ambiguous:
+                return Reading()
+        badge = None
+        if portrait is None and view.layout.name != "Centered 16:9 viewport" and (x1 - x0) / (y1 - y0) < 1.9:
+            badge = larger_hp_badge(view.pixels("hp", BADGE_STRIP))
+        if portrait is None and badge is None:
             return Reading()
         if portrait is None:
             crops = ((badge, 165, False), (badge, None, False))
@@ -448,7 +482,7 @@ class HudReader:
             if portrait is not None and not white_text and any(r.confidence >= MIN_CONFIDENCE for r in readings):
                 break
             for word in view.words("hp", box, psm=7, chars=DIGITS, threshold=threshold,
-                                   right_edge=portrait is not None, white_text=white_text):
+                                   right_edge=right_edge if portrait is not None else None, white_text=white_text):
                 if (word.text.isascii() and word.text.isdigit() and len(word.text) <= 3
                         and int(word.text) <= 150 and 9 <= word.height <= 35):
                     readings.append(Reading(int(word.text), word.confidence))

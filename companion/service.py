@@ -11,15 +11,23 @@ from typing import Literal
 from .augment_advice import OFFER_STAGES, MatchContext, recommend
 from .augment_capture import OfferReading
 from .carousel_advice import CarouselReading, OpenerLoot, carousel_state
+from .carousel_capture import artwork
 from .comp_recommendation import MatchEvidence, comp_state
 from .item_bench import OTHER, BenchReading, icon_art, item_bench_state
 from .live_data import Catalog, Comp, LiveCatalog
+from .plan_view import pinned_plan
 from .shop import ShopReading, shop_state
-from .state import FIELDS, FRESH_SECONDS, Field, Reading, Value, game_state
+from .state import FRESH_SECONDS, HUD_FIELDS, Field, Reading, Value, game_state
 
 LOOPBACK = "127.0.0.1"
 FEED_PORT = 8765
 STATUS_PAGE = Path(__file__).with_name("status.html")
+VIEW_FILES = {
+    "/": ("main.html", "text/html; charset=utf-8"),
+    "/status": ("status.html", "text/html; charset=utf-8"),
+    "/main.css": ("main.css", "text/css; charset=utf-8"),
+    "/main.js": ("main.js", "text/javascript; charset=utf-8"),
+}
 
 type CaptureStatus = Literal["picking", "capturing", "declined", "ended", "error", "unsupported", "fixture"]
 
@@ -29,6 +37,7 @@ class Feed:
         self._lock = Lock()
         self._capture: CaptureStatus = "picking"
         self._captured: float | None = None
+        self._analysis_finished: float | None = None
         self._updated_at: str | None = None
         self._readings: dict[Field, Reading] = {}
         self._last_known: dict[Field, tuple[Value, str]] = {}
@@ -39,6 +48,7 @@ class Feed:
         self._skipped = 0
         self._frame_size: tuple[int, int] | None = None
         self._received_at: float | None = None
+        self._stream_since: float | None = None
         self._last_attempt: dict | None = None
         self._last_skip: str | None = None
         self._capture_error: str | None = None
@@ -54,6 +64,7 @@ class Feed:
         self._seen_stage: str | None = None
         self._seen_offers: set[str] = set()
         self._last_stage: str | None = None
+        self._match = 0
 
     def catalog(self):
         return self._catalog.read() if self._catalog is not None else (None, "unavailable")
@@ -72,11 +83,13 @@ class Feed:
             self._capture_error = error
             if status not in ("capturing", "fixture"):
                 self._readable = False
+                self._stream_since = None
                 self._offer = None
                 self._shop = None
                 self._bench = None
                 self._carousel = None
             if status in ("ended", "declined", "error", "unsupported"):
+                self._match += 1
                 self._comp = None
                 self._seen_stage = None
                 self._seen_offers.clear()
@@ -87,14 +100,30 @@ class Feed:
 
     def frame_received(self, size: tuple[int, int]) -> None:
         with self._lock:
+            received = perf_counter()
+            if self._stream_since is None or received - self._received_at >= FRESH_SECONDS:
+                self._stream_since = received
             self._received += 1
             self._frame_size = size
-            self._received_at = perf_counter()
+            self._received_at = received
 
     def frame_skipped(self, reason: str) -> None:
         with self._lock:
             self._skipped += 1
             self._last_skip = reason
+
+    def observation_current(self, captured: float, now: float) -> bool:
+        if not 0 <= now - captured:
+            return False
+        if now - captured < FRESH_SECONDS:
+            return True
+        # Credit the last admitted pass for its OCR time only while new frames
+        # keep arriving. Once capture or analysis stalls, the values expire.
+        return (self._analysis_finished is not None and captured <= self._analysis_finished
+                and self._stream_since is not None and self._stream_since <= self._analysis_finished
+                and self._received_at is not None and self._received_at > self._analysis_finished
+                and 0 <= now - self._received_at < FRESH_SECONDS
+                and 0 <= now - self._analysis_finished < FRESH_SECONDS)
 
     def diagnostics(self) -> dict:
         with self._lock:
@@ -117,11 +146,15 @@ class Feed:
                held: tuple[str, tuple[tuple[str, str], ...]] | None = None) -> None:
         with self._lock:
             self._readings = readings
-            age = perf_counter() - captured
+            completed = perf_counter()
+            age = completed - captured
             active = self._capture in ("capturing", "fixture") and 0 <= age < FRESH_SECONDS
+            self._analysis_finished = completed if active else None
             stage = readings.get("stage", Reading()).value
             if active and isinstance(stage, str):
                 if stage.startswith("1-") and self._last_stage is not None and not self._last_stage.startswith("1-"):
+                    self._match += 1
+                    self._last_known.clear()
                     self._comp = None
                     self._seen_stage = None
                     self._seen_offers.clear()
@@ -171,7 +204,7 @@ class Feed:
         ]
         result = {"status": "idle", "dataStatus": data_status, "patch": catalog.patch if catalog else None,
                   "stage": None, "selectedComp": selected.id if selected else None, "comps": comps, "offers": []}
-        if self._offer is None or not 0 <= now - self._offer[1] < FRESH_SECONDS:
+        if self._offer is None or not self.observation_current(self._offer[1], now):
             return result
         offer, _ = self._offer
         if offer.stage not in OFFER_STAGES:
@@ -184,6 +217,9 @@ class Feed:
         ctx = MatchContext(offer.stage, self.measured("gold", live), self.measured("hp", live),
                            self.measured("level", live))
         result["offers"] = recommend(offer.ids, catalog, ctx, selected, frozenset(self._seen_offers))
+        result["basedOn"] = ["Academy augment fit", *[key for key, value in (
+            ("gold", ctx.gold), ("HP", ctx.hp), ("level", ctx.level),
+        ) if value is not None]]
         result["status"] = "ready" if all(row["action"] != "unread" for row in result["offers"]) else "partial"
         return result
 
@@ -193,10 +229,10 @@ class Feed:
             age = None if self._captured is None else now - self._captured
             live = (
                 self._capture in ("capturing", "fixture")
-                and self._readable and age is not None and 0 <= age < FRESH_SECONDS
+                and self._readable and self._captured is not None and self.observation_current(self._captured, now)
             )
             fields = {}
-            for field in FIELDS:
+            for field in HUD_FIELDS:
                 reading = self._readings.get(field, Reading())
                 fresh = live and reading.value is not None
                 known = self._last_known.get(field)
@@ -209,10 +245,10 @@ class Feed:
             status = "live" if live else "stale" if self._game is not None else "idle"
             catalog, data_status = self.catalog()
             selected = next((c for c in catalog.comps if c.id == self._comp), None) if catalog else None
-            shop = self._shop[0] if self._shop and 0 <= now - self._shop[1] < FRESH_SECONDS else None
-            bench = self._bench[0] if self._bench and 0 <= now - self._bench[1] < FRESH_SECONDS else None
-            carousel = self._carousel[0] if self._carousel and 0 <= now - self._carousel[1] < FRESH_SECONDS else None
-            offer = self._offer[0] if self._offer and 0 <= now - self._offer[1] < FRESH_SECONDS else None
+            shop = self._shop[0] if self._shop and self.observation_current(self._shop[1], now) else None
+            bench = self._bench[0] if self._bench and self.observation_current(self._bench[1], now) else None
+            carousel = self._carousel[0] if self._carousel and self.observation_current(self._carousel[1], now) else None
+            offer = self._offer[0] if self._offer and self.observation_current(self._offer[1], now) else None
             patch = catalog.patch if catalog else None
             fresh_bench = bool(catalog and bench and bench.patch == patch and (bench.counts or not bench.unread))
             live_champions = set(catalog.champions) if catalog and shop else set()
@@ -230,8 +266,13 @@ class Feed:
             decisions, chosen = comp_state(catalog, evidence, selected)
             decisions["heldAugments"] = [item.name for _, ident in held for item in catalog.augments if item.id == ident] if catalog else []
             bag = self._loot.snapshot() if self._loot_patch == patch else ()
+            augment_names = {a.id: a.name for a in catalog.augments} if catalog and (offered or held) else {}
+            item_names = {i.id: i.name for i in catalog.items} if catalog and evidence.components else {}
+            shop_inputs = [{"id": slot.champion.id, "name": slot.champion.name, "cost": slot.champion.cost}
+                           if slot.champion in live_champions else None for slot in shop.slots] if shop and shop.patch == patch else []
             return {
                 "status": status,
+                "match": self._match,
                 "updatedAt": self._updated_at,
                 "game": self._game,
                 "source": "fixture" if self._capture == "fixture" else "screen-capture",
@@ -242,12 +283,24 @@ class Feed:
                 "shop": shop_state(shop, catalog, selected, self.measured("gold", live), data_status),
                 "itemBench": item_bench_state(bench, catalog, selected, data_status),
                 "compRecommendation": decisions,
+                "plan": pinned_plan(catalog, selected, evidence.components, fresh_bench) if selected else None,
                 "carousel": carousel_state(catalog, chosen, carousel, evidence, fresh_bench, bag),
+                "inputs": {
+                    "patch": patch, "pinnedComp": selected.name if selected else None,
+                    "hud": {field: self._readings[field].value if fields[field]["fresh"] else None for field in HUD_FIELDS},
+                    "shop": shop_inputs, "benchConfirmed": fresh_bench,
+                    "components": [{"id": ident, "name": item_names[ident], "count": count}
+                                   for ident, count in evidence.components if ident in item_names],
+                    "offerRound": offer.stage if offered else None,
+                    "offered": [augment_names.get(ident) for ident in offer.ids] if offered else [],
+                    "held": [{"round": stage, "name": augment_names.get(ident)} for stage, ident in held],
+                    "carouselBag": dict(bag),
+                },
             }
 
 
 def make_server(feed: Feed, port: int = FEED_PORT) -> ThreadingHTTPServer:
-    status_page = STATUS_PAGE.read_bytes()
+    pages = {route: (mime, STATUS_PAGE.with_name(name).read_bytes()) for route, (name, mime) in VIEW_FILES.items()}
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
@@ -288,12 +341,19 @@ def make_server(feed: Feed, port: int = FEED_PORT) -> ThreadingHTTPServer:
             elif self.path == "/diagnostics":
                 data = json.dumps(feed.diagnostics(), allow_nan=False, indent=2).encode()
                 self.respond(200, "application/json", data)
-            elif self.path == "/":
-                self.respond(200, "text/html; charset=utf-8", status_page)
+            elif self.path in pages:
+                self.respond(200, *pages[self.path])
             elif self.path.startswith("/component-icons/"):
                 ident = self.path.removeprefix("/component-icons/")
                 icon = icon_art().get(ident) if not ident.startswith(OTHER) else None
                 if icon is not None:
+                    self.respond(200, "image/webp", icon)
+                else:
+                    self.respond(404, "text/plain", b"Not found")
+            elif self.path.startswith(("/item-icons/", "/champion-icons/")):
+                _, group, ident = self.path.split("/", 2)
+                icon = artwork()["items" if group == "item-icons" else "portraits"].get(ident)
+                if icon:
                     self.respond(200, "image/webp", icon)
                 else:
                     self.respond(404, "text/plain", b"Not found")
@@ -332,8 +392,8 @@ def make_server(feed: Feed, port: int = FEED_PORT) -> ThreadingHTTPServer:
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Cross-Origin-Resource-Policy", "same-origin")
-            self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; "
-                             "style-src 'unsafe-inline'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+            self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self' 'unsafe-inline'; "
+                             "style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
             for name, value in (headers or {}).items():
                 self.send_header(name, value)
             self.end_headers()

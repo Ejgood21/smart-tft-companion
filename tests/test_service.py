@@ -79,7 +79,10 @@ class FeedServerTests(unittest.TestCase):
         status, headers, body = self.request(path="/")
         self.assertEqual(status, 200)
         self.assertEqual(headers["Content-Type"], "text/html; charset=utf-8")
-        self.assertIn(b"Windows capture picker", body)
+        self.assertIn(b"Carousel priorities", body)
+        self.assertIn(b'href="/status"', body)
+        self.assertNotIn(b"OCR", body)
+        self.assertIn(b"Windows capture picker", self.request(path="/status")[2])
 
         origin = {"Origin": CAROUSEL_ORIGIN}
         status, headers, body = self.request("HEAD")
@@ -89,6 +92,21 @@ class FeedServerTests(unittest.TestCase):
         self.assertEqual(headers["Cross-Origin-Resource-Policy"], "same-origin")
         self.assertEqual(headers["Cache-Control"], "no-store")
         self.assertEqual(self.request(headers=origin)[0], 403)
+
+    def test_admitted_slow_pass_stays_current_only_while_frames_and_analysis_progress(self):
+        from unittest.mock import patch
+
+        self.feed.set_capture("capturing")
+        with patch("companion.service.perf_counter", return_value=100.1):
+            self.feed.frame_received((3440, 1440))
+        with patch("companion.service.perf_counter", return_value=101.765):
+            self.feed.update(READINGS, 100)
+        with patch("companion.service.perf_counter", return_value=102.4):
+            self.feed.frame_received((3440, 1440))
+        with patch("companion.service.perf_counter", return_value=103.3):
+            self.assertEqual(self.feed.read()["status"], "live")
+        with patch("companion.service.perf_counter", return_value=104.3):
+            self.assertEqual(self.feed.read()["status"], "stale")
 
         status, headers, _ = self.request("OPTIONS", headers={
             **origin, "Access-Control-Request-Method": "GET",

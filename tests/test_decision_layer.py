@@ -76,6 +76,16 @@ def carousel_frame(size, scale=1.0, move=0):
 
 
 class DecisionTests(unittest.TestCase):
+    def test_v1_ranking_reference_on_shared_inputs(self):
+        live = catalog()
+        cases = json.loads((FIXTURES / "v1_rankings.json").read_text())
+        for case in cases:
+            with self.subTest(owned=case["owned"], held=case["held"]):
+                shared = MatchEvidence(components=tuple(case["owned"].items()),
+                                       held=tuple(("4-2", ident) for ident in case["held"]))
+                ranked = [[row.comp.id, row.fit, row.bonus, row.score] for row in rank_comps(live, shared) if not row.blocked]
+                self.assertEqual(ranked, case["ranked"])
+
     def test_effective_score_moves_with_components_shop_augments_and_tie_break(self):
         live = catalog()
         self.assertEqual(rank_comps(live, evidence())[0].comp.id, "fast")
@@ -132,7 +142,11 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual(level_roll(evidence(hp=35, gold=2), live.comps[1])["action"], "roll")
         self.assertEqual(level_roll(evidence(hp=35, gold=1), live.comps[1])["action"], "save")
         self.assertEqual(level_roll(evidence(gold=52), live.comps[1])["action"], "roll")
-        self.assertEqual(level_roll(evidence(gold=None), live.comps[0])["action"], "unavailable")
+        for missing in ("gold", "hp", "level", "stage"):
+            with self.subTest(missing=missing):
+                partial = evidence(**{missing: None})
+                self.assertNotEqual(level_roll(partial, live.comps[0])["action"], "unavailable")
+                self.assertEqual(comp_state(live, partial, None)[0]["status"], "ready")
 
     def test_pinned_standing_and_best_alternative_have_an_explicit_gap(self):
         live = catalog()
