@@ -42,10 +42,15 @@ def main(command):
         assert {field: state["fields"][field]["lastKnown"]["value"] for field in expected} == expected, state
         with urlopen(ADDRESS, timeout=2) as response:
             page = response.read()
-            assert b"Carousel priorities" in page and b"Build Queue" in page and b'href="/status"' in page
-        for path in ("/main.js", "/main.css"):
+            assert b'src="/carousel.js"' in page and b'href="/carousel.css"' in page
+        for path in ("/main.js", "/main.css", "/carousel.css"):
             with urlopen(ADDRESS + path, timeout=2) as response:
                 assert response.read()
+        with urlopen(ADDRESS + "/carousel.js", timeout=2) as response:
+            tracker = response.read()
+            assert all(label in tracker for label in (b"Carousel priorities", b"Build Queue", b"Paste a comp", b"position-board"))
+        with urlopen(ADDRESS + "/catalog", timeout=2) as response:
+            assert json.load(response) is None
         with urlopen(ADDRESS + "/status", timeout=2) as response:
             page = response.read()
             assert b"Capture and OCR diagnostics" in page and b"Augment offers" in page

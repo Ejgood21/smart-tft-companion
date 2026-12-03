@@ -1,12 +1,15 @@
 """Serve the most recent ranked HUD observation on loopback."""
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 from threading import Lock
 from time import perf_counter
 from typing import Literal
+from urllib.parse import parse_qs, urlsplit
 
 from .augment_advice import OFFER_STAGES, MatchContext, recommend
 from .augment_capture import OfferReading
@@ -14,7 +17,8 @@ from .carousel_advice import CarouselReading, OpenerLoot, carousel_state
 from .carousel_capture import artwork
 from .comp_recommendation import MatchEvidence, comp_state
 from .item_bench import OTHER, BenchReading, icon_art, item_bench_state
-from .live_data import Catalog, Comp, LiveCatalog
+from .live_data import METATFT, RANKS, Catalog, Comp, LiveCatalog, get_json
+from .observation_labels import labels
 from .plan_view import pinned_plan
 from .shop import ShopReading, shop_state
 from .state import FRESH_SECONDS, HUD_FIELDS, Field, Reading, Value, game_state
@@ -27,9 +31,27 @@ VIEW_FILES = {
     "/status": ("status.html", "text/html; charset=utf-8"),
     "/main.css": ("main.css", "text/css; charset=utf-8"),
     "/main.js": ("main.js", "text/javascript; charset=utf-8"),
+    "/carousel.js": ("carousel.js", "text/javascript; charset=utf-8"),
+    "/carousel.css": ("carousel.css", "text/css; charset=utf-8"),
 }
 
 type CaptureStatus = Literal["picking", "capturing", "declined", "ended", "error", "unsupported", "fixture"]
+
+
+def valid_plan(entry: dict) -> bool:
+    if not isinstance(entry, dict) or set(entry) != {"id", "match", "components", "queue", "completed"}:
+        return False
+    ident, match, components, queue, completed = (entry[key] for key in ("id", "match", "components", "queue", "completed"))
+    if (ident is not None and (not isinstance(ident, str) or len(ident) > 120)) or type(match) is not int:
+        return False
+    if not isinstance(components, dict) or any(
+        key not in labels()[0] or type(count) is not int or not 0 <= count <= 99 for key, count in components.items()
+    ):
+        return False
+    return (isinstance(queue, list) and len(queue) <= 128 and all(isinstance(row, list) and len(row) == 2
+            and all(isinstance(part, str) and len(part) <= 120 for part in row) for row in queue)
+            and isinstance(completed, list) and len(completed) <= 128
+            and all(isinstance(item, str) and len(item) <= 120 for item in completed))
 
 
 class Feed:
@@ -65,6 +87,9 @@ class Feed:
         self._seen_offers: set[str] = set()
         self._last_stage: str | None = None
         self._match = 0
+        self._entered: dict[str, int] = {}
+        self._queue: tuple[tuple[str, str], ...] | None = None
+        self._completed: tuple[str, ...] = ()
 
     def catalog(self):
         return self._catalog.read() if self._catalog is not None else (None, "unavailable")
@@ -75,7 +100,34 @@ class Feed:
             if ident is not None and (catalog is None or not any(c.id == ident for c in catalog.comps)):
                 return False
             self._comp = ident
+            self._queue = None
             return True
+
+    def set_plan(self, entry: dict) -> bool:
+        with self._lock:
+            if entry["match"] != self._match:
+                return False
+            catalog, _ = self.catalog()
+            ident = entry["id"]
+            if ident is not None and (not catalog or not any(c.id == ident for c in catalog.comps)):
+                return False
+            items = {item.id for item in catalog.items if item.kind != "components"} if catalog else set()
+            champions = {champ.id for champ in catalog.champions} if catalog else set()
+            if any(item not in items or holder and holder not in champions for item, holder in entry["queue"]):
+                return False
+            if any(item not in items for item in entry["completed"]):
+                return False
+            self._comp = ident
+            self._entered = entry["components"].copy()
+            self._queue = tuple((item, holder) for item, holder in entry["queue"])
+            self._completed = tuple(entry["completed"])
+            return True
+
+    def clear_plan(self) -> None:
+        self._comp = None
+        self._entered.clear()
+        self._queue = None
+        self._completed = ()
 
     def set_capture(self, status: CaptureStatus, error: str | None = None) -> None:
         with self._lock:
@@ -90,7 +142,7 @@ class Feed:
                 self._carousel = None
             if status in ("ended", "declined", "error", "unsupported"):
                 self._match += 1
-                self._comp = None
+                self.clear_plan()
                 self._seen_stage = None
                 self._seen_offers.clear()
                 self._last_stage = None
@@ -155,7 +207,7 @@ class Feed:
                 if stage.startswith("1-") and self._last_stage is not None and not self._last_stage.startswith("1-"):
                     self._match += 1
                     self._last_known.clear()
-                    self._comp = None
+                    self.clear_plan()
                     self._seen_stage = None
                     self._seen_offers.clear()
                     self._held = None
@@ -245,12 +297,21 @@ class Feed:
             status = "live" if live else "stale" if self._game is not None else "idle"
             catalog, data_status = self.catalog()
             selected = next((c for c in catalog.comps if c.id == self._comp), None) if catalog else None
+            plan = selected
+            if selected and self._queue is not None:
+                plan = replace(selected, item_targets=tuple(item for item, _ in self._queue),
+                               target_holders=tuple(holder for _, holder in self._queue))
             shop = self._shop[0] if self._shop and self.observation_current(self._shop[1], now) else None
             bench = self._bench[0] if self._bench and self.observation_current(self._bench[1], now) else None
             carousel = self._carousel[0] if self._carousel and self.observation_current(self._carousel[1], now) else None
             offer = self._offer[0] if self._offer and self.observation_current(self._offer[1], now) else None
             patch = catalog.patch if catalog else None
             fresh_bench = bool(catalog and bench and bench.patch == patch and (bench.counts or not bench.unread))
+            effective = {**(dict(bench.counts) if fresh_bench else {}), **self._entered}
+            components = tuple(sorted((key, count) for key, count in effective.items() if count))
+            inventory_known = fresh_bench or bool(self._entered)
+            effective_bench = (BenchReading(patch, components, bench.confidence if fresh_bench else 0.0,
+                                            bench.unread if fresh_bench else 0) if catalog and inventory_known else None)
             live_champions = set(catalog.champions) if catalog and shop else set()
             held = self._held[1] if self._held and self._held[0] == patch and (live or carousel or fresh_bench) else ()
             offered = tuple(ident for ident in offer.ids if ident) if offer and offer.patch == patch else ()
@@ -258,18 +319,20 @@ class Feed:
             evidence = MatchEvidence(
                 stage if isinstance(stage, str) else (carousel.stage if carousel and carousel.patch == patch else None),
                 self.measured("gold", live), self.measured("hp", live), self.measured("level", live),
-                bench.counts if fresh_bench else (),
+                components,
                 tuple(slot.champion.id for slot in shop.slots if slot.champion in live_champions)
                 if shop and shop.patch == patch else (),
-                (offer.stage, offered) if offered else None, held,
+                (offer.stage, offered) if offered else None, held, self._completed,
             )
             decisions, chosen = comp_state(catalog, evidence, selected)
             decisions["heldAugments"] = [item.name for _, ident in held for item in catalog.augments if item.id == ident] if catalog else []
             bag = self._loot.snapshot() if self._loot_patch == patch else ()
             augment_names = {a.id: a.name for a in catalog.augments} if catalog and (offered or held) else {}
-            item_names = {i.id: i.name for i in catalog.items} if catalog and evidence.components else {}
+            item_names = {i.id: i.name for i in catalog.items} if catalog and (evidence.components or self._completed) else {}
             shop_inputs = [{"id": slot.champion.id, "name": slot.champion.name, "cost": slot.champion.cost}
                            if slot.champion in live_champions else None for slot in shop.slots] if shop and shop.patch == patch else []
+            observed_bench = item_bench_state(bench, catalog, plan, data_status)
+            inventory = item_bench_state(effective_bench, catalog, plan, data_status) if self._entered else observed_bench
             return {
                 "status": status,
                 "match": self._match,
@@ -281,19 +344,25 @@ class Feed:
                 "fields": fields,
                 "augment": self.augment_state(now, live, catalog, data_status, selected),
                 "shop": shop_state(shop, catalog, selected, self.measured("gold", live), data_status),
-                "itemBench": item_bench_state(bench, catalog, selected, data_status),
+                "itemBench": observed_bench,
+                "inventory": {**inventory, "entered": self._entered.copy(), "completed": list(self._completed)},
                 "compRecommendation": decisions,
                 "plan": pinned_plan(catalog, selected, evidence.components, fresh_bench) if selected else None,
-                "carousel": carousel_state(catalog, chosen, carousel, evidence, fresh_bench, bag),
+                "carousel": carousel_state(catalog, plan or chosen, carousel, evidence, inventory_known, bag),
                 "inputs": {
                     "patch": patch, "pinnedComp": selected.name if selected else None,
+                    "catalogRevision": catalog.carousel_revision if catalog else None,
                     "hud": {field: self._readings[field].value if fields[field]["fresh"] else None for field in HUD_FIELDS},
                     "shop": shop_inputs, "benchConfirmed": fresh_bench,
                     "components": [{"id": ident, "name": item_names[ident], "count": count}
                                    for ident, count in evidence.components if ident in item_names],
+                    "enteredComponents": self._entered.copy(),
+                    "completedItems": [{"id": ident, "name": item_names[ident]}
+                                       for ident in self._completed if ident in item_names],
                     "offerRound": offer.stage if offered else None,
                     "offered": [augment_names.get(ident) for ident in offer.ids] if offered else [],
-                    "held": [{"round": stage, "name": augment_names.get(ident)} for stage, ident in held],
+                    "offerIds": list(offer.ids) if offered else [],
+                    "held": [{"round": stage, "name": augment_names.get(ident), "id": ident} for stage, ident in held],
                     "carouselBag": dict(bag),
                 },
             }
@@ -329,8 +398,9 @@ def make_server(feed: Feed, port: int = FEED_PORT) -> ThreadingHTTPServer:
             ) or self.command == "OPTIONS":
                 self.respond(403, "text/plain", b"Forbidden")
                 return
-            if self.path == "/comp" and self.command == "POST":
-                self.select_comp(origin == location)
+            parsed = urlsplit(self.path)
+            if parsed.path in ("/comp", "/plan-context") and self.command == "POST":
+                self.apply_plan(parsed.path, origin == location)
                 return
             if self.command not in ("GET", "HEAD"):
                 self.respond(405, "text/plain", b"Method not allowed")
@@ -338,6 +408,12 @@ def make_server(feed: Feed, port: int = FEED_PORT) -> ThreadingHTTPServer:
             if self.path == "/state":
                 data = json.dumps(feed.read(), allow_nan=False, separators=(",", ":")).encode()
                 self.respond(200, "application/json", data)
+            elif self.path == "/catalog":
+                catalog, _ = feed.catalog()
+                self.respond(200, "application/json", catalog.carousel_snapshot if catalog and catalog.carousel_snapshot else b"null",
+                             {"ETag": f'"{catalog.carousel_revision}"'} if catalog and catalog.carousel_revision else None)
+            elif parsed.path in ("/meta/overall", "/meta/items", "/meta/emblem"):
+                self.serve_meta(parsed.path, parse_qs(parsed.query))
             elif self.path == "/diagnostics":
                 data = json.dumps(feed.diagnostics(), allow_nan=False, indent=2).encode()
                 self.respond(200, "application/json", data)
@@ -350,9 +426,10 @@ def make_server(feed: Feed, port: int = FEED_PORT) -> ThreadingHTTPServer:
                     self.respond(200, "image/webp", icon)
                 else:
                     self.respond(404, "text/plain", b"Not found")
-            elif self.path.startswith(("/item-icons/", "/champion-icons/")):
+            elif self.path.startswith(("/item-icons/", "/champion-icons/", "/augment-icons/")):
                 _, group, ident = self.path.split("/", 2)
-                icon = artwork()["items" if group == "item-icons" else "portraits"].get(ident)
+                asset = {"item-icons": "items", "champion-icons": "portraits", "augment-icons": "augments"}[group]
+                icon = artwork()[asset].get(ident)
                 if icon:
                     self.respond(200, "image/webp", icon)
                 else:
@@ -360,24 +437,55 @@ def make_server(feed: Feed, port: int = FEED_PORT) -> ThreadingHTTPServer:
             else:
                 self.respond(404, "text/plain", b"Not found")
 
-        def select_comp(self, same_origin: bool) -> None:
+        def serve_meta(self, path: str, query: dict) -> None:
+            catalog, _ = feed.catalog()
+            ident = query.get("id", [""])[0]
+            if path == "/meta/emblem":
+                valid = catalog and any(item.kind == "emblems" and item.id == ident for item in catalog.items)
+                route = "/tft-explorer-api/unit_items"
+                filters = dict(item=ident, patch=catalog.patch if catalog else "", formatnoarray="true", compact="true")
+            else:
+                valid = catalog and any(unit.id == ident for unit in catalog.champions)
+                route = "/tft-stat-api/unit_detail_" + path.rsplit("/", 1)[1]
+                filters = dict(unit=ident, patch="current", permit_filter_adjustment="true")
+                if path == "/meta/items":
+                    filters["num_items"] = 3
+            if not valid:
+                self.respond(404, "text/plain", b"Unavailable")
+                return
+            try:
+                data = get_json(METATFT, route, queue=1100, days=3, rank=RANKS, **filters)
+                if feed.catalog()[0] is not catalog:
+                    raise ValueError("Catalog changed")
+            except (OSError, HTTPException, ValueError):
+                self.respond(503, "text/plain", b"Unavailable")
+                return
+            self.respond(200, "application/json", json.dumps(data, allow_nan=False, separators=(",", ":")).encode())
+
+        def apply_plan(self, path: str, same_origin: bool) -> None:
             if not same_origin or self.headers.get_content_type() != "application/json":
                 self.respond(403, "text/plain", b"Forbidden")
                 return
             try:
                 length = int(self.headers.get("Content-Length", "0"))
-                if not 0 < length <= 1024:
+                if not 0 < length <= (1024 if path == "/comp" else 32768):
                     raise ValueError
                 entry = json.loads(self.rfile.read(length))
-                if not isinstance(entry, dict) or set(entry) != {"id"}:
-                    raise ValueError
-                ident = entry["id"]
-                if ident is not None and (not isinstance(ident, str) or len(ident) > 120):
-                    raise ValueError
+                if path == "/plan-context":
+                    if not valid_plan(entry):
+                        raise ValueError
+                    saved = feed.set_plan(entry)
+                else:
+                    if not isinstance(entry, dict) or set(entry) != {"id"}:
+                        raise ValueError
+                    ident = entry["id"]
+                    if ident is not None and (not isinstance(ident, str) or len(ident) > 120):
+                        raise ValueError
+                    saved = feed.set_comp(ident)
             except (ValueError, UnicodeError):
                 self.respond(400, "text/plain", b"Invalid selection")
                 return
-            if feed.set_comp(ident):
+            if saved:
                 self.respond(204, "text/plain", b"")
             else:
                 self.respond(409, "text/plain", b"Comp unavailable")
@@ -393,7 +501,8 @@ def make_server(feed: Feed, port: int = FEED_PORT) -> ThreadingHTTPServer:
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Cross-Origin-Resource-Policy", "same-origin")
             self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self' 'unsafe-inline'; "
-                             "style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+                             "style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; "
+                             "frame-ancestors 'none'; base-uri 'none'")
             for name, value in (headers or {}).items():
                 self.send_header(name, value)
             self.end_headers()

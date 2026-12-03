@@ -4,12 +4,12 @@ A standalone Windows companion that reads your Teamfight Tactics HUD, augment of
 
 ## Test in a ranked match on Windows
 
-1. On the Slice 8 PR, open the successful **Windows executable** run for its head commit. Download **Smart TFT Companion Windows x64**, unzip it, and double-click `smart-tft-companion.exe` once a ranked match is running. Select the **TFT game window** in the Windows picker. Keep your usual resolution, window mode, and HUD scale. [Local Carousel view](http://127.0.0.1:8765/)
-2. Start with **Any comp** to see **Explore builds**. Select a **Planned comp** and check that its title, **Next item**, **Build Queue**, and **Best alternative** take over. Use **Explore builds** to return to the rankings. **Pivot** shows Academy alternates and similar items.
-3. Compare the corner badge against your HUD. Gold, HP, Level, Round, and XP should agree when readable. A question mark means the app has no reading for that field. Check especially HP on ultrawide and XP in the format shown in-game, such as **4/6**.
-4. Reroll the shop in game, then check all five names and prices from left to right. With a comp selected, eligible slots show **BUY** when you can afford them or **Unaffordable** when you cannot. At **2-1**, compare the three **Augment choices** and their TAKE, REROLL, or SKIP calls.
-5. Compare **Components** with your loose item tray, then open a loot orb or use an item. The counts and **Craftable for your comp** should follow the change. At carousel, compare **Carousel priorities** and use the green marker to locate the suggested component on the ring.
-6. For a side-by-side trust test, open [Diagnostics](http://127.0.0.1:8765/status), expand **Side-by-side inputs**, and choose **Freeze inputs**. Enter the comparable component and augment inputs in v1 and compare the pinned comp, augment calls, and carousel order. Shop offers are opportunities in v2 and must not be entered as owned champions in v1. The diagnostic snapshot records the other inputs v2 used.
+1. On the Slice 9 PR, open the successful **Windows executable** run for its head commit. Download **Smart TFT Companion Windows x64**, unzip it, and double-click `smart-tft-companion.exe` once a ranked match is running. Select the **TFT game window** in the Windows picker. [Local Carousel view](http://127.0.0.1:8765/)
+2. Open **Explore builds**. Its ranked cards show the same fit details and **Aim here** action as Carousel. Click a card to pin its guide. Then use **Paste a comp** in **More options**, or press **Ctrl+V** while focused on the page, to switch to a current TFT Academy team code. The queue, selected guide, and Final board should switch together. Invalid codes leave the current plan intact.
+3. Compare the five corner badges. Gold, HP, Level, Round, and XP should agree with the game HUD when readable. Unknown values are `?`. Compare the Final board with Academy, including hex positions, stars, planned items, and the unplaced units list.
+4. Check **Components** against your loose item tray. Use its **+** and **−** controls to enter a count. **Entered** marks the count you supplied. Use **Use capture** to return that component to the detected count. To record an equipped item, use **Mark made** in its queue card or **+ Received item** and choose its holder. A manual count must affect crafting and carousel priorities. A completed item should move to **Completed** and appear on its assigned holder.
+5. Reroll the shop in game. Compare the five names and prices, then check green **BUY** flags against the pinned lineup and your gold. At **2-1**, compare the three **Augment choices**. At carousel, use the green position marker for the component at the top of **Carousel priorities**.
+6. For a side-by-side trust test, open **More options** → **Diagnostics** → **Side-by-side inputs** and choose **Freeze inputs**. Compare both apps with the same guide, components, completed items, and held augments. Keep any manually entered champions consistent across both views. Visible shop offers are recorded separately from owned champions.
 
 ### If the page shows no readings
 
@@ -31,6 +31,6 @@ python tests/smoke.py python -m companion
 
 To run a specific screenshot through the normal feed, start the app with `python -m companion --fixture tests/fixtures/standard.png`. Fixture mode is marked in the JSON and diagnostics page. The Windows workflow builds the native picker helper with the Windows SDK, bundles Tesseract and its model, runs the fixture tests, and smoke-tests the one-file executable.
 
-The browser layout check uses Playwright and Chromium. Run `PYTHONPATH=. python tests/check_main_browser.py` after installing them. To regenerate the ranking reference, run `node tests/check_v1_ranking.cjs /path/to/gaming-hub`.
+The browser parity check uses Playwright and Chromium. Run `PYTHONPATH=. python tests/check_main_browser.py` after installing them. Regenerate the bundled v1 view with `python scripts/sync_carousel.py /path/to/gaming-hub` from the revision recorded in the generated files. To regenerate the ranking reference, run `node tests/check_v1_ranking.cjs /path/to/gaming-hub`.
 
 Slice 1’s retired local API implementation remains on the `slice-1/live-client-data-feed` branch. [Closed Slice 1 PR](https://github.com/Ejgood21/smart-tft-companion/pull/1)
