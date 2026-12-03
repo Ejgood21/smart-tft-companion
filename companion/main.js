@@ -343,11 +343,15 @@ window.smartTftCarousel = (() => {
 
     function renderAugments(data, current, state) {
       const offers = data.augment;
-      const shown = current && offers.offers.length > 0;
+      const selected = Academy.currentGuide(state)?.id ?? null;
+      const shown = current && offers.offers.length > 0 && offers.selectedComp === selected;
       if (shown) {
         const round = AugmentAdvisor.stages.indexOf(offers.stage);
         const ids = data.inputs.offerIds;
-        const comparison = ids.length && round >= 0 ? AugmentAdvisor.compare(state, { round, ids, seen: [] }) : null;
+        // Keep the feed's full comparison when it excludes an off-type offer.
+        const damageMismatch = offers.offers.some(row => row.damageMismatch);
+        const comparison = !damageMismatch && ids.length && round >= 0
+          ? AugmentAdvisor.compare(state, { round, ids, seen: [] }) : null;
         heldOffers = offers.offers.map((row, slot) => {
           const fit = comparison?.rows.find(item => item.slot === slot);
           if (!fit || fit.invalid || fit.offRound) return row;
@@ -366,13 +370,14 @@ window.smartTftCarousel = (() => {
       put("capture-augments", Array.from({ length: 3 }, (_, slot) => {
         const row = heldOffers[slot];
         const action = shown && row?.name ? row.action : "";
-        const names = row?.comps?.map(comp => `${esc(comp.name)} <span class="academy-tier tier-${esc(comp.tier)}">${esc(comp.tier)}</span>`).join(" · ");
+        const fits = row?.damageMismatch ? row.comps.slice(0, 3) : row?.comps;
+        const names = fits?.map(comp => `${esc(comp.name)} <span class="academy-tier tier-${esc(comp.tier)}">${esc(comp.tier)}</span>`).join(" · ");
         return `<article class="capture-card" data-call="${esc(action)}">
           <h4>${row?.name ? esc(row.name) : "—"}
             ${row?.tier ? `<span class="academy-tier tier-${esc(row.tier)} ${shown ? "" : "capture-quiet"}">${esc(row.tier)}</span>` : ""}</h4>
           <strong class="capture-call">${esc(calls[action] ?? "")}</strong>
-          <p class="${shown ? "" : "capture-quiet"}">${names ?? ""}</p>
-          <p class="${shown ? "" : "capture-quiet"}">${row?.name ? esc(row.reason) : ""}</p></article>`;
+          <p class="${shown ? "" : "capture-quiet"}">${row?.name ? esc(row.reason) : ""}</p>
+          <p class="${shown ? "" : "capture-quiet"}">${row?.damageMismatch && names ? "Other comps · " : ""}${names ?? ""}</p></article>`;
       }).join(""));
     }
 
@@ -398,7 +403,7 @@ window.smartTftCarousel = (() => {
     function renderDecisions(data) {
       const state = view.getState();
       const current = Academy.live && data.augment.dataStatus === "live";
-      const payload = [current, data.game, data.fields.stage.fresh, data.inputs.hud, data.augment.offers,
+      const payload = [current, data.game, data.fields.stage.fresh, data.inputs.hud, data.augment.selectedComp, data.augment.offers,
         data.shop.slots, data.inputs.shop, data.compRecommendation.tempo, data.carousel, data.itemBench.fresh];
       const key = JSON.stringify(payload);
       if (key === lastDecisionKey) return;

@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
-from carousel_fixture import PARITY, b_patch_source
+from carousel_fixture import CYBERNETIC_IMPLANTS, PARITY, b_patch_source
 from companion.augment_capture import OfferReading
 from companion.board_items import BoardReading
 from companion.carousel_advice import Candidate, CarouselReading
@@ -23,6 +23,9 @@ GLOVES = "DA_Component_SparringGloves"
 
 def main():
     data = b_patch_source()
+    implants = CYBERNETIC_IMPLANTS["apiName"]
+    data["/api/assets/augments"]["augments"].append(CYBERNETIC_IMPLANTS)
+    data["/api/tierlist/comps"]["guides"][0]["augments"] = [{"apiName": implants}]
     live = load_catalog(lambda host, path, **query: data[path])
     source = LiveCatalog(lambda: live)
     source.refresh()
@@ -36,7 +39,7 @@ def main():
         stage = flags["round"]
         hud = {"gold": Reading(20, .98), "hp": Reading(), "level": Reading(4, .98),
                "stage": Reading(stage, .98), "xp": Reading("4/6", .98)}
-        offer = OfferReading(stage, live.patch, ("level", "trade", "gold")) if stage == "2-1" else None
+        offer = OfferReading(stage, live.patch, flags.get("offers", ("level", "trade", "gold"))) if stage == "2-1" else None
         bench = BenchReading(live.patch, ((ROD, flags["rod"]),) if flags["rod"] else (), .98, 0)
         draft = CarouselReading(live.patch, stage, (Candidate(GLOVES, None, .58, .43),)) if stage == "2-4" else None
         board = BoardReading(live.patch, (("DA_JeweledGauntlet", 2), (ROD, 1)), .98) if flags.get("board") else None
@@ -176,11 +179,17 @@ def main():
             selected[0] = feed.read()
             expect(board_count).to_be_visible()
             assert not selected[0]["inventory"]["observedCompleted"]
+            flags.update({"round": "2-1", "offers": (implants, "trade", "gold")})
+            observe()
+            selected[0] = feed.read()
+            cybernetic = page.locator("#capture-augments article").filter(has_text="Cybernetic Implants")
+            expect(cybernetic).to_have_attribute("data-call", "skip")
+            expect(cybernetic).to_contain_text("Attack Damage is a poor fit for High Tower Fast 9 (AP).")
             page.locator("#utility-menu summary").click()
             page.get_by_role("button", name="Diagnostics", exact=True).click()
             expect(page.locator("summary", has_text="Capture and OCR diagnostics")).to_be_visible()
             assert not errors, errors
-            print("19.1b MetaTFT, team codes, v1 rows, overrides, 12 expiry polls, carousel marker, and equipped-count hold passed")
+            print("19.1b, team codes, overrides, 12 expiry polls, carousel marker, equipped counts, and damage-fit veto passed")
         finally:
             stop.set()
             frames.join()

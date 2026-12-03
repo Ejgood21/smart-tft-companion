@@ -24,6 +24,12 @@ REROLLS = re.compile(r"shop rerolls?|shop refresh(?:es)?|free rerolls?|duplicato
 DELAYED = re.compile(r"after (?:\d+|every)|next \d+ rounds|every \d+ player|hatches in|reach level", re.I)
 COMBAT = re.compile(r"\b(?:armor|magic resist|durability|max health|ability power|attack damage|attack speed|damage amp)\b", re.I)
 CONDITIONAL_EQUIPMENT = re.compile(r"\bholders? of\b|\bequipped\b|\bwith (?:an? |\d+ )?(?:items?|components?)\b", re.I)
+DAMAGE_STATS = {"attack damage": "AD", "ability power": "AP"}
+DAMAGE_STAT = re.compile(r"\b(?:attack damage|ability power)\b", re.I)
+GRANT = re.compile(r"\b(?:gains?|grants?|gets?|gives?|receives?|provides?)\b", re.I)
+REQUIREMENT = re.compile(r"\b(?:if|when(?:ever)?|while|unless|once|after)\b", re.I)
+SHARED_REWARD = re.compile(r"\b(?:random (?:completed )?items?|component anvils?|"
+                           r"random (?:item )?components?|\d+ (?:item )?components?)\b", re.I)
 
 
 def eligible(augment: Augment, stage: str) -> bool:
@@ -90,6 +96,7 @@ class Fit:
     points: int
     academy: int
     reasons: tuple[str, ...]
+    damage_mismatch: bool = False
 
 
 def effect_ids(augment: Augment, catalog: Catalog, stage: str) -> set[str]:
@@ -100,8 +107,23 @@ def effect_ids(augment: Augment, catalog: Catalog, stage: str) -> set[str]:
             and " ".join(row.description.casefold().split()) == " ".join(augment.description.casefold().split())}
 
 
+def primary_damage_stat(text: str) -> str | None:
+    if not DAMAGE_STAT.search(text) or any(rule.search(text) for rule in (GOLD, XP, REROLLS, SHARED_REWARD)):
+        return None
+    stats = set()
+    for sentence in re.split(r"(?<=[.!?])\s+|[;\n]", text):
+        grant = GRANT.search(sentence)
+        if grant:
+            reward = REQUIREMENT.split(sentence[grant.end():], maxsplit=1)[0]
+            stats.update(stat.casefold() for stat in DAMAGE_STAT.findall(reward))
+    return next(iter(stats)) if len(stats) == 1 else None
+
+
 def evaluate(augment: Augment, ids: set[str], comp: Comp | None, ctx: MatchContext, catalog: Catalog) -> Fit:
     text = augment.description
+    if comp and comp.damage_type and (stat := primary_damage_stat(text)) and DAMAGE_STATS[stat] != comp.damage_type:
+        reason = f"{stat.title()} is a poor fit for {comp.name} ({comp.damage_type})."
+        return Fit(0, 0, (reason,), damage_mismatch=True)
     round_index = OFFER_STAGES.index(ctx.stage)
     urgent = ctx.hp is not None and ctx.hp <= (85, 65, 45)[round_index]
     low_gold = ctx.gold is not None and ctx.gold < (10, 20, 30)[round_index]
@@ -183,7 +205,7 @@ def recommend(
         return fit, matches
 
     scored = [study(a) if a is not None else None for a in resolved]
-    best = max((i for i, row in enumerate(scored) if row is not None),
+    best = max((i for i, row in enumerate(scored) if row is not None and not row[0].damage_mismatch),
                key=lambda i: (scored[i][0].academy, scored[i][0].points, -i), default=None)
     take = best if best is not None and (scored[best][0].academy or complete and scored[best][0].points >= 4) else None
     excluded = {a.name for a in resolved if a is not None} | {by_id[i].name for i in seen if i in by_id}
@@ -200,11 +222,12 @@ def recommend(
                 ident for c in catalog.comps for ident in (c.featured, *c.listed)
             }
             alternative = next((a for a in by_id.values() if a.id in comp_ids and a.rarity == augment.rarity
-                                and a.name not in excluded), None)
+                                and a.name not in excluded
+                                and (selected is None or not evaluate(a, {a.id}, selected, ctx, catalog).damage_mismatch)), None)
             if alternative:
                 action = "reroll"
-                reasons.append(f"Same-rarity Academy option in the catalog: {alternative.name}.")
+                reasons.append(f"Reroll for a chance at {alternative.name}.")
         result.append({"name": augment.name, "tier": tier, "action": action,
                        "comps": [{"name": comp.name, "tier": comp.tier} for comp in matches],
-                       "reason": " ".join(reasons)})
+                       "reason": " ".join(reasons), "damageMismatch": fit.damage_mismatch})
     return result

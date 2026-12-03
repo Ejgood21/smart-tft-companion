@@ -162,6 +162,8 @@ def augment_scores(comp: Comp, evidence: MatchEvidence, catalog: Catalog, by_id:
             return 0, ""
         ids = effect_ids(row, catalog, stage)
         result = evaluate(row, ids, comp, MatchContext(stage, evidence.gold, evidence.hp, evidence.level), catalog)
+        if result.damage_mismatch:
+            return 0, ""
         points = result.points + (10 if held and result.academy else 0)
         if not held and not result.academy:
             # Shared HP/econ pressure by itself does not favor one guide.

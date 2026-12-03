@@ -303,9 +303,10 @@
           const comps = document.createElement("p");
           comps.className = "offer-comps";
           comps.textContent = offer.comps.length ? offer.comps.slice(0, 3).map(comp => `${comp.name} (${comp.tier})`).join(" · ") : "No supported comp fit";
+          if (offer.damageMismatch && offer.comps.length) comps.textContent = "Other comps · " + comps.textContent;
           const reason = document.createElement("small");
           reason.textContent = offer.reason;
-          card.append(comps, reason);
+          card.append(reason, comps);
         }
         return card;
       });
