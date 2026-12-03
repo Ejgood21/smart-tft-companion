@@ -65,8 +65,9 @@ def planning_bar(pixels: np.ndarray) -> int | None:
         start, stop = int(rows[0]), int(rows[-1]) + 1
         if start == 0 or stop == len(strip) or begin < 6:
             continue
-        above = (strip[start - 1, begin:end].max(axis=1) < 102).mean()
-        below = (strip[stop, begin:end].max(axis=1) < 102).mean()
+        # A scaled capture can insert a soft edge between cyan and the trough.
+        above = (strip[max(0, start - 3):start, begin:end].max(axis=2) < 102).mean(axis=1).max()
+        below = (strip[stop:stop + 3, begin:end].max(axis=2) < 102).mean(axis=1).max()
         empty = (strip[start:stop, begin - 6:begin].max(axis=2) < 95).mean()
         if min(above, below) >= .65 and empty >= .8:
             candidates.append(end - begin)

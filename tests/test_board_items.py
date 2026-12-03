@@ -59,8 +59,19 @@ class BoardItemTests(unittest.TestCase):
     def setUpClass(cls):
         cls.catalog = carousel_catalog()
 
-    def read(self, reader, time, timer, *, stage="2-6", wide=False, home_shop=True, overlay=False, **scene):
+    def read(self, reader, time, timer, *, stage="2-6", wide=False, hud_scale=1.0,
+             home_shop=True, overlay=False, **scene):
         frame = planning_frame(timer, **scene)
+        if hud_scale != 1.0:
+            # Scale the countdown and unit overlays independently of the game viewport.
+            scaled = Image.new("RGB", frame.size, "#414a54")
+            for box, position in (((710, 36, 1189, 61), (674, 39)),
+                                  ((681, 412, 764, 462), (681, 413)),
+                                  ((877, 520, 959, 572), (877, 521))):
+                crop = frame.crop(box)
+                size = tuple(round(length * hud_scale) for length in crop.size)
+                scaled.paste(crop.resize(size, Image.Resampling.BICUBIC), position)
+            frame = scaled
         if wide:
             visual = Image.new("RGB", (3440, 1440), "#283033")
             visual.paste(frame.resize((2560, 1440), Image.Resampling.BICUBIC), (440, 0))
@@ -69,13 +80,14 @@ class BoardItemTests(unittest.TestCase):
                            home_shop=home_shop, overlay=overlay)
 
     def test_two_agreeing_frames_on_standard_and_ultrawide(self):
-        for wide in (False, True):
-            with self.subTest(wide=wide):
+        for wide, hud_scale in ((False, 1.0), (True, 1.0), (True, 1.15)):
+            with self.subTest(wide=wide, hud_scale=hud_scale):
                 reader = BoardItemReader()
-                self.assertIsNone(self.read(reader, 1, 170, stage="2-5", wide=wide))
-                self.assertIsNone(self.read(reader, 2, 345, wide=wide))
-                self.assertIsNone(self.read(reader, 3, 330, wide=wide))
-                result = self.read(reader, 4, 315, wide=wide)
+                layout = {"wide": wide, "hud_scale": hud_scale}
+                self.assertIsNone(self.read(reader, 1, 170, stage="2-5", **layout))
+                self.assertIsNone(self.read(reader, 2, 345, **layout))
+                self.assertIsNone(self.read(reader, 3, 330, **layout))
+                result = self.read(reader, 4, 315, **layout)
                 self.assertIsNotNone(result, reader.last_attempt)
                 self.assertEqual(dict(result.counts), {ROD: 2, GAUNTLET: 1})
 
