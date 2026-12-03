@@ -112,6 +112,10 @@ def game_patch(row: dict) -> str:
     return patch_id(*value) if isinstance(value, list) else patch_id(value)
 
 
+def numeric_patch(label: str) -> str:
+    return label.rstrip("abcdefghijklmnopqrstuvwxyz")
+
+
 def guide_updated(timestamp) -> int:
     try:
         updated = datetime.fromisoformat(timestamp)
@@ -126,23 +130,25 @@ def verified_patch(game_set: int, guides: list[dict], sources: tuple[dict, ...],
     latest_day = min((row["day"] for row in days), default=None)
     current = {game_patch(row) for row in days if row["day"] == latest_day}
     builds = {patch_id(row["patch"], row.get("b_patch_version")) for row in items["build_games"]}
-    if len(current) != 1 or builds != current:
-        raise ValueError("Academy and MetaTFT patches differ")
-    patch = next(iter(current))
+    patch = max(current, default="")
+    base = numeric_patch(patch)
     prefix = f"{game_set}."
-    if not patch.startswith(prefix):
+    # A hotfix can land mid-day. Keep its label and require fresh builds for it.
+    if (not base.startswith(prefix) or {numeric_patch(label) for label in current | builds} != {base}
+            or max(builds, default="") != patch):
         raise ValueError("Academy and MetaTFT patches differ")
 
-    academy = {label for entry in (*sources, *guides)
+    academy = {numeric_patch(label) for entry in (*sources, *guides)
                if (label := patch_id(entry.get("patch"))).startswith(prefix)}
     if academy:
-        if academy != {patch}:
+        if academy != {base}:
             raise ValueError("Academy and MetaTFT patches differ")
         return patch
 
     # Match v1's patch window check when current-set Academy guides omit a patch.
-    latest_other = min((row["day"] for row in days if game_patch(row) != patch), default=float("inf"))
-    oldest_current = max(row["day"] for row in days if game_patch(row) == patch)
+    labels = [(row["day"], numeric_patch(game_patch(row))) for row in days]
+    latest_other = min((day for day, label in labels if label != base), default=float("inf"))
+    oldest_current = max(day for day, label in labels if label == base)
     first_full_day = min(latest_other - 1, oldest_current)
     meta_updated = overall.get("updated", 0)
     current_window = meta_updated // DAY_MS * DAY_MS - (first_full_day - 1) * DAY_MS
