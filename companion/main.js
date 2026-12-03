@@ -309,8 +309,13 @@ window.smartTftCarousel = (() => {
       if (tempo) show("tempo", data.compRecommendation.tempo.text);
       el("tempo").classList.toggle("capture-quiet", !tempo);
 
-      const evidence = data.itemBench.fresh || Object.keys(state.enteredComponents ?? {}).length;
-      const owned = data.itemBench.fresh ? state.owned : state.enteredComponents ?? {};
+      const entered = state.enteredComponents ?? {};
+      const evidence = data.itemBench.fresh || Object.keys(entered).length;
+      const read = data.itemBench.fresh
+        ? Object.fromEntries(data.itemBench.components.map(row => [short(row.id), row.count])) : {};
+      // Held counts keep the Component rail stable without promoting an unread
+      // slot into a new live craft or carousel call.
+      const owned = { ...read, ...entered };
       const ready = current && Academy.currentGuide(state) && evidence;
       if (ready) {
         const next = JSON.stringify([state.queue, owned]);
