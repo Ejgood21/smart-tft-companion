@@ -67,6 +67,7 @@ class CaptureWorker:
         self.carousel_reader: CarouselReader | None = None
         self.held_reader: HeldAugmentReader | None = None
         self.offer_stage: tuple[str, float] | None = None
+        self.offer_layout: tuple[tuple[int, int], Layout] | None = None
         self.match_stage: str | None = None
 
     def run(self) -> None:
@@ -120,15 +121,26 @@ class CaptureWorker:
             self.match_stage = observation.visible_stage
         offer = None
         if observation.visible_stage in OFFER_STAGES:
+            if not self.offer_stage or self.offer_stage[0] != observation.visible_stage:
+                self.offer_layout = None
             self.offer_stage = observation.visible_stage, timestamp
         elif observation.visible_stage is not None:
-            self.offer_stage = None
-        if self.offer_reader and self.offer_stage and timestamp - self.offer_stage[1] < FRESH_SECONDS:
+            self.offer_stage = self.offer_layout = None
+        if self.offer_reader and self.offer_stage and timestamp - self.offer_stage[1] < 2 * FRESH_SECONDS:
             stage = self.offer_stage[0]
-            offer = self.offer_reader.read(image, observation.layout, stage, catalog)
+            # The chooser can cover the level badge. Keep the viewport that
+            # actually found its heading while the HUD reader tries alternatives.
+            layout = self.offer_layout[1] if self.offer_layout and self.offer_layout[0] == image.size else observation.layout
+            offer = self.offer_reader.read(image, layout, stage, catalog)
             if offer is not None:
                 self.offer_stage = stage, timestamp
-        shop = self.shop_reader.read(image, observation.layout, catalog, timestamp) if self.shop_reader else None
+                self.offer_layout = image.size, layout
+            elif layout != observation.layout:
+                self.offer_layout = None
+        else:
+            self.offer_stage = self.offer_layout = None
+        # A visible chooser covers the shop. Avoid running shop OCR on its cards.
+        shop = self.shop_reader.read(image, observation.layout, catalog, timestamp) if self.shop_reader and offer is None else None
         own_view = observation.readings["level"].value is not None
         carousel = self.carousel_reader.read(image, observation.layout, catalog, observation.visible_stage,
                                               own_view, timestamp) if self.carousel_reader else None

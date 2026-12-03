@@ -36,10 +36,10 @@ def eligible(augment: Augment, stage: str) -> bool:
     return not augment.stages or stage in augment.stages
 
 
-def name_groups(catalog: Catalog, stage: str) -> dict[str, list[Augment]]:
+def name_groups(catalog: Catalog, stage: str | None = None) -> dict[str, list[Augment]]:
     groups: dict[str, list[Augment]] = {}
     for augment in catalog.augments:
-        if eligible(augment, stage):
+        if stage is None or eligible(augment, stage):
             groups.setdefault(normalize_name(augment.name), []).append(augment)
     return groups
 
@@ -58,29 +58,49 @@ def has_longer_variant(name: str, groups: dict[str, list[Augment]]) -> bool:
     return False
 
 
-def match_name(text: str, confidence: float, groups: dict[str, list[Augment]]) -> Augment | None:
+def one_edit(left: str, right: str) -> bool:
+    if len(left) > len(right):
+        left, right = right, left
+    if len(right) - len(left) > 1:
+        return False
+    if len(left) == len(right):
+        return sum(a != b for a, b in zip(left, right)) <= 1
+    first = next((i for i, (a, b) in enumerate(zip(left, right)) if a != b), len(left))
+    return left[first:] == right[first + 1:]
+
+
+def name_match(text: str, confidence: float, groups: dict[str, list[Augment]],
+               stage: str | None = None) -> tuple[Augment | None, bool]:
+    """Return a match and whether conflicting evidence must veto a second OCR pass."""
     key = normalize_name(text)
     if not key or confidence < 0.70:
-        return None
+        return None, False
 
     # Do not turn a missing suffix into a different effect, such as Epoch+ into Epoch.
     folded = glyph_key(key)
     possible = [name for name in groups if glyph_key(name) == folded]
     if key in groups:
         if len(possible) != 1 or has_longer_variant(key, groups):
-            return None
-        return same_effect(groups[key])
+            return None, True
+        name = key
+    else:
+        if confidence < 0.78 or len(key) < 7 or not possible:
+            return None, False
+        name = possible[0]
+        # An ordinary edit is only a veto. Only characteristic OCR changes
+        # can earn a fuzzy match, and another nearby name defeats that match.
+        if (len(possible) != 1 or has_longer_variant(name, groups)
+                or any(other != name and one_edit(key, other) for other in groups)):
+            return None, True
+        if not single_glyph_change(name, key):
+            return None, False
+    rows = [a for a in groups[name] if stage is None or eligible(a, stage)]
+    match = same_effect(rows) if rows and same_effect(groups[name]) else None
+    return match, match is None
 
-    if confidence < 0.78 or len(key) < 7:
-        return None
-    # Allow one characteristic OCR substitution. Preserve suffixes and refuse
-    # ambiguity across the entire eligible catalog.
-    if len(possible) != 1:
-        return None
-    name = possible[0]
-    if has_longer_variant(name, groups):
-        return None
-    return same_effect(groups[name]) if single_glyph_change(name, key) else None
+
+def match_name(text: str, confidence: float, groups: dict[str, list[Augment]]) -> Augment | None:
+    return name_match(text, confidence, groups)[0]
 
 
 @dataclass(frozen=True)
@@ -92,11 +112,22 @@ class MatchContext:
 
 
 @dataclass(frozen=True)
+class AugmentPlan:
+    owned: tuple[tuple[str, int], ...] = ()
+    targets: tuple[str, ...] | None = None
+    completed: tuple[str, ...] = ()
+    held: tuple[str, ...] = ()
+    urgent: bool = False
+
+
+@dataclass(frozen=True)
 class Fit:
     points: int
     academy: int
     reasons: tuple[str, ...]
     damage_mismatch: bool = False
+    contextual: bool = False
+    live_bonus: int = 0
 
 
 def effect_ids(augment: Augment, catalog: Catalog, stage: str) -> set[str]:
@@ -119,7 +150,67 @@ def primary_damage_stat(text: str) -> str | None:
     return next(iter(stats)) if len(stats) == 1 else None
 
 
-def evaluate(augment: Augment, ids: set[str], comp: Comp | None, ctx: MatchContext, catalog: Catalog) -> Fit:
+MANA_ITEMS = frozenset(f"DA_{name}" for name in ("BlueBuff", "SpearOfShojin", "AdaptiveHelm", "NashorsTooth", "ProtectorsVow"))
+BENEFITS = (
+    (r"\b(?:starting mana|mana regen|restore mana|gain \d+ mana)\b", r"caster", "Mana helps your casters"),
+    (r"\bability power\b", r"magic (?!tank)", "Ability Power helps your magic damage dealers"),
+    (r"\battack damage\b", r"attack (?!tank)", "Attack Damage helps your physical damage dealers"),
+    (r"\battack speed\b", r"marksman", "Attack Speed helps your marksmen"),
+    (r"\b(?:damage amp|critical strike)\b", r"^(?!.*tank)", "Combat stats help your damage dealers"),
+    (r"\b(?:armor|magic resist|durability|max health)\b", r"tank", "Defensive stats help your tanks"),
+)
+
+
+def item_needs(catalog: Catalog, targets: tuple[str, ...], owned: tuple[tuple[str, int], ...]) -> Counter:
+    recipes = {item.id: item.recipe for item in catalog.items}
+    return Counter(part for ident in targets for part in recipes.get(ident, ())) - Counter(dict(owned))
+
+
+def contextual_rule(text: str, comp: Comp, catalog: Catalog, plan: AugmentPlan | None) -> tuple[int, str]:
+    text_name = normalize_name(text)
+    if plan is not None:
+        targets = comp.item_targets if plan.targets is None else plan.targets
+        items = set(targets + plan.completed)
+        needs = item_needs(catalog, targets, plan.owned)
+        grants = re.search(r"\b(?:gain|grants?|choose|receive)\b", text, re.I)
+        component = next((item for item in catalog.items if needs[item.id] and normalize_name(item.name) in text_name), None)
+        if component and grants:
+            return 4, f"{component.name} helps finish your {comp.name} items."
+        item = next((item for item in catalog.items if item.id in items and len(item.name) > 5
+                     and normalize_name(item.name) in text_name), None)
+        if item and re.search(r"gain|grant|holders|give|receive|choose|works", text, re.I):
+            return 5, f"Supports {item.name} for {comp.name}."
+        if grants and re.search(r"\b(?:random (?:item )?components?|component anvils?|gain \d+ (?:item )?components?|choose \d+ of \d+ components?)\b", text, re.I):
+            breadth = len(needs)
+            casters = sum("caster" in unit.role for unit in comp.augment_carries)
+            if breadth and casters and MANA_ITEMS.intersection(items) and re.search(r"\bmana spent\b", text, re.I):
+                return min(8, 3 + casters + breadth // 3), f"Mana spent by your casters earns items for {comp.name}."
+            return (min(4, (breadth + 1) // 2), f"Components help finish {comp.name} items.") if breadth else (0, "")
+    style = f"{comp.style} {comp.name}"
+    fast = LEVELING.search(style)
+    if fast and XP.search(text):
+        return 7, f"Extra XP helps {comp.name} reach level {fast[1]}."
+    if REROLLS.search(text) and "reroll" in style.casefold():
+        return 5, f"Shop refreshes or extra copies support {comp.name}."
+    if fast and GOLD.search(text) and not re.search(r"item|component|champion|combat", text, re.I):
+        payoff = re.search(r"reach level (\d+)", text, re.I)
+        return (4, f"Extra gold helps fund {comp.name}.") if not payoff or int(payoff[1]) <= int(fast[1]) else (0, "")
+    if (plan is None or re.search(r"\b(?:their holders|holders of|will always give your champions ideal items)\b", text, re.I)
+            or not re.search(r"\b(?:gains?|gaining|grants?|gets?|deal|have|receive|increase)\b", text, re.I)):
+        return 0, ""
+    cost = re.search(r"(?:your|allied) (\d)-cost champions", text, re.I)
+    back = bool(re.search(r"back row", text, re.I))
+    carries = [unit for unit in comp.augment_carries if (not cost or unit.cost == int(cost[1]))
+               and (not back or type(unit.board_index) is int and unit.board_index >= 21)]
+    for effect, role, label in BENEFITS:
+        names = [unit.name for unit in carries if re.search(role, unit.role)]
+        if names and re.search(effect, text, re.I):
+            return 4, f"{label} in {comp.name} ({', '.join(dict.fromkeys(names))})."
+    return 0, ""
+
+
+def evaluate(augment: Augment, ids: set[str], comp: Comp | None, ctx: MatchContext, catalog: Catalog,
+             plan: AugmentPlan | None = None) -> Fit:
     text = augment.description
     if comp and comp.damage_type and (stat := primary_damage_stat(text)) and DAMAGE_STATS[stat] != comp.damage_type:
         reason = f"{stat.title()} is a poor fit for {comp.name} ({comp.damage_type})."
@@ -133,6 +224,7 @@ def evaluate(augment: Augment, ids: set[str], comp: Comp | None, ctx: MatchConte
     fast = LEVELING.search(f"{comp.style} {comp.name}") if comp else None
     academy = 0
     points = 0
+    contextual = False
     reasons = []
     if comp and comp.featured in ids:
         academy, points = 2, 18
@@ -141,18 +233,24 @@ def evaluate(augment: Augment, ids: set[str], comp: Comp | None, ctx: MatchConte
         academy, points = 1, 14
         reasons.append(f"Academy lists it for {comp.name}.")
     elif comp:
-        if fast and XP.search(text):
-            points += 7
-            reasons.append(f"Extra XP helps {comp.name} reach level {fast[1]}.")
-        elif REROLLS.search(text) and "reroll" in f"{comp.style} {comp.name}".lower():
-            points += 5
-            reasons.append(f"Shop refreshes or extra copies support {comp.name}.")
-        elif fast and GOLD.search(text) and not re.search(r"item|component|champion|combat", text, re.I):
-            payoff = re.search(r"reach level (\d+)", text, re.I)
-            if not payoff or int(payoff[1]) <= int(fast[1]):
-                points += 4
-                reasons.append(f"Extra gold helps fund {comp.name}.")
+        points, reason = contextual_rule(text, comp, catalog, plan)
+        contextual = points > 0
+        if reason:
+            reasons.append(reason)
 
+    if plan:
+        if plan.urgent and delayed:
+            points -= 3
+            reasons.append("The payoff is delayed while you need strength now.")
+        if (comp and re.search(r"cannot choose your carousel", text, re.I)
+                and item_needs(catalog, comp.item_targets if plan.targets is None else plan.targets, plan.owned)):
+            points -= 3
+            reasons.append("Gives up choosing the carousel components you need.")
+        if "omnivamp" in text.casefold() and any(a.id in plan.held and "omnivamp" in a.description.casefold() for a in catalog.augments):
+            points -= 1
+            reasons.append("Already have an Omnivamp augment.")
+
+    shared_points = points
     if low_gold and GOLD.search(text) and not delayed:
         points += 3
         reasons.append(f"Immediate economy helps at {ctx.gold} gold.")
@@ -162,7 +260,7 @@ def evaluate(augment: Augment, ids: set[str], comp: Comp | None, ctx: MatchConte
     if urgent and COMBAT.search(text) and not delayed and not CONDITIONAL_EQUIPMENT.search(text):
         points += 4
         reasons.append(f"Immediate combat strength helps at {ctx.hp} HP.")
-    if urgent and delayed:
+    if urgent and delayed and not (plan and plan.urgent):
         points -= 3
         reasons.append(f"The payoff is delayed while you are at {ctx.hp} HP.")
     if (comp and catalog.game_set == 18 and catalog.patch == "18.3b" and ctx.stage == "2-1"
@@ -171,14 +269,14 @@ def evaluate(augment: Augment, ids: set[str], comp: Comp | None, ctx: MatchConte
         reasons.append(f"BunnyMuffins suggests {comp.name} as an opener with this augment.")
     if not reasons:
         reasons.append(f"No supported fit for {comp.name}." if comp else "No supported comp or live-state fit.")
-    return Fit(points, academy, tuple(reasons))
+    return Fit(points, academy, tuple(reasons), contextual=contextual, live_bonus=points - shared_points)
 
 
 def recommend(
     offers: tuple[str | None, ...], catalog: Catalog, ctx: MatchContext,
-    selected: Comp | None = None, seen: frozenset[str] = frozenset(),
+    selected: Comp | None = None, seen: frozenset[str] = frozenset(), plan: AugmentPlan = AugmentPlan(),
 ) -> list[dict]:
-    by_id = {a.id: a for a in catalog.augments if eligible(a, ctx.stage)}
+    by_id = {a.id: a for a in catalog.augments if eligible(a, ctx.stage) and a.id not in plan.held}
     count = Counter(offers)
     resolved = [by_id.get(ident) if count[ident] == 1 else None for ident in offers]
     complete = all(a is not None for a in resolved)
@@ -186,11 +284,14 @@ def recommend(
     def study(augment: Augment):
         ids = effect_ids(augment, catalog, ctx.stage)
         baseline = evaluate(augment, ids, None, ctx, catalog)
-        fits = [(comp, evaluate(augment, ids, comp, ctx, catalog)) for comp in catalog.comps]
+        fits = [(comp, evaluate(augment, ids, comp, ctx, catalog,
+                                plan if comp == selected else general_plan)) for comp in catalog.comps]
         fits.sort(key=lambda pair: (-pair[1].academy, -pair[1].points, COMP_TIERS.index(pair[0].tier), pair[0].name))
         matches = [comp for comp, fit in fits if fit.academy]
         if selected is not None:
-            fit = evaluate(augment, ids, selected, ctx, catalog)
+            fit = next((result for comp, result in fits if comp == selected), None)
+            if fit is None:
+                fit = evaluate(augment, ids, selected, ctx, catalog, plan)
             if selected in matches:
                 matches.remove(selected)
                 matches.insert(0, selected)
@@ -204,29 +305,39 @@ def recommend(
             matches = [comp for comp, _ in contextual]
         return fit, matches
 
+    general_plan = AugmentPlan(plan.owned, held=plan.held, urgent=plan.urgent)
     scored = [study(a) if a is not None else None for a in resolved]
     best = max((i for i, row in enumerate(scored) if row is not None and not row[0].damage_mismatch),
-               key=lambda i: (scored[i][0].academy, scored[i][0].points, -i), default=None)
-    take = best if best is not None and (scored[best][0].academy or complete and scored[best][0].points >= 4) else None
+               key=lambda i: (bool(scored[i][0].academy), scored[i][0].points, -i), default=None)
     excluded = {a.name for a in resolved if a is not None} | {by_id[i].name for i in seen if i in by_id}
+    rerolls = {}
+    best_fit = scored[best][0] if best is not None else None
+    if complete and not (best_fit and best_fit.academy):
+        choices = (selected,) if selected else catalog.comps
+        alternatives = {}
+        for a in by_id.values():
+            if a.name not in excluded and a.rarity not in alternatives and any(
+                a.id in (comp.featured, *comp.listed)
+                and not evaluate(a, {a.id}, comp, ctx, catalog).damage_mismatch for comp in choices
+            ):
+                alternatives[a.rarity] = a.name
+        rerolls = {i: alternatives[augment.rarity] for i, augment in enumerate(resolved)
+                   if augment.rarity in alternatives and not scored[i][0].contextual and scored[i][0].points < 4}
+    take = best if best_fit and (best_fit.academy or complete and (
+        best_fit.points >= 4 and best_fit.live_bonus > 0
+        or not rerolls and (best_fit.points >= 4 or best_fit.contextual and best_fit.points > 0)
+    )) else None
     result = []
     for i, augment in enumerate(resolved):
         if augment is None:
             result.append({"name": None, "tier": None, "action": "unread", "comps": [], "reason": "Offer unread."})
             continue
         fit, matches = scored[i]
-        tier = "S" if fit.academy == 2 else "A" if fit.academy else "B" if fit.points >= 4 else "X"
+        tier = "S" if fit.academy == 2 else "A" if fit.academy else "B" if fit.contextual or fit.points >= 4 else "X"
         action, reasons = ("take" if i == take else "skip"), list(fit.reasons)
-        if complete and not any(row and row[0].academy for row in scored) and fit.points < 4:
-            comp_ids = {selected.featured, *selected.listed} if selected else {
-                ident for c in catalog.comps for ident in (c.featured, *c.listed)
-            }
-            alternative = next((a for a in by_id.values() if a.id in comp_ids and a.rarity == augment.rarity
-                                and a.name not in excluded
-                                and (selected is None or not evaluate(a, {a.id}, selected, ctx, catalog).damage_mismatch)), None)
-            if alternative:
-                action = "reroll"
-                reasons.append(f"Reroll for a chance at {alternative.name}.")
+        if i in rerolls:
+            action = "reroll"
+            reasons.append(f"Reroll for a chance at {rerolls[i]}.")
         result.append({"name": augment.name, "tier": tier, "action": action,
                        "comps": [{"name": comp.name, "tier": comp.tier} for comp in matches],
                        "reason": " ".join(reasons), "damageMismatch": fit.damage_mismatch})
