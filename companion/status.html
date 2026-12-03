@@ -230,6 +230,11 @@
         lines.push("", "ITEM BENCH", ...((bench.regions ?? []).map(box => "  [" + box.join(", ") + "]")));
         lines.push(bench.reason ?? (bench.visible ? `  ${bench.slots} slots · ${bench.unread} unread · ${Math.round(bench.scale * 100)}% grid` : ""));
       }
+      if (attempt.boardItems) {
+        const board = attempt.boardItems;
+        lines.push("", "BOARD ITEMS", `  ${board.reason} · planning timer ${board.timerPx ?? "unread"}`);
+        if (board.bars != null) lines.push(`  ${board.bars} anonymous health bars · ${JSON.stringify(board.counts)}`);
+      }
       details.textContent = lines.join("\n");
     }
 

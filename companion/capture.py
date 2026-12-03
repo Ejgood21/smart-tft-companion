@@ -12,6 +12,7 @@ from PIL import Image
 
 from .augment_advice import OFFER_STAGES
 from .augment_capture import OfferReader
+from .board_items import BoardItemReader
 from .carousel_capture import CarouselReader, HeldAugmentReader
 from .hud import HudReader, Layout, ROOT
 from .item_bench import ItemBenchReader
@@ -62,6 +63,7 @@ class CaptureWorker:
         self.offer_reader: OfferReader | None = None
         self.shop_reader: ShopReader | None = None
         self.item_reader: ItemBenchReader | None = None
+        self.board_reader: BoardItemReader | None = None
         self.carousel_reader: CarouselReader | None = None
         self.held_reader: HeldAugmentReader | None = None
         self.offer_stage: tuple[str, float] | None = None
@@ -77,6 +79,7 @@ class CaptureWorker:
             self.offer_reader = OfferReader(reader.ocr)
             self.shop_reader = ShopReader(reader.ocr, reader.pool)
             self.item_reader = ItemBenchReader()
+            self.board_reader = BoardItemReader()
             self.carousel_reader = CarouselReader()
             self.held_reader = HeldAugmentReader()
             confirmed = ConfirmReadings()
@@ -110,6 +113,8 @@ class CaptureWorker:
         if observation.visible_stage:
             if observation.visible_stage.startswith("1-") and self.match_stage and not self.match_stage.startswith("1-"):
                 self.offer_stage = None
+                if self.board_reader:
+                    self.board_reader = BoardItemReader()
                 if self.held_reader:
                     self.held_reader.reset()
             self.match_stage = observation.visible_stage
@@ -133,12 +138,20 @@ class CaptureWorker:
         if self.item_reader:
             shared_draft = bool(carousel and any(candidate.item for candidate in carousel.candidates))
             bench = self.item_reader.read(image, observation.layout, catalog, timestamp, own_view or shared_draft)
+        board = None
+        if self.board_reader:
+            home_shop = own_view and observation.readings["gold"].value is not None and bool(
+                shop and any(slot.champion for slot in shop.slots))
+            board = self.board_reader.read(image, observation.layout, catalog, observation.visible_stage, timestamp,
+                                           home_shop=home_shop, overlay=offer is not None or carousel is not None)
         if perf_counter() - timestamp >= FRESH_SECONDS:
             confirmed.reset()
             if self.shop_reader:
                 self.shop_reader.agreement.reset()
             if self.item_reader:
                 self.item_reader.reset()
+            if self.board_reader:
+                self.board_reader.reset()
             if self.carousel_reader:
                 self.carousel_reader.reset()
         self.feed.update(readings, timestamp, {
@@ -152,8 +165,9 @@ class CaptureWorker:
             "confirmed": [field for field, reading in readings.items() if reading.value is not None],
             "attempts": observation.attempts,
             "itemBench": self.item_reader.last_attempt if self.item_reader else None,
+            "boardItems": self.board_reader.last_attempt if self.board_reader else None,
             "carouselCandidates": len(carousel.candidates) if carousel else None,
-        }, offer, shop, bench, carousel, (catalog.patch, held) if catalog and held else None)
+        }, offer, shop, bench, carousel, (catalog.patch, held) if catalog and held else None, board)
 
     def native(self, reader: HudReader, confirmed: ConfirmReadings) -> None:
         packaged = ROOT / "capture" / "tft-capture.exe"

@@ -11,6 +11,7 @@ from pathlib import Path
 
 from PIL import Image, ImageStat
 
+from .equipped_inventory import craft_count
 from .hud import REFERENCE_SIZE, Layout, edge_viewports
 from .live_data import Catalog, Comp, Item
 from .observation_labels import labels
@@ -225,22 +226,26 @@ class ItemBenchReader:
         return BenchReading(patch, counts, vote.confidence, unread) if vote.value is not None else None
 
 
-def craftable_items(counts: Counter, item_index: dict[str, Item], comp: Comp) -> list[dict]:
+def craftable_items(counts: Counter, item_index: dict[str, Item], comp: Comp,
+                    equipped: tuple[tuple[str, int], ...] = ()) -> list[dict]:
     wants = Counter(comp.item_targets)
+    attached = Counter(dict(equipped))
     choices = []
     for priority, ident in enumerate(dict.fromkeys(comp.item_targets), 1):
-        recipe = Counter(item_index[ident].recipe) if ident in item_index else Counter()
-        possible = min((counts[part] // needed for part, needed in recipe.items()), default=0)
+        recipe = item_index[ident].recipe if ident in item_index else ()
+        possible, loose_only = craft_count(recipe, counts, attached)
         if possible:
             choices.append({
                 "id": ident, "name": item_index[ident].name, "priority": priority, "count": min(possible, wants[ident]),
-                "recipe": [{"id": part, "name": item_index[part].name, "count": needed} for part, needed in recipe.items()],
+                "recipe": [{"id": part, "name": item_index[part].name, "count": needed}
+                           for part, needed in Counter(recipe).items()],
+                **({"onBoard": min(possible, wants[ident]) - loose_only} if min(possible, wants[ident]) > loose_only else {}),
             })
     return choices
 
 
 def item_bench_state(reading: BenchReading | None, catalog: Catalog | None, comp: Comp | None,
-                     data_status: str) -> dict:
+                     data_status: str, equipped: tuple[tuple[str, int], ...] = ()) -> dict:
     if catalog is None:
         comp = None
     result = {"status": "stale" if catalog else "unavailable", "dataStatus": data_status, "fresh": False,
@@ -265,5 +270,5 @@ def item_bench_state(reading: BenchReading | None, catalog: Catalog | None, comp
                       for ident, count in counts.items()
                   ])
     if comp:
-        result.update(suggestionStatus="ready", suggestions=craftable_items(counts, index, comp))
+        result.update(suggestionStatus="ready", suggestions=craftable_items(counts, index, comp, equipped))
     return result

@@ -8,6 +8,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from carousel_fixture import PARITY, carousel_catalog
 from companion.augment_capture import OfferReading
+from companion.board_items import BoardReading
 from companion.carousel_advice import Candidate, CarouselReading
 from companion.item_bench import BenchReading
 from companion.live_data import LiveCatalog
@@ -36,7 +37,8 @@ def main():
         offer = OfferReading(stage, live.patch, ("level", "trade", "gold")) if stage == "2-1" else None
         bench = BenchReading(live.patch, ((ROD, flags["rod"]),) if flags["rod"] else (), .98, 0)
         draft = CarouselReading(live.patch, stage, (Candidate(GLOVES, None, .58, .43),)) if stage == "2-4" else None
-        feed.update(hud, perf_counter(), offer=offer, shop=shop, bench=bench, carousel=draft)
+        board = BoardReading(live.patch, (("DA_JeweledGauntlet", 2), (ROD, 1)), .98) if flags.get("board") else None
+        feed.update(hud, perf_counter(), offer=offer, shop=shop, bench=bench, carousel=draft, board=board)
 
     def replay_frames():
         while not stop.wait(.12):
@@ -149,11 +151,22 @@ def main():
             rod.locator('[data-use-capture]').click()
             expect(rod.locator("output")).to_have_text("0")
             expect(rod.locator(".bench-override")).to_have_count(0)
+            flags.update({"round": "2-5", "board": True})
+            observe()
+            selected[0] = feed.read()
+            board_count = page.locator('#completed [aria-label="Jeweled Gauntlet ×2 on board"]')
+            expect(board_count).to_be_visible()
+            expect(rod.locator("output")).to_have_text("0")
+            flags["board"] = False
+            observe()
+            selected[0] = feed.read()
+            expect(board_count).to_be_visible()
+            assert not selected[0]["inventory"]["observedCompleted"]
             page.locator("#utility-menu summary").click()
             page.get_by_role("button", name="Diagnostics", exact=True).click()
             expect(page.locator("summary", has_text="Capture and OCR diagnostics")).to_be_visible()
             assert not errors, errors
-            print("Both team codes, v1 rows, 28 board hexes, overrides, completed queue items, 12 expiry polls, and position marker passed")
+            print("Team codes, v1 rows, board hexes, overrides, 12 expiry polls, position marker, and equipped-count hold passed")
         finally:
             stop.set()
             frames.join()
