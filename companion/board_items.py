@@ -26,6 +26,7 @@ class BoardReading:
     patch: str
     counts: tuple[tuple[str, int], ...]
     confidence: float
+    unread: int = 0
 
 
 @dataclass(frozen=True)
@@ -179,9 +180,10 @@ def slot_border(pixels: np.ndarray, dark: np.ndarray, x: int, y: int, size: int)
 
 
 def scan_items(image: Image.Image, pixels: np.ndarray, bars: tuple[Bar, ...],
-               allowed: frozenset[str]) -> tuple[tuple[tuple[str, int], ...], float] | None:
+               allowed: frozenset[str]) -> tuple[tuple[tuple[str, int], ...], float, int]:
     counts = Counter()
     lowest = 1.0
+    unread = 0
     dark = pixels.max(axis=2) < 69
     for bar in bars:
         scale = bar.width / 64
@@ -208,15 +210,14 @@ def scan_items(image: Image.Image, pixels: np.ndarray, bars: tuple[Bar, ...],
                 left += size
                 continue
             # A framed but unresolved tile is different from an empty slot.
-            if gap or len(scores) != 1:
-                return None
-            ident, score = next(iter(scores.items()))
-            if ident not in allowed:
-                return None
-            counts[ident] += 1
-            lowest = min(lowest, score)
+            if gap or len(scores) != 1 or not scores.keys() <= allowed:
+                unread += 1
+            else:
+                ident, score = next(iter(scores.items()))
+                counts[ident] += 1
+                lowest = min(lowest, score)
             left += size
-    return tuple(sorted(counts.items())), lowest
+    return tuple(sorted(counts.items())), lowest, unread
 
 
 @dataclass
@@ -227,13 +228,16 @@ class BoardItemReader:
     layout: Layout | None = None
     patch: str | None = None
     last_attempt: dict | None = None
+    home_view: bool = field(default=False, init=False)
 
     def reset(self) -> None:
         self.agreement.reset()
         self.previous = None
+        self.home_view = False
 
     def read(self, frame: Image.Image, layout: Layout, catalog: Catalog | None, stage: str | None, captured: float,
              *, home_shop: bool, overlay: bool) -> BoardReading | None:
+        self.home_view = False
         if layout != self.layout or (catalog and catalog.patch) != self.patch:
             self.reset()
             self.layout, self.patch = layout, catalog.patch if catalog else None
@@ -244,7 +248,7 @@ class BoardItemReader:
         phase = self.window.observe(stage, width, captured)
         if phase and return_home(pixels):
             reason = "Return Home control visible"
-        elif phase and catalog and home_shop and not overlay:
+        elif phase and home_shop and not overlay:
             bars = health_bars(pixels)
             own = tuple(b for b in bars if not b.enemy and BOARD_Y[0] <= b.y < BOARD_Y[1])
             if any(b.enemy for b in bars) or any(b.y < BOARD_Y[0] or BOARD_Y[1] <= b.y < 649 for b in bars):
@@ -260,16 +264,21 @@ class BoardItemReader:
                     self.agreement.reset()
                     self.last_attempt = {"reason": "board changed between frames", "timerPx": width}
                     return None
+                self.home_view = True
+                if catalog is None:
+                    self.last_attempt = {"reason": "item catalog unavailable", "timerPx": width}
+                    return None
                 allowed = frozenset(item.id for item in catalog.items
                                     if item.kind not in ("consumables", "charms"))
-                inventory = scan_items(image, pixels, own, allowed)
-                if inventory is not None:
-                    counts, confidence = inventory
-                    result = self.agreement.update({"board": Reading(repr(counts), confidence)}, captured)["board"]
-                    self.last_attempt = {"reason": "confirmed" if result.value is not None else "awaiting another frame",
-                                         "timerPx": width, "bars": len(own), "counts": dict(counts)}
-                    return BoardReading(catalog.patch, counts, result.confidence) if result.value is not None else None
-                reason = "equipped item row incomplete"
+                counts, confidence, unread = scan_items(image, pixels, own, allowed)
+                if unread and not counts:
+                    self.agreement.reset()
+                    self.last_attempt = {"reason": "equipped items unread", "timerPx": width, "unread": unread}
+                    return None
+                result = self.agreement.update({"board": Reading(repr((counts, unread)), confidence)}, captured)["board"]
+                self.last_attempt = {"reason": "confirmed" if result.value is not None else "awaiting another frame",
+                                     "timerPx": width, "bars": len(own), "counts": dict(counts), "unread": unread}
+                return BoardReading(catalog.patch, counts, result.confidence, unread) if result.value is not None else None
         elif phase:
             reason = "home shop unconfirmed or overlay visible"
         self.reset()

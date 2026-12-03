@@ -117,7 +117,7 @@ The browser regression exercises the original ranked cards, team-code dialog and
 
 ## Slice 10 equipped item counts
 
-The board reader reuses the packaged 2D item templates and the height-normalized game viewport. It looks for framed item tiles below stationary green health bars on the player’s half of the arena. Each tile contributes one copy of a catalog item. A framed tile with no unique match invalidates the frame. Two agreeing frames are required for counts, including a known empty board inventory. The reader only identifies item types.
+The board reader reuses the packaged 2D item templates and the height-normalized game viewport. It looks for framed item tiles below stationary green health bars on the player’s half of the arena. A uniquely matched tile contributes one copy of a catalog item. Two agreeing frames are required for counts, including a known empty board inventory. The reader only identifies item types.
 
 The home-planning guard requires a visible level and gold, an agreeing shop slot, and a right-aligned cyan timer in its dark trough. It arms on a newly observed consecutive round with a nearly full countdown and requires the timer to fall. The bottom-center Return Home button, a carousel or augment overlay, enemy-colored health bars, and health bars outside the expected home area each veto the scan. A missing, reset, or nearly finished countdown ends parsing for that round. Attaching mid-round waits for a fresh round transition. Changes in the detected health-bar layout restart agreement. The guard is intentionally conservative and can ask for another planning round when evidence is incomplete. [Riot Return Home control](https://teamfighttactics.leagueoflegends.com/en-us/news/game-updates/teamfight-tactics-patch-9-24-notes/)
 
@@ -132,3 +132,9 @@ The capture worker rechecks the chooser heading and all three titles on each ana
 An exact title needs an eligible, unique catalog effect. Tolerance accepts one characteristic OCR change only when there is no competing nearby name. An ambiguous title or conflicting aligned row stays unread through alternate OCR preprocessing. Capture ages out augment calls after 2.5 seconds even if new frames are arriving.
 
 The standalone advisor uses the same pending items, owned components, held augments, carry roles, and same-rarity reroll order as the pinned v1 chooser. Manual counts override capture. Fresh gold, level, and HP can change a call. The Slice 12 damage mismatch still takes priority. Verify the shared-input verdict fixture with `node tests/check_v1_augments.cjs /path/to/gaming-hub`. The Python suite tests the same fixture without calling the web app.
+
+## Slice 14 complete inventory on the home board
+
+The tray reuses its component art and the packaged Set 19 item art to identify loose completed items. Both tray and board scans depend on the existing home and planning guard. Missing home evidence, scouting, visiting enemy units, and combat prevent new item readings. The page can hold the last confirmed counts while the current inventory evidence expires.
+
+A framed but unresolved equipped tile contributes one unread slot. Other items on the same board still qualify after two agreeing frames. A fully unread scan supplies no current counts. A verified empty scan still clears the count. The shared inventory projects fresh loose and equipped completed copies into comp fit, remaining craft targets, and carousel need. A manual count takes precedence over either location. An equipped component stays separate from a loose ingredient.

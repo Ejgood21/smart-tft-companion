@@ -70,6 +70,27 @@ def match_icon(image: Image.Image, bank: dict[str, tuple[float, ...]] | None = N
     return ident, min(1.0, score)
 
 
+@lru_cache(maxsize=1)
+def current_item_matcher():
+    # Carousel also uses the tray's component templates. Load its wider art
+    # bank lazily so the two readers can share their existing assets.
+    from .carousel_capture import ArtMatcher, artwork
+
+    return ArtMatcher(artwork()["items"])
+
+
+def tray_item(image: Image.Image, known: frozenset[str], use_current_art: bool) -> tuple[str | None, float]:
+    legacy, score = match_icon(image)
+    if legacy and legacy.startswith(OTHER):
+        legacy = "DA_" + legacy.removeprefix(OTHER)
+    if not use_current_art:
+        return legacy, score
+    modern, modern_score = current_item_matcher().identify(image)
+    if legacy in known and modern in known and legacy != modern:
+        return None, 0.0
+    return (modern, modern_score) if legacy not in known and modern in known else (legacy, score)
+
+
 def bench_region(viewport: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
     x0, y0, x1, y1 = viewport
     height = REFERENCE_SIZE[1]
@@ -142,7 +163,7 @@ def find_grid(stripe: Image.Image, scale_hint: float, previous: Grid | None) -> 
     return (best, best_rows) if best_quality[0] >= 8 else (None, [])
 
 
-def read_inventory(frame: Image.Image, layout: Layout, previous: Grid | None, known: frozenset[str]):
+def read_inventory(frame: Image.Image, layout: Layout, previous: Grid | None, known: frozenset[str], use_current_art: bool):
     stripe = frame.resize((STRIP_WIDTH, REFERENCE_SIZE[1]), Image.Resampling.BILINEAR, box=bench_region(layout.viewport))
     grid, slots = find_grid(stripe, layout.scale, previous)
     if grid is None:
@@ -164,11 +185,11 @@ def read_inventory(frame: Image.Image, layout: Layout, previous: Grid | None, kn
         r, g, b = pixels[x + grid.size // 2, y + round(grid.size * .05)]
         if max(ImageStat.Stat(artwork).mean) < 19 and not (r > b + 13 and g > b + 7):
             continue
-        ident, score = match_icon(artwork)
+        ident, score = tray_item(artwork, known, use_current_art)
         if ident in known:
             counts[ident] += 1
             lowest = min(lowest, score)
-        elif ident is None or not ident.startswith(OTHER):
+        else:
             unread += 1
     return grid, tuple(sorted(counts.items())), lowest, unread, len(slots)
 
@@ -189,7 +210,7 @@ class ItemBenchReader:
              own_view: bool) -> BenchReading | None:
         self.last_attempt = None
         patch = catalog.patch if catalog else None
-        known = frozenset(item.id for item in catalog.items if item.kind == "components") if catalog else frozenset(labels()[0])
+        known = frozenset(item.id for item in catalog.items if item.kind not in ("consumables", "charms")) if catalog else frozenset(labels()[0])
         key = (patch, known)
         if self._catalog_key != key or self._viewport != layout.viewport:
             self.reset()
@@ -198,7 +219,7 @@ class ItemBenchReader:
             self._catalog_key, self._viewport = key, layout.viewport
         if not own_view:
             self.agreement.update({}, captured)
-            self.last_attempt = {"visible": False, "reason": "Player HUD or carousel was not confirmed"}
+            self.last_attempt = {"visible": False, "reason": "Home planning view was not confirmed"}
             return None
 
         viewports = edge_viewports(frame, layout)
@@ -208,7 +229,7 @@ class ItemBenchReader:
         for viewport in viewports:
             regions.append(bench_region(viewport))
             previous = self._grid if self._grid_viewport == viewport else None
-            inventory = read_inventory(frame, Layout(layout.name, viewport, layout.scale), previous, known)
+            inventory = read_inventory(frame, Layout(layout.name, viewport, layout.scale), previous, known, catalog is not None)
             if inventory is not None:
                 if self._grid_viewport is not None and self._grid_viewport != viewport:
                     self.reset()
@@ -249,7 +270,7 @@ def item_bench_state(reading: BenchReading | None, catalog: Catalog | None, comp
     if catalog is None:
         comp = None
     result = {"status": "stale" if catalog else "unavailable", "dataStatus": data_status, "fresh": False,
-              "confidence": 0.0, "unreadSlots": None, "components": [],
+              "confidence": 0.0, "unreadSlots": None, "components": [], "completed": [],
               "comp": {"id": comp.id, "name": comp.name, "tier": comp.tier} if comp else None,
               "suggestionStatus": "unavailable", "suggestions": []}
     if catalog:
@@ -260,15 +281,17 @@ def item_bench_state(reading: BenchReading | None, catalog: Catalog | None, comp
     index = {item.id: item for item in catalog.items} if catalog else {}
     names = {ident: item.name for ident, item in index.items() if item.kind == "components"} if catalog else labels()[0]
     counts = Counter({ident: count for ident, count in reading.counts if ident in names})
-    unread = reading.unread + sum(count for ident, count in reading.counts if ident not in counts)
-    if unread and not counts:
+    completed = {ident: count for ident, count in reading.counts if ident in index and ident not in names}
+    unread = reading.unread + sum(count for ident, count in reading.counts if ident not in counts and ident not in completed)
+    if unread and not (counts or completed):
         result.update(status="stale", unreadSlots=unread)
         return result
     result.update(status="partial" if unread else "live", fresh=True, confidence=round(reading.confidence, 3),
                   unreadSlots=unread, components=[
                       {"id": ident, "name": names[ident], "count": count, "icon": f"/component-icons/{ident}"}
                       for ident, count in counts.items()
-                  ])
+                  ], completed=[{"id": ident, "name": index[ident].name, "count": count, "icon": f"/item-icons/{ident}"}
+                                for ident, count in completed.items()])
     if comp:
         result.update(suggestionStatus="ready", suggestions=craftable_items(counts, index, comp, equipped))
     return result
