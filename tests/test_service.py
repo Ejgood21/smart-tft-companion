@@ -4,7 +4,11 @@ from threading import Thread
 from time import perf_counter
 import unittest
 
+from carousel_fixture import carousel_catalog
+from companion.item_bench import BenchReading
+from companion.live_data import LiveCatalog
 from companion.service import Feed, make_server
+from companion.shop import ShopReading, ShopSlot
 from companion.state import FIELDS, Reading
 
 READINGS = {field: Reading(value, 0.95) for field, value in zip(FIELDS, (42, 86, 6, "3-2"))}
@@ -21,10 +25,10 @@ class FeedServerTests(unittest.TestCase):
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
 
-    def request(self, method="GET", path="/state", headers=None):
+    def request(self, method="GET", path="/state", headers=None, body=None):
         connection = HTTPConnection("127.0.0.1", self.server.server_port, timeout=2)
         try:
-            connection.request(method, path, headers=headers or {})
+            connection.request(method, path, headers=headers or {}, body=body)
             response = connection.getresponse()
             return response.status, response.headers, response.read()
         finally:
@@ -79,8 +83,8 @@ class FeedServerTests(unittest.TestCase):
         status, headers, body = self.request(path="/")
         self.assertEqual(status, 200)
         self.assertEqual(headers["Content-Type"], "text/html; charset=utf-8")
-        self.assertIn(b"Carousel priorities", body)
-        self.assertIn(b'href="/status"', body)
+        self.assertIn(b'src="/carousel.js"', body)
+        self.assertIn(b"Carousel priorities", self.request(path="/carousel.js")[2])
         self.assertNotIn(b"OCR", body)
         self.assertIn(b"Windows capture picker", self.request(path="/status")[2])
 
@@ -125,6 +129,36 @@ class FeedServerTests(unittest.TestCase):
 
     def test_reject_unexpected_host(self):
         self.assertEqual(self.request(headers={"Host": "example.org"})[0], 403)
+
+    def test_manual_plan_overrides_capture_and_is_scoped_to_the_match(self):
+        live = carousel_catalog()
+        source = LiveCatalog(lambda: live)
+        source.refresh()
+        self.feed._catalog = source
+        self.feed.set_capture("fixture")
+        rod = "DA_Component_NeedlesslyLargeRod"
+        item = "DA_RabadonsDeathcap"
+        ahri = live.champions[0]
+        bench = BenchReading(live.patch, ((rod, 1),), .97, 0)
+        shop = ShopReading(live.patch, (ShopSlot(ahri, .97),))
+        self.feed.update(READINGS, perf_counter(), bench=bench, shop=shop)
+        status, _, raw = self.request(path="/catalog")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(raw)["guides"][0]["finalComp"][0]["boardIndex"], 24)
+        origin = f"http://127.0.0.1:{self.server.server_port}"
+        plan = {"id": "fast", "match": 0, "components": {rod: 2}, "queue": [[item, ahri.id]], "completed": []}
+        headers = {"Origin": origin, "Content-Type": "application/json"}
+        self.assertEqual(self.request("POST", "/plan-context", {"Content-Type": "application/json"}, json.dumps(plan))[0], 403)
+        self.assertEqual(self.request("POST", "/plan-context", headers, json.dumps(plan))[0], 204)
+        state = self.feed.read()
+        self.assertEqual(state["itemBench"]["components"][0]["count"], 1)
+        self.assertEqual(state["inventory"]["components"][0]["count"], 2)
+        self.assertEqual(state["inventory"]["suggestions"][0]["id"], item)
+        self.assertEqual(state["shop"]["slots"][0]["action"], "buy")
+        self.assertEqual(self.request("POST", "/plan-context", headers, json.dumps({**plan, "match": -1}))[0], 409)
+        self.assertEqual(self.feed.read()["inventory"]["entered"], {rod: 2})
+        self.feed.set_capture("ended")
+        self.assertEqual(self.feed.read()["inventory"]["entered"], {})
 
     def test_raw_ocr_diagnostics_are_local_and_separate_from_feed(self):
         self.feed.set_capture("capturing")
