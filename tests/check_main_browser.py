@@ -3,15 +3,16 @@ from pathlib import Path
 from threading import Event, Thread
 from time import perf_counter
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
-from carousel_fixture import PARITY, carousel_catalog
+from carousel_fixture import PARITY, b_patch_source
 from companion.augment_capture import OfferReading
 from companion.board_items import BoardReading
 from companion.carousel_advice import Candidate, CarouselReading
 from companion.item_bench import BenchReading
-from companion.live_data import LiveCatalog
+from companion.live_data import LiveCatalog, load_catalog
 from companion.service import Feed, make_server
 from companion.shop import ShopReading, ShopSlot
 from companion.state import Reading
@@ -21,7 +22,8 @@ GLOVES = "DA_Component_SparringGloves"
 
 
 def main():
-    live = carousel_catalog()
+    data = b_patch_source()
+    live = load_catalog(lambda host, path, **query: data[path])
     source = LiveCatalog(lambda: live)
     source.refresh()
     feed = Feed(source)
@@ -58,7 +60,17 @@ def main():
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.on("console", lambda event: errors.append(event.text) if event.text.startswith("Carousel could not start") else None)
-            page.route("**/meta/**", lambda route: route.fulfill(status=404))
+
+            def serve_meta(route):
+                url = urlsplit(route.request.url)
+                endpoint = url.path.removeprefix("/meta/")
+                if endpoint not in ("overall", "items"):
+                    route.fulfill(status=404)
+                    return
+                unit = parse_qs(url.query)["id"][0]
+                route.fulfill(json={**data[f"/tft-stat-api/unit_detail_{endpoint}"], "unit": unit})
+
+            page.route("**/meta/**", serve_meta)
             base = f"http://127.0.0.1:{server.server_port}"
             page.goto(base)
             expect(page.locator(".hud-badge svg")).to_have_count(5)
@@ -76,11 +88,13 @@ def main():
             expect(page.locator("#position-board .unplaced-units")).to_contain_text("Position not supplied by Academy")
             expect(page.locator("#position-board .unplaced-units")).to_contain_text("Annie")
             expect(page.locator("#shop-slots [data-call='buy']").first).to_be_visible()
+            page.wait_for_function("""() => JSON.parse(localStorage.getItem('carousel-metatft-v2') || '[]')
+              .some(row => row.unit === 'DA_19_Ahri' && row.patch === '19.1b' && row.builds.length)""")
 
             # Exercise the original paste dialog and both exact encodings.
             page.locator("#utility-menu summary").click()
             page.get_by_role("button", name="Paste a comp", exact=True).filter(visible=True).click()
-            page.locator("#team-code").fill(PARITY["codes"]["loop01"])
+            page.locator("#team-code").fill(PARITY["codes"]["loop01"].replace("TFTSet18", "TFTSet19"))
             page.locator("#team-code-dialog button[type=submit]").click()
             expect(page.locator("#app-title")).to_have_text("Moon Reroll")
             expect(page.locator("#position-board .board-stars").last).to_have_text("★★★")
@@ -88,7 +102,7 @@ def main():
               const data = new DataTransfer();
               data.setData("text/plain", code);
               document.body.dispatchEvent(new ClipboardEvent("paste", {clipboardData:data, bubbles:true, cancelable:true}));
-            }""", PARITY["codes"]["fast02"])
+            }""", PARITY["codes"]["fast02"].replace("TFTSet18", "TFTSet19"))
             expect(page.locator("#app-title")).to_have_text("High Tower Fast 9")
 
             rod = page.locator("#bench .benchitem").filter(has=page.locator('[data-id="NeedlesslyLargeRod"]'))
@@ -166,7 +180,7 @@ def main():
             page.get_by_role("button", name="Diagnostics", exact=True).click()
             expect(page.locator("summary", has_text="Capture and OCR diagnostics")).to_be_visible()
             assert not errors, errors
-            print("Team codes, v1 rows, board hexes, overrides, 12 expiry polls, position marker, and equipped-count hold passed")
+            print("19.1b MetaTFT, team codes, v1 rows, overrides, 12 expiry polls, carousel marker, and equipped-count hold passed")
         finally:
             stop.set()
             frames.join()

@@ -1932,13 +1932,19 @@ function gamePatch(row) {
   return Array.isArray(row.patch) ? patchId(...row.patch) : patchId(row.patch);
 }
 
+function numericPatch(label) {
+  return label.replace(/[a-z]$/, '');
+}
+
 function metaPatch(overall, items) {
   const days = (overall.games || []).filter(row => row.count > 0 && Number.isInteger(row.day) && row.day > 0);
   const newest = Math.min(...days.map(row => row.day));
   const latest = new Set(days.filter(row => row.day === newest).map(gamePatch));
   const builds = new Set((items.build_games || []).map(row => patchId(row.patch, row.b_patch_version)));
-  const [patch] = latest;
-  if (!patch || latest.size !== 1 || builds.size !== 1 || !builds.has(patch)) {
+  const patch = [...latest].sort().at(-1);
+  const base = numericPatch(patch || '');
+  if (!base || [...latest, ...builds].some(label => numericPatch(label) !== base) ||
+      [...builds].sort().at(-1) !== patch) {
     throw new Error('MetaTFT returned inconsistent current patch data');
   }
   return patch;
@@ -1972,8 +1978,9 @@ function guideUpdateMatchesPatch(sourceUpdated, overall, patch) {
   const updated = Date.parse(sourceUpdated);
   const today = Math.floor(Number(overall.updated) / dayMs) * dayMs;
   const days = (overall.games || []).filter(row => row.count > 0 && Number.isInteger(row.day) && row.day > 0);
-  const latestOther = Math.min(...days.filter(row => gamePatch(row) !== patch).map(row => row.day));
-  const oldestCurrent = Math.max(...days.filter(row => gamePatch(row) === patch).map(row => row.day));
+  const base = numericPatch(patch);
+  const latestOther = Math.min(...days.filter(row => numericPatch(gamePatch(row)) !== base).map(row => row.day));
+  const oldestCurrent = Math.max(...days.filter(row => numericPatch(gamePatch(row)) === base).map(row => row.day));
   const firstFullDay = Math.min(latestOther - 1, oldestCurrent);
   return firstFullDay >= 1 && updated >= today - (firstFullDay - 1) * dayMs &&
     updated <= Number(overall.updated);
@@ -2025,7 +2032,7 @@ async function refreshAcademy(academy, {fetchJSON, set, compactMeta, signal = Ab
     const guideUpdated = currentGuides.map(guide => String(guide.updated || '').replace(' ', 'T'))
       .filter(date => Number.isFinite(Date.parse(date))).sort((a, b) => Date.parse(a) - Date.parse(b)).at(-1);
     const sourceUpdated = guideData.lastUpdated || nodes.find(node => node?.lastUpdated)?.lastUpdated || guideUpdated;
-    if (academyPatch ? patchId(academyPatch) !== meta.patch :
+    if (academyPatch ? numericPatch(patchId(academyPatch)) !== numericPatch(meta.patch) :
         !guideUpdateMatchesPatch(String(sourceUpdated).replace(' ', 'T'), meta.overall, meta.patch)) {
       throw new Error('Academy and MetaTFT patches could not be matched');
     }
