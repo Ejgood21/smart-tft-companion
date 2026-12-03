@@ -237,13 +237,17 @@ window.smartTftCarousel = (() => {
       const manual = completedCounts(state);
       completed.querySelectorAll(".observed-board-item").forEach(row => row.remove());
       const cards = [];
-      for (const [api, count] of Object.entries(boardInventory?.displayBoardItems ?? {})) {
-        const item = api.startsWith("DA_Component_") ? short(api) : Academy.itemMap.get(api);
-        if (!item || !byId[item] || entered.has(item) || Object.hasOwn(state.enteredComponents ?? {}, item)) continue;
-        const name = byId[item].name;
-        cards.push(`<div class="completeitem observed-board-item" title="${esc(name)} on board" aria-label="${esc(name)} ×${count} on board">
-          ${icon(item)}<small>×${count} on board</small></div>`);
+      for (const [place, counts] of [["on board", boardInventory?.displayBoardItems], ["on bench", boardInventory?.displayBenchItems]]) {
+        for (const [api, count] of Object.entries(counts ?? {})) {
+          const item = api.startsWith("DA_Component_") ? short(api) : Academy.itemMap.get(api);
+          if (!item || !byId[item] || entered.has(item) || Object.hasOwn(state.enteredComponents ?? {}, item)) continue;
+          const name = byId[item].name;
+          cards.push(`<div class="completeitem observed-board-item" title="${esc(name)} ${place}" aria-label="${esc(name)} ×${count} ${place}">
+            ${icon(item)}<small>×${count} ${place}</small></div>`);
+        }
       }
+      if (boardInventory?.unreadBoardItems) cards.push(`<div class="completeitem observed-board-item">
+        <small>${boardInventory.unreadBoardItems} unread on board</small></div>`);
       for (const id of cleanCompleted(state.enteredCompleted)) {
         if (manual[id] || !byId[id]) continue;
         cards.push(`<div class="completeitem observed-board-item" title="${esc(byId[id].name)}">
@@ -416,7 +420,7 @@ window.smartTftCarousel = (() => {
         const next = JSON.stringify([state.queue, owned, data.boardItems?.fresh, data.inventory?.suggestions]);
         if (next !== craftKey) {
           craftKey = next;
-          heldCrafts = data.boardItems?.fresh ? data.inventory.suggestions.map(item => ({
+          heldCrafts = data.boardItems?.fresh || data.itemBench.completed?.length ? data.inventory.suggestions.map(item => ({
             id: Academy.itemMap.get(item.id), onBoard: item.onBoard,
           })).filter(item => item.id) : [...new Set(state.queue.filter(q => !q.done && Tracker.canCraft(owned, byId[q.item]))
             .map(q => q.item))].map(id => ({ id }));
@@ -472,11 +476,12 @@ window.smartTftCarousel = (() => {
         }
         if (match !== next.match) savedPlan = "";
         match = next.match;
-        boardInventory = next.inventory;
+        boardInventory = { ...next.inventory, unreadBoardItems: next.boardItems?.unreadSlots };
         const observed = next.inventory.equippedComponents ?? {};
         const completed = next.inventory.observedCompleted ?? {};
         boardPriority = Object.keys(observed).length || Object.keys(completed).length ? next.carousel.priority : [];
-        const nextBoardKey = JSON.stringify([next.inventory.displayBoardItems, observed, completed, boardPriority,
+        const nextBoardKey = JSON.stringify([next.inventory.displayBoardItems, next.inventory.displayBenchItems,
+          next.boardItems?.unreadSlots, observed, completed, boardPriority,
           next.boardItems?.fresh, next.inventory.suggestions]);
         if (boardKey !== nextBoardKey) {
           redraw = true;

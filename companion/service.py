@@ -92,6 +92,7 @@ class Feed:
         self._offer: tuple[OfferReading, float] | None = None
         self._shop: tuple[ShopReading, float] | None = None
         self._bench: tuple[BenchReading, float] | None = None
+        self._bench_known: BenchReading | None = None
         self._board: tuple[BoardReading, float] | None = None
         self._board_current = False
         self._carousel: tuple[CarouselReading, float] | None = None
@@ -154,6 +155,7 @@ class Feed:
         self._entered_augments = ()
         self._urgent = False
         self._board, self._board_current = None, False
+        self._bench_known = None
 
     def set_capture(self, status: CaptureStatus, error: str | None = None) -> None:
         with self._lock:
@@ -244,6 +246,8 @@ class Feed:
             self._offer = (offer, captured) if active and offer is not None else None
             self._shop = (shop, captured) if active and shop is not None else None
             self._bench = (bench, captured) if active and bench is not None else None
+            if self._bench and (bench.counts or not bench.unread):
+                self._bench_known = bench
             self._board_current = bool(active and board is not None)
             if self._board_current:
                 self._board = board, captured
@@ -254,7 +258,7 @@ class Feed:
                 if self._loot_patch != bench.patch:
                     self._loot = OpenerLoot()
                     self._loot_patch = bench.patch
-                self._loot.record(stage, captured, bench.counts)
+                self._loot.record(stage, captured, tuple((ident, count) for ident, count in bench.counts if ident in labels()[0]))
             if self._offer is not None:
                 source_round = offer.stage, offer.patch
                 if self._seen_stage != source_round:
@@ -341,18 +345,25 @@ class Feed:
             known_board = self._board if catalog and self._board and self._board[0].patch == patch else None
             board_fresh = bool(known_board and self._board_current and 0 <= now - known_board[1] < FRESH_SECONDS)
             board_counts = dict(known_board[0].counts) if known_board else {}
-            kinds = {i.id: i.kind for i in catalog.items} if board_counts else {}
+            kinds = {i.id: i.kind for i in catalog.items} if catalog else {}
             captured_components = tuple((ident, count) for ident, count in board_counts.items()
                                         if kinds.get(ident) == "components" and ident not in self._entered)
             captured_completed = Counter({ident: count for ident, count in board_counts.items()
                                           if ident in kinds and kinds[ident] != "components"
                                           and ident not in self._completed_overrides})
+            def bench_completed(reading: BenchReading | None) -> Counter:
+                if not catalog or not reading or reading.patch != patch:
+                    return Counter()
+                return Counter({ident: count for ident, count in reading.counts if ident in kinds
+                                and kinds[ident] != "components" and ident not in self._completed_overrides})
+
             attached = captured_components if board_fresh else ()
-            automatic = captured_completed if board_fresh else Counter()
+            automatic = (captured_completed if board_fresh else Counter()) + bench_completed(bench)
             completed = (*self._completed, *automatic.elements())
             current_plan = remaining_targets(plan, automatic if self._queue is not None else Counter(completed))
             fresh_bench = bool(catalog and bench and bench.patch == patch and (bench.counts or not bench.unread))
-            effective = {**(dict(bench.counts) if fresh_bench else {}), **self._entered}
+            raw_components = {ident: count for ident, count in bench.counts if kinds.get(ident) == "components"} if fresh_bench else {}
+            effective = {**raw_components, **self._entered}
             components = tuple(sorted((key, count) for key, count in effective.items() if count))
             inventory_known = fresh_bench or bool(self._entered) or board_fresh
             effective_bench = (BenchReading(patch, components, bench.confidence if fresh_bench else 0.0,
@@ -379,7 +390,7 @@ class Feed:
             item_names = {i.id: i.name for i in catalog.items} if catalog and (evidence.components or completed or board_counts) else {}
             shop_inputs = [{"id": slot.champion.id, "name": slot.champion.name, "cost": slot.champion.cost}
                            if slot.champion in live_champions else None for slot in shop.slots] if shop and shop.patch == patch else []
-            observed_bench = item_bench_state(bench, catalog, plan, data_status)
+            observed_bench = item_bench_state(bench, catalog, current_plan, data_status)
             inventory = item_bench_state(effective_bench, catalog, current_plan, data_status, attached)
             board_rows = [{"id": ident, "name": item_names[ident], "count": count}
                           for ident, count in board_counts.items() if ident in item_names]
@@ -396,11 +407,13 @@ class Feed:
                 "shop": shop_state(shop, catalog, selected, self.measured("gold", live), data_status),
                 "itemBench": observed_bench,
                 "boardItems": {"fresh": board_fresh, "lastKnown": board_rows,
+                               "unreadSlots": known_board[0].unread if known_board else None,
                                "ageMs": round((now - known_board[1]) * 1000) if known_board else None},
                 "inventory": {**inventory, "entered": self._entered.copy(), "completed": list(completed),
                               "equippedComponents": dict(attached),
                               "observedCompleted": dict(automatic),
-                              "displayBoardItems": dict((*captured_components, *captured_completed.items()))},
+                              "displayBoardItems": dict((*captured_components, *captured_completed.items())),
+                              "displayBenchItems": dict(bench_completed(self._bench_known))},
                 "compRecommendation": decisions,
                 "plan": pinned_plan(catalog, selected, evidence.components, fresh_bench) if selected else None,
                 "carousel": carousel_state(catalog, current_plan or remaining_targets(chosen, Counter(completed)),

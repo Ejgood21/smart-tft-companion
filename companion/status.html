@@ -362,17 +362,17 @@
         bench.dataStatus === "loading" ? "Checking live Academy and MetaTFT data…" :
         bench.dataStatus === "unavailable" && bench.fresh ?
           (bench.components.length ? "Showing confirmed components. Item suggestions unavailable." :
-            "No loose components detected. Item suggestions unavailable.") :
+            "No confirmed inventory items. Item suggestions unavailable.") :
         bench.status === "unavailable" ? "Components unread. Item suggestions unavailable until live data is verified." :
         bench.status === "stale" ? "Item bench stale. Waiting for a confirmed read." :
         bench.status === "partial" ? `${bench.unreadSlots} unread ${bench.unreadSlots === 1 ? "slot" : "slots"}.` :
-        bench.components.length ? "" : "No loose components detected.";
+        bench.components.length || bench.completed?.length ? "" : "No loose items detected.";
       const status = byId("item-status");
       status.hidden = !message;
       status.textContent = message;
       byId("item-comp").textContent = bench?.comp ? `${bench.comp.name} · ${bench.comp.tier}` : "";
 
-      byId("item-components").replaceChildren(...(bench?.components ?? []).map(component => {
+      byId("item-components").replaceChildren(...[...(bench?.components ?? []), ...(bench?.completed ?? [])].map(component => {
         const card = document.createElement("article");
         const icon = document.createElement("img");
         icon.src = component.icon;

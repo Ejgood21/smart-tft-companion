@@ -1,19 +1,23 @@
 from collections import Counter
 from io import BytesIO
 from time import perf_counter
+from types import SimpleNamespace
 import unittest
 
 from PIL import Image, ImageDraw
 
 from carousel_fixture import carousel_catalog
+from test_item_bench import bench_frame
 from companion.board_items import BoardItemReader, BoardReading
 from companion.carousel_capture import artwork
 from companion.equipped_inventory import craft_count
-from companion.hud import Layout
-from companion.item_bench import BenchReading
+from companion.capture import CaptureWorker
+from companion.hud import Layout, Observation
+from companion.item_bench import BenchReading, ItemBenchReader
 from companion.live_data import LiveCatalog
 from companion.service import Feed
-from companion.state import Reading
+from companion.shop import ShopReading, ShopSlot
+from companion.state import ConfirmReadings, Reading
 
 ROD = "DA_Component_NeedlesslyLargeRod"
 CAP = "DA_RabadonsDeathcap"
@@ -22,7 +26,7 @@ STANDARD = Layout("16:9 frame", (0, 0, 1920, 1080))
 WIDE = Layout("Centered 16:9 viewport", (440, 0, 3000, 1440))
 
 
-def planning_frame(width, *, enemy=False, scout=False, far_ally=False, hidden=False, shift=0, unread=False):
+def planning_frame(width, *, enemy=False, scout=False, far_ally=False, hidden=False, shift=0, unread=False, all_unread=False):
     """A labeled capture-style fixture with framed, actual bundled item art."""
     image = Image.new("RGB", (1920, 1080), "#414a54")
     draw = ImageDraw.Draw(image)
@@ -43,8 +47,9 @@ def planning_frame(width, *, enemy=False, scout=False, far_ally=False, hidden=Fa
                     image.paste(art.convert("RGB").resize((23, 23), Image.Resampling.LANCZOS), (left + 1, top + 1))
 
     ally = (22, 212, 64)
-    health(693 + shift, 420, ally, (ROD, "unknown" if unread else GAUNTLET) if not hidden else ())
-    health(889, 528, ally, (ROD,) if not hidden else ())
+    first = ("unknown",) if all_unread else (ROD, "unknown" if unread else GAUNTLET)
+    health(693 + shift, 420, ally, first if not hidden else ())
+    health(889, 528, ally, (ROD,) if not (hidden or all_unread) else ())
     if enemy:
         health(785, 471, (210, 32, 37), (CAP,))
     if far_ally:
@@ -127,11 +132,53 @@ class BoardItemTests(unittest.TestCase):
         self.assertIsNone(self.read(reader, 4, 315, shift=12))
         self.assertEqual(reader.last_attempt["reason"], "board changed between frames")
         self.assertIsNone(self.read(reader, 5, 300, shift=12, unread=True))
-        self.assertEqual(reader.last_attempt["reason"], "equipped item row incomplete")
-        self.assertIsNone(self.read(reader, 6, 285, shift=12, hidden=True))
-        result = self.read(reader, 7, 270, shift=12, hidden=True)
+        result = self.read(reader, 6, 285, shift=12, unread=True)
+        self.assertIsNotNone(result, reader.last_attempt)
+        self.assertEqual(dict(result.counts), {ROD: 2})
+        self.assertEqual(result.unread, 1)
+        self.assertIsNone(self.read(reader, 7, 270, shift=12, all_unread=True))
+        self.assertIsNone(self.read(reader, 8, 255, shift=12, all_unread=True))
+        self.assertEqual(reader.last_attempt["reason"], "equipped items unread")
+        self.assertIsNone(self.read(reader, 9, 240, shift=12, hidden=True))
+        result = self.read(reader, 10, 225, shift=12, hidden=True)
         self.assertIsNotNone(result, reader.last_attempt)
         self.assertEqual(result.counts, ())
+        self.assertEqual(result.unread, 0)
+
+    def test_worker_reads_tray_in_home_planning_and_vetoes_scouter_with_visible_tray(self):
+        source = LiveCatalog(lambda: self.catalog)
+        source.refresh()
+        feed = Feed(source)
+        feed.set_capture("fixture")
+        worker = CaptureWorker(feed)
+        worker.board_reader = BoardItemReader()
+        worker.item_reader = ItemBenchReader()
+        shop = ShopReading(self.catalog.patch, (ShopSlot(self.catalog.champions[0], .99),))
+        worker.shop_reader = SimpleNamespace(read=lambda *_: shop)
+        confirm = ConfirmReadings()
+        stage = "2-5"
+
+        def observe(_):
+            hud = {key: Reading(value, .99) for key, value in {"gold": 42, "hp": 86, "level": 6, "stage": stage}.items()}
+            return Observation(STANDARD, {}, hud, [], stage)
+
+        tray = bench_frame([ROD, "other:JeweledGauntlet"]).crop((0, 0, 140, 1080))
+        scout_tray = bench_frame([CAP.replace("DA_", "other:")]).crop((0, 0, 140, 1080))
+        for position, timer in enumerate((170, 345, 330, 315, 300)):
+            stage = "2-5" if position == 0 else "2-6"
+            frame = planning_frame(timer, scout=position == 4)
+            frame.paste(scout_tray if position == 4 else tray, (0, 0))
+            worker.analyze(SimpleNamespace(observe=observe), confirm, frame, perf_counter())
+            if position == 3:
+                state = feed.read()
+                self.assertTrue(state["boardItems"]["fresh"])
+                self.assertEqual(state["itemBench"]["completed"][0]["id"], GAUNTLET)
+                self.assertEqual(state["inventory"]["observedCompleted"], {GAUNTLET: 2})
+        state = feed.read()
+        self.assertFalse(state["itemBench"]["fresh"])
+        self.assertFalse(state["boardItems"]["fresh"])
+        self.assertEqual(state["inventory"]["displayBenchItems"], {GAUNTLET: 1})
+        self.assertEqual(state["inventory"]["observedCompleted"], {})
 
     def test_mid_round_attachment_and_stage_jump_stay_unconfirmed(self):
         reader = BoardItemReader()
@@ -177,3 +224,23 @@ class BoardItemTests(unittest.TestCase):
     def test_two_equipped_components_do_not_create_a_craft(self):
         self.assertEqual(craft_count((ROD, ROD), Counter(), Counter({ROD: 2})), (0, 0))
         self.assertEqual(craft_count((ROD, ROD), Counter({ROD: 1}), Counter({ROD: 2})), (1, 0))
+
+    def test_completed_bench_item_covers_target_and_manual_override_wins(self):
+        source = LiveCatalog(lambda: self.catalog)
+        source.refresh()
+        feed = Feed(source)
+        feed.set_capture("fixture")
+        plan = {"id": "fast", "match": 0, "components": {}, "queue": [[CAP, ""], [GAUNTLET, ""]], "completed": []}
+        self.assertTrue(feed.set_plan(plan))
+        hud = {key: Reading(value, .99) for key, value in {"gold": 42, "hp": 85, "level": 6, "stage": "2-6"}.items()}
+        feed.update(hud, perf_counter(), bench=BenchReading(self.catalog.patch, ((ROD, 2), (CAP, 1)), .99, 0))
+        state = feed.read()
+        self.assertEqual(state["inventory"]["observedCompleted"], {CAP: 1})
+        self.assertEqual(state["inventory"]["components"][0]["count"], 2)
+        self.assertEqual(state["inventory"]["suggestions"], [])
+        self.assertEqual(state["carousel"]["priority"][0]["id"], "DA_Component_SparringGloves")
+        self.assertTrue(feed.set_plan({**plan, "completedOverrides": [CAP]}))
+        manually = feed.read()
+        self.assertEqual(manually["inventory"]["observedCompleted"], {})
+        self.assertEqual(manually["inventory"]["displayBenchItems"], {})
+        self.assertEqual(manually["inventory"]["suggestions"][0]["id"], CAP)
