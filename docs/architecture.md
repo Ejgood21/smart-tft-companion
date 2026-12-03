@@ -135,6 +135,6 @@ The standalone advisor uses the same pending items, owned components, held augme
 
 ## Slice 14 complete inventory on the home board
 
-The tray reuses its component art and the packaged Set 19 item art to identify loose completed items. Both tray and board scans depend on the existing home and planning guard. Missing home evidence, scouting, visiting enemy units, and combat prevent new item readings. The page can hold the last confirmed counts while the current inventory evidence expires.
+The tray reuses its component art and identifies loose completed items against the packaged Set 19 art. The older completed-item images are negative references for the component matcher because names and images can be reused between sets. Visually identical templates stay unread. Both tray and board scans depend on the existing home and planning guard. Missing home evidence, scouting, visiting enemy units, and combat prevent new item readings. The page can hold the last confirmed counts while the current inventory evidence expires.
 
 A framed but unresolved equipped tile contributes one unread slot. Other items on the same board still qualify after two agreeing frames. A fully unread scan supplies no current counts. A verified empty scan still clears the count. The shared inventory projects fresh loose and equipped completed copies into comp fit, remaining craft targets, and carousel need. A manual count takes precedence over either location. An equipped component stays separate from a loose ingredient.

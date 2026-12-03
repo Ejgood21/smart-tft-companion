@@ -12,7 +12,8 @@ from unittest.mock import patch
 from PIL import Image, ImageDraw, ImageEnhance
 
 from companion.hud import Layout
-from companion.item_bench import BenchReading, ItemBenchReader, icon_art, item_bench_state, match_icon
+from companion.carousel_capture import artwork
+from companion.item_bench import BenchReading, ItemBenchReader, icon_art, item_bench_state, match_icon, tray_item
 from companion.live_data import LiveCatalog, item_order, load_catalog
 from companion.service import Feed
 from companion.state import Reading
@@ -76,6 +77,15 @@ def bench_frame(icons, size=(1920, 1080), scale=1.0, expanded=False, dimmed=Fals
 
 
 class ItemBenchTests(unittest.TestCase):
+    def test_current_art_resolves_reused_names_but_leaves_identical_icons_unread(self):
+        current = artwork()["items"]
+        for ident, expected in (("DA_SunfireCape", "DA_SunfireCape"),
+                                ("DA_KDA19_Emblem", None), ("DA_Heartsteel19_Emblem", None)):
+            with self.subTest(ident=ident), Image.open(BytesIO(current[ident])) as image:
+                known = frozenset({ident, "DA_RedBuff"})
+                result, _ = tray_item(image.resize((37, 37)), known, use_current_art=True)
+                self.assertEqual(result, expected)
+
     def test_recognizes_real_art_and_abstains_on_ambiguous_and_blank_tiles(self):
         for ident in (SWORD, TEAR, BOW, GLOVES, ROD, "other:JeweledGauntlet"):
             with self.subTest(ident=ident):

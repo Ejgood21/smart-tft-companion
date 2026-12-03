@@ -81,14 +81,17 @@ def current_item_matcher():
 
 def tray_item(image: Image.Image, known: frozenset[str], use_current_art: bool) -> tuple[str | None, float]:
     legacy, score = match_icon(image)
-    if legacy and legacy.startswith(OTHER):
-        legacy = "DA_" + legacy.removeprefix(OTHER)
+    # Older completed-item icons are useful negative references for the
+    # component matcher. Their names can change or be reused across sets.
+    component = legacy if legacy in known and not legacy.startswith(OTHER) else None
     if not use_current_art:
-        return legacy, score
+        return component, score
     modern, modern_score = current_item_matcher().identify(image)
-    if legacy in known and modern in known and legacy != modern:
+    if component and modern in known and component != modern:
         return None, 0.0
-    return (modern, modern_score) if legacy not in known and modern in known else (legacy, score)
+    if component:
+        return component, score
+    return (modern, modern_score) if modern in known else (None, 0.0)
 
 
 def bench_region(viewport: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
