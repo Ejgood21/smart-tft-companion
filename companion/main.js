@@ -103,6 +103,7 @@ window.smartTftCarousel = (() => {
     let heldStage;
     let heldCrafts = [];
     let heldPositions = [];
+    let lastSnapshot;
     let positionStage;
     let lastDecisionKey;
     let craftKey;
@@ -134,6 +135,8 @@ window.smartTftCarousel = (() => {
         queue: known.filter(row => !row.done).slice(0, 128).map(row => [items.get(row.item), names.get(row.champion) ?? ""]),
         completed: known.filter(row => row.done).slice(0, 128).map(row => items.get(row.item)),
         completedOverrides: [...enteredCompleted(state)].map(id => items.get(id)).filter(Boolean).slice(0, 128),
+        enteredAugments: AugmentAdvisor.slots(state).map((id, index) => id && id !== autoAugments[index] ? id : null),
+        urgent: state.tempo === "urgent",
       };
     };
 
@@ -346,23 +349,7 @@ window.smartTftCarousel = (() => {
       const selected = Academy.currentGuide(state)?.id ?? null;
       const shown = current && offers.offers.length > 0 && offers.selectedComp === selected;
       if (shown) {
-        const round = AugmentAdvisor.stages.indexOf(offers.stage);
-        const ids = data.inputs.offerIds;
-        // Keep the feed's full comparison when it excludes an off-type offer.
-        const damageMismatch = offers.offers.some(row => row.damageMismatch);
-        const comparison = !damageMismatch && ids.length && round >= 0
-          ? AugmentAdvisor.compare(state, { round, ids, seen: [] }) : null;
-        heldOffers = offers.offers.map((row, slot) => {
-          const fit = comparison?.rows.find(item => item.slot === slot);
-          if (!fit || fit.invalid || fit.offRound) return row;
-          const take = (comparison.action === "take" || comparison.action === "lean") && comparison.best?.slot === slot;
-          const reroll = comparison.rerolls.find(item => item.slot === slot);
-          const action = take ? "take" : reroll ? "reroll" : "skip";
-          // A verified economic or health signal can break a rules-based tie.
-          const hardSignal = !fit.academy && row.action === "take" && /\bat (?:level )?\d+ (?:HP|gold)|\bbelow the level\b/.test(row.reason);
-          const tier = fit.academy === "featured" ? "S" : fit.academy ? "A" : fit.contextual ? "B" : row.tier;
-          return hardSignal ? row : { ...row, tier, action, reason: reroll?.reason ?? fit.reasons[0]?.text ?? row.reason };
-        });
+        heldOffers = offers.offers;
         heldStage = offers.stage;
       } else if (data.fields.stage.fresh && data.game?.stage !== heldStage) {
         heldOffers = [];
@@ -459,8 +446,9 @@ window.smartTftCarousel = (() => {
     async function poll() {
       try {
         const response = await fetch("/state", { signal: AbortSignal.timeout(2000) });
-        if (!response.ok) return;
+        if (!response.ok) throw new Error("Feed unavailable");
         const next = await response.json();
+        lastSnapshot = next;
         let redraw = false;
         if (match !== undefined && match !== next.match) {
           captured = {};
@@ -499,7 +487,9 @@ window.smartTftCarousel = (() => {
         void syncPlan();
         renderDecisions(next);
       } catch {
-        // Keep the last visible cards during a missed poll.
+        // Keep card layout during a missed poll, but suppress expired calls.
+        if (lastSnapshot) renderAugments(lastSnapshot, false, view.getState());
+        lastDecisionKey = undefined;
       } finally {
         setTimeout(poll, 400);
       }

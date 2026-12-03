@@ -6,7 +6,7 @@ from subprocess import SubprocessError
 
 from PIL import Image
 
-from .augment_advice import match_name, name_groups
+from .augment_advice import name_match, name_groups
 from .hud import Layout, Tesseract, Word
 from .live_data import Catalog
 from .ocr_names import normalize_name
@@ -71,18 +71,21 @@ class OfferReader:
         if catalog is None:
             return OfferReading(stage, None, (None, None, None))
 
-        groups = name_groups(catalog, stage)
+        groups = name_groups(catalog)
         # Title text is below the choice heading. Three aligned label columns
         # distinguish the choice cards from text elsewhere in the game window.
         strip = region(-0.40, heading_y + 0.09, 0.40, min(heading_y + 0.36, 0.73))
-        readings = self.titles(image, strip, center, width, height, groups, None)
-        if not all(readings):
-            second = self.titles(image, strip, center, width, height, groups, 145)
-            readings = tuple((a or b) if not (a and b and a != b) else None for a, b in zip(readings, second))
+        readings = self.titles(image, strip, center, width, height, groups, stage, None)
+        # An empty string marks a conflicting read. A second profile can fill
+        # a missing OCR result but cannot turn conflicting evidence into advice.
+        if None in readings:
+            second = self.titles(image, strip, center, width, height, groups, stage, 145)
+            readings = tuple((a or b) if "" not in (a, b) and not (a and b and a != b) else None
+                             for a, b in zip(readings, second))
         duplicated = {ident for ident in readings if ident and readings.count(ident) != 1}
-        return OfferReading(stage, catalog.patch, tuple(None if ident in duplicated else ident for ident in readings))
+        return OfferReading(stage, catalog.patch, tuple(ident or None if ident not in duplicated else None for ident in readings))
 
-    def titles(self, image, strip, center, width, height, groups, threshold) -> tuple[str | None, ...]:
+    def titles(self, image, strip, center, width, height, groups, stage, threshold) -> tuple[str | None, ...]:
         columns: list[list[Word]] = [[], [], []]
         for word in self.words(image, strip, threshold):
             if not height * 0.009 <= word.height <= height * 0.047:
@@ -97,23 +100,23 @@ class OfferReader:
             for index, line in enumerate(lines):
                 confidence = min(word.confidence for word in line)
                 text = line_text(line)
-                found = match_name(text, confidence, groups)
+                found, unsafe = name_match(text, confidence, groups, stage)
                 y = median(word.y + word.height / 2 for word in line)
-                if found is None and index + 1 < len(lines):
+                if found is None and not unsafe and index + 1 < len(lines):
                     lower = lines[index + 1]
                     if min(w.y for w in lower) - max(w.y + w.height for w in line) < height * 0.014:
-                        found = match_name(text + " " + line_text(lower),
-                                           min(confidence, min(word.confidence for word in lower)), groups)
-                if found is not None:
-                    hits.append((slot, found.id, y))
+                        found, unsafe = name_match(text + " " + line_text(lower),
+                                                   min(confidence, min(word.confidence for word in lower)), groups, stage)
+                if found is not None or unsafe:
+                    hits.append((slot, found.id if found else "", y))
         if not hits:
             return (None, None, None)
         # Prefer the row with the most independently matched titles. Equal
         # competing rows leave any conflicting slot unread.
         aligned = [[hit for hit in hits if abs(hit[2] - anchor[2]) <= height * 0.037] for anchor in hits]
-        support = [len({slot for slot, _, _ in row}) for row in aligned]
+        support = [len({slot for slot, ident, _ in row if ident}) for row in aligned]
         if max(support) < 2:
-            return (None, None, None)
+            return tuple("" if any(col == slot and ident == "" for col, ident, _ in hits) else None for slot in range(3))
         winners = [row for row, count in zip(aligned, support) if count == max(support)]
         ids = [{ident for row in winners for col, ident, _ in row if col == slot} for slot in range(3)]
-        return tuple(next(iter(options)) if len(options) == 1 else None for options in ids)
+        return tuple((next(iter(options)) if len(options) == 1 else "") if options else None for options in ids)
