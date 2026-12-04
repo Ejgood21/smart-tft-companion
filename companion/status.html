@@ -230,6 +230,9 @@
       if (attempt.augmentChooser) {
         const chooser = attempt.augmentChooser;
         lines.push("", "AUGMENT CHOOSER", `  ${chooser.reason} · stage ${chooser.stage ?? "unread"}`);
+        if (chooser.trigger) lines.push(`  ${chooser.trigger}`);
+        if (chooser.viewport) lines.push(`  Viewport [${chooser.viewport.join(", ")}] · heading ${chooser.headingFound ? "found" : "unread"}` +
+          (chooser.buttonRow == null ? "" : ` · button row at ${Math.round(100 * chooser.buttonRow)}% height`));
         for (const part of ["heading", "titles"]) {
           if (chooser[part]?.length) lines.push(`  ${part}`, ...chooser[part].map(formatCrop));
         }
@@ -248,6 +251,8 @@
         lines.push("", "BOARD ITEMS", `  ${board.reason} · planning timer ${board.timerPx ?? "unread"}`);
         if (board.window) lines.push(`  ${board.window} · stage ${board.stage ?? "unread"} · home shop ${board.homeShop}` +
           ` · home view ${board.homeView} · overlay ${board.overlay}`);
+        if (board.shopEvidence) lines.push(`  ${board.shopEvidence}`);
+        lines.push(...(attempt.attempts.homeShop ?? []).map(formatCrop));
         if (board.bars != null) lines.push(`  ${board.bars} anonymous health bars · ${JSON.stringify(board.counts)}`);
       }
       details.textContent = lines.join("\n");

@@ -95,6 +95,7 @@ class Observation:
     visible_stage: str | None
     xp: Reading = Reading()
     xp_reason: str | None = None
+    level_anchor: Word | None = None
 
 
 class HudView:
@@ -323,7 +324,7 @@ class HudReader:
         hp_job = self.pool.submit(self.read_hp, view)
         level, anchor, used_wide_level_crop = self.read_level(view)
         stage = stage_job.result()
-        xp_job = self.pool.submit(self.read_xp, view, anchor) if anchor is not None and stage.value is not None else None
+        xp_job = self.pool.submit(self.read_xp, view, anchor) if anchor is not None else None
         gold = self.read_gold(view, anchor) if anchor is not None else Reading()
         result = {"gold": gold, "hp": hp_job.result(), "level": level, "stage": stage}
         missing = [field for field, reading in (("stage", stage), ("level", level)) if reading.value is None]
@@ -347,9 +348,9 @@ class HudReader:
             # Require both anchors before interpreting any result as a match.
             result = {field: Reading(confidence=result[field].confidence) for field in FIELDS}
         xp = xp_job.result() if xp_job else Reading()
-        xp_reason = ("Level label not found" if anchor is None else "Stage unread" if xp_job is None
+        xp_reason = ("Level label not found" if anchor is None
                      else "No accepted XP ratio" if xp.value is None else "XP ratio accepted")
-        return Observation(layout, view.attempts, result, missing, stage.value, xp, xp_reason)
+        return Observation(layout, view.attempts, result, missing, stage.value, xp, xp_reason, anchor)
 
     def read_stage(self, view: HudView) -> Reading:
         for box, psm, threshold in (
@@ -424,16 +425,39 @@ class HudReader:
         x0, y0, x1, y1 = view.layout.viewport
         ratio = (y1 - y0) * REFERENCE_SIZE[0] / ((x1 - x0) * REFERENCE_SIZE[1])
         left, right = (round(anchor.x + delta * ratio / view.layout.scale) for delta in (79, 181))
+        tight_left, tight_right = (round(anchor.x + delta * ratio / view.layout.scale) for delta in (94, 164))
         center = round(anchor.y + anchor.height / 2)
-        words = view.words("xp", (left, center - 12, right, center + 18), psm=7, chars=DIGITS + "/",
-                           native_pixels=True)
-        for word in words:
-            parts = XP_LABEL.fullmatch(word.text)
-            if (len(words) == 1 and parts and int(parts[1]) < int(parts[2])
-                    and word.confidence >= XP_MIN_CONFIDENCE and 7 <= word.height <= 29):
-                # XP is display-only. Even well-formed ratios need two agreeing frames.
-                return Reading(word.text, word.confidence)
+        for box, threshold in (((left, center - 12, right, center + 18), None),
+                               ((tight_left, center - 10, tight_right, center + 15), 112)):
+            words = sorted(view.words("xp", box, psm=7, chars=DIGITS + "/", threshold=threshold,
+                                      white_text=threshold is not None, native_pixels=True), key=lambda word: word.x)
+            if not words or not all(7 <= word.height <= 29 and word.confidence >= XP_MIN_CONFIDENCE for word in words):
+                continue
+            if sum(bool(XP_LABEL.fullmatch(word.text)) for word in words) > 1:
+                return Reading()
+            if any(abs(a.y + a.height / 2 - b.y - b.height / 2) > 5 or b.x - a.x - a.width > 16
+                   for a, b in zip(words, words[1:])):
+                continue
+            text = "".join(word.text for word in words)
+            parts = XP_LABEL.fullmatch(text)
+            if parts and int(parts[1]) < int(parts[2]):
+                return Reading(text, min(word.confidence for word in words))
         return Reading()
+
+    def buy_xp_visible(self, frame: Image.Image, observation: Observation) -> bool:
+        anchor = observation.level_anchor
+        if anchor is None:
+            return False
+        view = HudView(frame, observation.layout, self.ocr)
+        x0, y0, x1, y1 = observation.layout.viewport
+        ratio = (y1 - y0) * REFERENCE_SIZE[0] / ((x1 - x0) * REFERENCE_SIZE[1])
+        center = round(anchor.y + anchor.height / 2)
+        left, right = (round(anchor.x + delta * ratio / observation.layout.scale) for delta in (-8, 113))
+        box = (left, center + 25, right, center + 77)
+        words = view.words("level", box, psm=7, threshold=135, white_text=True, native_pixels=True)
+        observation.attempts["homeShop"] = view.attempts["level"]
+        label = re.sub(r"[^a-z]", "", "".join(word.text for word in words).casefold())
+        return label == "buyxp" and min(word.confidence for word in words) >= .70
 
     def read_ultrawide_gold(self, view: HudView, center_y: int) -> Reading:
         # Horizontal HUD gaps do not stretch with an ultrawide viewport. Use the screen

@@ -403,7 +403,10 @@ window.smartTftCarousel = (() => {
       renderAugments(data, current, state);
       renderShop(data, current, state);
       const actual = data.capture === "capturing" || data.capture === "fixture";
-      for (const field of Object.keys(badgeFields)) show("hud-" + field, (actual && data.game?.[field] != null) ? data.game[field] : "?");
+      for (const field of Object.keys(badgeFields)) {
+        const value = data.game?.[field] ?? data.fields[field]?.lastKnown?.value;
+        show("hud-" + field, actual ? value ?? "?" : "?");
+      }
       const tempo = current && data.compRecommendation.tempo.action !== "unavailable";
       if (tempo) show("tempo", data.compRecommendation.tempo.text);
       el("tempo").classList.toggle("capture-quiet", !tempo);
