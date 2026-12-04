@@ -94,6 +94,7 @@ class PlanningWindow:
     armed: bool = False
     closed: bool = True
     falling: bool = False
+    reason: str = "No round transition observed"
 
     def observe(self, stage: str | None, width: int | None, captured: float) -> bool:
         if stage is not None and stage != self.stage:
@@ -103,21 +104,30 @@ class PlanningWindow:
             self.stage, self.width, self.timestamp = stage, None, None
             self.armed = self.falling = False
             self.closed = not consecutive or carousel_round(stage)
+            self.reason = "No consecutive planning round observed" if self.closed else "Awaiting full timer"
         if stage is None or self.closed:
             if self.armed:
                 self.closed = True
+            if stage is None:
+                self.reason = "Stage unread"
             return False
         if not self.armed:
             if width is None:
                 return False
             self.armed = width >= PLANNING_START
             self.closed = not self.armed
+            if self.closed:
+                self.reason = "First timer was below planning start width"
         if (width is None or width < FRONTIER or self.width is not None and width > self.width + 3
                 or self.timestamp is not None and not 0 < captured - self.timestamp < FRESH_SECONDS):
             self.closed = True
+            if self.armed:
+                self.reason = ("Timer unread" if width is None else "Timer nearly empty" if width < FRONTIER
+                               else "Timer grew" if self.width is not None and width > self.width + 3 else "Frame gap")
             return False
         self.falling = self.falling or self.width is not None and width < self.width
         self.width, self.timestamp = width, captured
+        self.reason = "Falling planning timer" if self.falling else "Waiting for timer to fall"
         return self.falling
 
 

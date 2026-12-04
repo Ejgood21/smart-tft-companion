@@ -120,6 +120,8 @@ class CaptureWorker:
                     self.held_reader.reset()
             self.match_stage = observation.visible_stage
         offer = None
+        chooser = {"stage": observation.visible_stage, "headingFound": None,
+                   "reason": "Chooser scan skipped without a recent augment round"}
         if observation.visible_stage in OFFER_STAGES:
             if not self.offer_stage or self.offer_stage[0] != observation.visible_stage:
                 self.offer_layout = None
@@ -132,6 +134,7 @@ class CaptureWorker:
             # actually found its heading while the HUD reader tries alternatives.
             layout = self.offer_layout[1] if self.offer_layout and self.offer_layout[0] == image.size else observation.layout
             offer = self.offer_reader.read(image, layout, stage, catalog)
+            chooser = self.offer_reader.last_attempt
             if offer is not None:
                 self.offer_stage = stage, timestamp
                 self.offer_layout = image.size, layout
@@ -147,11 +150,16 @@ class CaptureWorker:
         held = self.held_reader.observe(image, observation.layout, catalog, observation.visible_stage,
                                         offer, timestamp, own_view) if self.held_reader else ()
         board = None
+        board_attempt = None
         if self.board_reader:
             home_shop = own_view and observation.readings["gold"].value is not None and bool(
                 shop and any(slot.champion for slot in shop.slots))
             board = self.board_reader.read(image, observation.layout, catalog, observation.visible_stage, timestamp,
                                            home_shop=home_shop, overlay=offer is not None or carousel is not None)
+            board_attempt = {**(self.board_reader.last_attempt or {}), "homeShop": home_shop,
+                             "homeView": self.board_reader.home_view, "stage": observation.visible_stage,
+                             "viewport": observation.layout.viewport, "window": self.board_reader.window.reason,
+                             "overlay": offer is not None or carousel is not None}
         bench = self.item_reader.read(image, observation.layout, catalog, timestamp,
                                       bool(self.board_reader and self.board_reader.home_view)) if self.item_reader else None
         if perf_counter() - timestamp >= FRESH_SECONDS:
@@ -174,8 +182,10 @@ class CaptureWorker:
             "candidates": {field: reading.value for field, reading in candidates.items()},
             "confirmed": [field for field, reading in readings.items() if reading.value is not None],
             "attempts": observation.attempts,
+            "xp": observation.xp_reason,
+            "augmentChooser": chooser,
             "itemBench": self.item_reader.last_attempt if self.item_reader else None,
-            "boardItems": self.board_reader.last_attempt if self.board_reader else None,
+            "boardItems": board_attempt,
             "carouselCandidates": len(carousel.candidates) if carousel else None,
         }, offer, shop, bench, carousel, (catalog.patch, held) if catalog and held else None, board)
 

@@ -94,6 +94,7 @@ class Observation:
     missing_anchors: list[Field]
     visible_stage: str | None
     xp: Reading = Reading()
+    xp_reason: str | None = None
 
 
 class HudView:
@@ -345,7 +346,10 @@ class HudReader:
         if missing:
             # Require both anchors before interpreting any result as a match.
             result = {field: Reading(confidence=result[field].confidence) for field in FIELDS}
-        return Observation(layout, view.attempts, result, missing, stage.value, xp_job.result() if xp_job else Reading())
+        xp = xp_job.result() if xp_job else Reading()
+        xp_reason = ("Level label not found" if anchor is None else "Stage unread" if xp_job is None
+                     else "No accepted XP ratio" if xp.value is None else "XP ratio accepted")
+        return Observation(layout, view.attempts, result, missing, stage.value, xp, xp_reason)
 
     def read_stage(self, view: HudView) -> Reading:
         for box, psm, threshold in (

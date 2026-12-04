@@ -39,6 +39,7 @@ def line_text(line: list[Word]) -> str:
 class OfferReader:
     def __init__(self, ocr: Tesseract) -> None:
         self.ocr = ocr
+        self.last_attempt: dict = {}
 
     def words(self, image, box, threshold=None) -> list[Word]:
         try:
@@ -48,6 +49,8 @@ class OfferReader:
             return []
 
     def read(self, image: Image.Image, layout: Layout, stage: str, catalog: Catalog | None) -> OfferReading | None:
+        self.last_attempt = {"stage": stage, "viewport": list(layout.viewport), "headingFound": False,
+                             "heading": [], "titles": [], "reason": "Chooser heading not found"}
         x0, y0, x1, y1 = layout.viewport
         height = y1 - y0
         width = min(x1 - x0, height * 16 / 9)
@@ -60,7 +63,9 @@ class OfferReader:
         header = region(-0.23, 0.09, 0.23, 0.45)
         heading_y = None
         for threshold in (None, 145):
-            for line in text_lines(self.words(image, header, threshold), height * 0.012):
+            words = self.words(image, header, threshold)
+            self.log_crop("heading", header, threshold, words)
+            for line in text_lines(words, height * 0.012):
                 if any(phrase in normalize_name(line_text(line)) for phrase in HEADINGS):
                     heading_y = (min(word.y for word in line) - y0) / height
                     break
@@ -68,6 +73,7 @@ class OfferReader:
                 break
         if heading_y is None:
             return None
+        self.last_attempt.update(headingFound=True, reason="Item catalog unavailable" if catalog is None else "Checking titles")
         if catalog is None:
             return OfferReading(stage, None, (None, None, None))
 
@@ -83,11 +89,19 @@ class OfferReader:
             readings = tuple((a or b) if "" not in (a, b) and not (a and b and a != b) else None
                              for a, b in zip(readings, second))
         duplicated = {ident for ident in readings if ident and readings.count(ident) != 1}
-        return OfferReading(stage, catalog.patch, tuple(ident or None if ident not in duplicated else None for ident in readings))
+        ids = tuple(ident if ident and ident not in duplicated else None for ident in readings)
+        self.last_attempt.update(reason="Titles read" if all(ids) else "Some or all titles unread", ids=ids)
+        return OfferReading(stage, catalog.patch, ids)
+
+    def log_crop(self, part: str, region, threshold, words: list[Word]) -> None:
+        self.last_attempt[part].append({"region": list(region), "threshold": threshold,
+                                       "words": [{"text": w.text, "confidence": round(w.confidence, 3)} for w in words[:48]]})
 
     def titles(self, image, strip, center, width, height, groups, stage, threshold) -> tuple[str | None, ...]:
         columns: list[list[Word]] = [[], [], []]
-        for word in self.words(image, strip, threshold):
+        tokens = self.words(image, strip, threshold)
+        self.log_crop("titles", strip, threshold, tokens)
+        for word in tokens:
             if not height * 0.009 <= word.height <= height * 0.047:
                 continue
             offset = (word.x + word.width / 2 - center) / width

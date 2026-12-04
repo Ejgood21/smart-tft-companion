@@ -140,11 +140,14 @@ class Grid:
         return slots
 
 
-def find_grid(stripe: Image.Image, scale_hint: float, previous: Grid | None) -> tuple[Grid | None, list[SlotOrigin]]:
+def find_grid(stripe: Image.Image, scale_hint: float, previous: Grid | None,
+              attempt: dict | None = None) -> tuple[Grid | None, list[SlotOrigin]]:
     pixels = stripe.load()
     if previous is not None:
         rows = previous.column(pixels, 0)
         if sum(bool(score) for _, _, score in rows) >= 9:
+            if attempt is not None:
+                attempt.update(grid=[previous.left, previous.top], scale=previous.scale, rims=sum(bool(s) for _, _, s in rows))
             return previous, rows
 
     best = None
@@ -163,12 +166,15 @@ def find_grid(stripe: Image.Image, scale_hint: float, previous: Grid | None) -> 
                     best, best_rows, best_quality = grid, rows, quality
         if best_quality[0] == ROWS:
             break
+    if attempt is not None:
+        attempt.update(grid=[best.left, best.top] if best else None, scale=best.scale if best else None, rims=best_quality[0])
     return (best, best_rows) if best_quality[0] >= 8 else (None, [])
 
 
-def read_inventory(frame: Image.Image, layout: Layout, previous: Grid | None, known: frozenset[str], use_current_art: bool):
+def read_inventory(frame: Image.Image, layout: Layout, previous: Grid | None, known: frozenset[str], use_current_art: bool,
+                   attempt: dict | None = None):
     stripe = frame.resize((STRIP_WIDTH, REFERENCE_SIZE[1]), Image.Resampling.BILINEAR, box=bench_region(layout.viewport))
-    grid, slots = find_grid(stripe, layout.scale, previous)
+    grid, slots = find_grid(stripe, layout.scale, previous, attempt)
     if grid is None:
         return None
     second = grid.column(stripe.load(), 1)
@@ -222,17 +228,19 @@ class ItemBenchReader:
             self._catalog_key, self._viewport = key, layout.viewport
         if not own_view:
             self.agreement.update({}, captured)
-            self.last_attempt = {"visible": False, "reason": "Home planning view was not confirmed"}
+            self.last_attempt = {"visible": False, "attempted": False, "reason": "Home planning view was not confirmed"}
             return None
 
         viewports = edge_viewports(frame, layout)
         if self._grid_viewport in viewports:
             viewports = (self._grid_viewport, *(vp for vp in viewports if vp != self._grid_viewport))
-        regions = []
+        regions, scans = [], []
         for viewport in viewports:
             regions.append(bench_region(viewport))
+            attempt = {"region": regions[-1], "scaleHint": layout.scale}
+            scans.append(attempt)
             previous = self._grid if self._grid_viewport == viewport else None
-            inventory = read_inventory(frame, Layout(layout.name, viewport, layout.scale), previous, known, catalog is not None)
+            inventory = read_inventory(frame, Layout(layout.name, viewport, layout.scale), previous, known, catalog is not None, attempt)
             if inventory is not None:
                 if self._grid_viewport is not None and self._grid_viewport != viewport:
                     self.reset()
@@ -240,11 +248,11 @@ class ItemBenchReader:
                 break
         if inventory is None:
             self.agreement.update({}, captured)
-            self.last_attempt = {"visible": False, "regions": regions, "reason": "No repeated slot grid"}
+            self.last_attempt = {"visible": False, "attempted": True, "regions": regions, "scans": scans, "reason": "No repeated slot grid"}
             return None
         grid, counts, score, unread, total = inventory
         self._grid = grid
-        self.last_attempt = {"visible": True, "regions": regions, "scale": grid.scale, "slots": total, "unread": unread,
+        self.last_attempt = {"visible": True, "attempted": True, "regions": regions, "scans": scans, "scale": grid.scale, "slots": total, "unread": unread,
                              "candidates": dict(counts), "confidence": round(score if counts else 0, 3)}
         vote = self.agreement.update({"bench": Reading(repr((counts, unread)), score)}, captured)["bench"]
         return BenchReading(patch, counts, vote.confidence, unread) if vote.value is not None else None
