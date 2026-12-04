@@ -8,7 +8,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from carousel_fixture import carousel_catalog
 from test_item_bench import bench_frame
-from companion.board_items import BoardItemReader, BoardReading
+from companion.board_items import BoardItemReader, BoardReading, PlanningWindow
 from companion.carousel_capture import artwork
 from companion.equipped_inventory import craft_count
 from companion.capture import CaptureWorker
@@ -26,7 +26,8 @@ STANDARD = Layout("16:9 frame", (0, 0, 1920, 1080))
 WIDE = Layout("Centered 16:9 viewport", (440, 0, 3000, 1440))
 
 
-def planning_frame(width, *, enemy=False, scout=False, far_ally=False, hidden=False, shift=0, unread=False, all_unread=False):
+def planning_frame(width, *, enemy=False, scout=False, far_ally=False, hidden=False, shift=0, unread=False,
+                   all_unread=False, stocked=False):
     """A labeled capture-style fixture with framed, actual bundled item art."""
     image = Image.new("RGB", (1920, 1080), "#414a54")
     draw = ImageDraw.Draw(image)
@@ -34,22 +35,27 @@ def planning_frame(width, *, enemy=False, scout=False, far_ally=False, hidden=Fa
         draw.rectangle((730, 44, 1175, 52), fill="#131a20")
         draw.rectangle((1175 - width, 45, 1174, 51), fill=(88, 207, 221))
 
-    def health(x, y, color, items=()):
-        draw.rectangle((x - 2, y - 2, x + 65, y + 8), fill="#101317")
-        draw.rectangle((x, y, x + 63, y + 3), fill=color)
+    def health(x, y, color, items=(), rail=64, side=25):
+        draw.rectangle((x - 2, y - 2, x + rail + 1, y + 8), fill="#101317")
+        draw.rectangle((x, y, x + rail - 1, y + 3), fill=color)
         for i, ident in enumerate(items):
-            left, top = x - 6 + i * 25, y + 10
-            draw.rectangle((left, top, left + 24, top + 24), fill="#101317")
+            left, top = x - 6 + i * side, y + 10
+            draw.rectangle((left, top, left + side - 1, top + side - 1), fill="#101317")
             if ident == "unknown":
-                draw.rectangle((left + 1, top + 1, left + 23, top + 23), fill="#ff44ee")
+                draw.rectangle((left + 1, top + 1, left + side - 2, top + side - 2), fill="#ff44ee")
             else:
                 with Image.open(BytesIO(artwork()["items"][ident])) as art:
-                    image.paste(art.convert("RGB").resize((23, 23), Image.Resampling.LANCZOS), (left + 1, top + 1))
+                    image.paste(art.convert("RGB").resize((side - 2, side - 2), Image.Resampling.LANCZOS), (left + 1, top + 1))
 
     ally = (22, 212, 64)
     first = ("unknown",) if all_unread else (ROD, "unknown" if unread else GAUNTLET)
     health(693 + shift, 420, ally, first if not hidden else ())
     health(889, 528, ally, (ROD,) if not (hidden or all_unread) else ())
+    if stocked:
+        health(1118, 315, ally, (CAP, GAUNTLET, GAUNTLET), rail=76, side=26)
+        health(995, 355, ally)
+        health(765, 335, ally)
+        health(738, 537, ally)
     if enemy:
         health(785, 471, (210, 32, 37), (CAP,))
     if far_ally:
@@ -123,6 +129,65 @@ class BoardItemTests(unittest.TestCase):
                 for time, timer in enumerate((transition, 360, 340, 320), start=5):
                     self.assertIsNone(self.read(reader, time, timer))
                     self.assertEqual(reader.last_attempt["reason"], "planning countdown unconfirmed")
+
+    def test_interrupted_planning_rejects_refill_near_combat_and_long_gaps(self):
+        for pause, resume, elapsed in ((315, 360, 1), (260, 235, 1), (212, 200, 1),
+                                       (330, 300, 2.6), (330, None, 1)):
+            with self.subTest(pause=pause, resume=resume, elapsed=elapsed):
+                window = PlanningWindow()
+                window.observe("4-5", 130, 1)
+                window.observe("4-6", 357, 1.5)
+                self.assertTrue(window.observe("4-6", pause, 2))
+                self.assertFalse(window.observe("4-6", None, 2.5))
+                self.assertFalse(window.observe("4-6", resume, 2 + elapsed))
+                self.assertFalse(window.observe("4-6", 280, 3 + elapsed))
+
+    def test_inventory_recovers_and_replaces_counts_after_a_missing_midgame_timer(self):
+        live = LiveCatalog(lambda: self.catalog)
+        live.refresh()
+        feed = Feed(live)
+        feed.set_capture("fixture")
+        worker = CaptureWorker(feed)
+        worker.board_reader, worker.item_reader = BoardItemReader(), ItemBenchReader()
+        shop = ShopReading(self.catalog.patch, (ShopSlot(self.catalog.champions[0], .99),))
+        worker.shop_reader = SimpleNamespace(read=lambda *_: shop)
+        confirm = ConfirmReadings()
+
+        def observe(_):
+            hud = {field: Reading(value, .99) for field, value in
+                   {"gold": 61, "hp": 59, "level": 6, "stage": stage}.items()}
+            return Observation(WIDE, {}, hud, [], stage)
+
+        size = (3440, 1440)
+        early = bench_frame([ROD, ROD], size, 1.15).crop((0, 0, 187, 1440))
+        mid = bench_frame([ROD, "other:JeweledGauntlet", "unknown"], size, 1.15).crop((0, 0, 187, 1440))
+        sequence = (("2-5", 170), ("2-6", 355), ("2-6", 330), ("2-6", 317),
+                    ("4-5", 155), ("4-6", 353), ("4-6", 335), ("4-6", None),
+                    ("4-6", 310), ("4-6", 297), ("4-6", 280))
+        for index, (stage, timer) in enumerate(sequence):
+            frame = Image.new("RGB", size, "#273031")
+            scene = planning_frame(timer, stocked=index >= 5, scout=index == 10)
+            frame.paste(scene.resize((2560, 1440), Image.Resampling.BICUBIC), (440, 0))
+            frame.paste(early if index < 5 else mid, (0, 0))
+            worker.analyze(SimpleNamespace(observe=observe), confirm, frame, perf_counter())
+            state = feed.read()
+            if index == 3:
+                self.assertEqual(state["itemBench"]["components"][0]["count"], 2)
+                self.assertEqual(state["inventory"]["observedCompleted"], {GAUNTLET: 1})
+            if index in (7, 8):
+                self.assertFalse(state["itemBench"]["fresh"])
+                self.assertFalse(state["boardItems"]["fresh"])
+            if index == 9:
+                self.assertEqual(state["itemBench"]["status"], "partial")
+                self.assertEqual(state["itemBench"]["components"][0]["count"], 1)
+                self.assertEqual(state["inventory"]["displayBenchItems"], {GAUNTLET: 1})
+                self.assertEqual(state["inventory"]["observedCompleted"], {GAUNTLET: 4, CAP: 1})
+        self.assertFalse(state["boardItems"]["fresh"])
+        self.assertFalse(state["itemBench"]["fresh"])
+        history = feed.diagnostics()["itemHistory"]
+        self.assertTrue(any("awaiting continued planning" in event["planning"] for event in history))
+        self.assertEqual(history[-2]["boardCounts"], {GAUNTLET: 3, CAP: 1, ROD: 2})
+        self.assertEqual(history[-1]["board"], "Return Home control visible")
 
     def test_moving_or_unread_row_requires_new_agreement(self):
         reader = BoardItemReader()
