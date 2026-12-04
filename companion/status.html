@@ -245,6 +245,7 @@
         for (const scan of bench.scans ?? []) lines.push(
           `  [${scan.region.join(", ")}] · ${scan.rims}/10 rims · grid ${scan.grid?.join(", ") ?? "unread"}` +
           (scan.scale == null ? "" : ` · ${Math.round(scan.scale * 100)}%`));
+        if (bench.agreement) lines.push(`  ${bench.agreement} · ${JSON.stringify(bench.candidates)}`);
       }
       if (attempt.boardItems) {
         const board = attempt.boardItems;
@@ -254,6 +255,15 @@
         if (board.shopEvidence) lines.push(`  ${board.shopEvidence}`);
         lines.push(...(attempt.attempts.homeShop ?? []).map(formatCrop));
         if (board.bars != null) lines.push(`  ${board.bars} anonymous health bars · ${JSON.stringify(board.counts)}`);
+        for (const row of board.rows ?? []) if (row.slots.some(Boolean)) lines.push(
+          `  Rail [${row.rail.join(", ")}] · icon sizes ${row.iconSizes.join(", ")} · ${row.slots.map(id => id ?? "—").join(" / ")}`);
+      }
+      if (diagnostics.itemHistory?.length) {
+        lines.push("", "RECENT INVENTORY CHANGES");
+        for (const entry of diagnostics.itemHistory) lines.push(
+          `  ${entry.stage ?? "Round unread"} · ${entry.planning ?? ""} · tray ${entry.tray ?? "—"} · board ${entry.board ?? "—"}` +
+          (entry.frameAdmitted ? ` · tray ${JSON.stringify(entry.trayCounts)} · board ${JSON.stringify(entry.boardCounts)}` : " · frame expired"));
+        lines.push(`  Manual inventory ${JSON.stringify(diagnostics.manualInventory)}`);
       }
       details.textContent = lines.join("\n");
     }

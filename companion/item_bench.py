@@ -227,7 +227,7 @@ class ItemBenchReader:
             self._grid_viewport = None
             self._catalog_key, self._viewport = key, layout.viewport
         if not own_view:
-            self.agreement.update({}, captured)
+            self.reset()
             self.last_attempt = {"visible": False, "attempted": False, "reason": "Home planning view was not confirmed"}
             return None
 
@@ -247,14 +247,19 @@ class ItemBenchReader:
                 self._grid_viewport = viewport
                 break
         if inventory is None:
-            self.agreement.update({}, captured)
+            self.reset()
             self.last_attempt = {"visible": False, "attempted": True, "regions": regions, "scans": scans, "reason": "No repeated slot grid"}
             return None
         grid, counts, score, unread, total = inventory
         self._grid = grid
         self.last_attempt = {"visible": True, "attempted": True, "regions": regions, "scans": scans, "scale": grid.scale, "slots": total, "unread": unread,
                              "candidates": dict(counts), "confidence": round(score if counts else 0, 3)}
-        vote = self.agreement.update({"bench": Reading(repr((counts, unread)), score)}, captured)["bench"]
+        if unread and not counts:
+            self.reset()
+            self.last_attempt["agreement"] = "No readable items in a partial tray"
+            return None
+        vote = self.agreement.update({"bench": Reading(repr(counts), score)}, captured)["bench"]
+        self.last_attempt["agreement"] = "Confirmed" if vote.value is not None else "Awaiting another frame"
         return BenchReading(patch, counts, vote.confidence, unread) if vote.value is not None else None
 
 

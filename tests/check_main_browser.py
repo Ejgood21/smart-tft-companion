@@ -43,7 +43,7 @@ def main():
         tray = [(ROD, flags["rod"])] if flags["rod"] else []
         if flags.get("benchCompleted"):
             tray.append(("DA_JeweledGauntlet", 1))
-        bench = BenchReading(live.patch, tuple(tray), .98, 0) if not flags.get("hiddenBench") else None
+        bench = BenchReading(live.patch, tuple(tray), .98, flags.get("unread", 0)) if not flags.get("hiddenBench") else None
         draft = CarouselReading(live.patch, stage, (Candidate(GLOVES, None, .58, .43),)) if stage == "2-4" else None
         board = BoardReading(live.patch, (("DA_JeweledGauntlet", 2), (ROD, 1)), .98, 1) if flags.get("board") else None
         feed.update(hud, perf_counter(), offer=offer, shop=shop, bench=bench, carousel=draft, board=board)
@@ -178,6 +178,7 @@ def main():
             bench_count = page.locator('#completed [aria-label="Jeweled Gauntlet ×1 on bench"]')
             expect(board_count).to_be_visible()
             expect(bench_count).to_be_visible()
+            expect(page.locator("#completed-total")).to_have_text("4")
             expect(page.get_by_text("1 unread on board", exact=True)).to_be_visible()
             expect(rod.locator("output")).to_have_text("0")
             flags["board"] = False
@@ -187,6 +188,14 @@ def main():
             expect(board_count).to_be_visible()
             expect(bench_count).to_be_visible()
             assert not selected[0]["inventory"]["observedCompleted"]
+            flags.update({"round": "4-5", "rod": 2, "hiddenBench": False})
+            observe()
+            selected[0] = feed.read()
+            expect(rod.locator("output")).to_have_text("2")
+            flags.update({"round": "4-6", "rod": 0, "unread": 1})
+            observe()
+            selected[0] = feed.read()
+            expect(rod.locator("output")).to_have_text("0")
             flags.update({"round": "2-1", "offers": (implants, "trade", "gold")})
             observe()
             selected[0] = feed.read()

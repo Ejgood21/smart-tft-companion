@@ -1,6 +1,6 @@
 """Serve the most recent ranked HUD observation on loopback."""
 
-from collections import Counter
+from collections import Counter, deque
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from http.client import HTTPException
@@ -85,6 +85,7 @@ class Feed:
         self._received_at: float | None = None
         self._stream_since: float | None = None
         self._last_attempt: dict | None = None
+        self._item_history: deque[dict] = deque(maxlen=12)
         self._last_skip: str | None = None
         self._capture_error: str | None = None
         self._catalog = catalog
@@ -156,6 +157,7 @@ class Feed:
         self._urgent = False
         self._board, self._board_current = None, False
         self._bench_known = None
+        self._item_history.clear()
 
     def set_capture(self, status: CaptureStatus, error: str | None = None) -> None:
         with self._lock:
@@ -219,6 +221,9 @@ class Feed:
                 "lastFrameReceivedAgeMs": None if self._received_at is None else round((now - self._received_at) * 1000),
                 "lastSkip": self._last_skip,
                 "lastAttempt": self._last_attempt,
+                "itemHistory": list(self._item_history),
+                "manualInventory": {"components": self._entered.copy(), "completed": dict(Counter(self._completed)),
+                                    "completedOverrides": sorted(self._completed_overrides)},
             }
 
     def update(self, readings: dict[Field, Reading], captured: float, attempt: dict | None = None,
@@ -268,6 +273,17 @@ class Feed:
             if attempt is not None:
                 self._analyzed += 1
                 self._last_attempt = {**attempt, "frameAgeAtCompletionMs": round(age * 1000)}
+                tray_attempt, board_attempt = attempt.get("itemBench"), attempt.get("boardItems")
+                if tray_attempt or board_attempt:
+                    event = {"stage": (board_attempt or {}).get("stage") or stage,
+                             "frameAdmitted": active,
+                             "tray": (tray_attempt or {}).get("agreement") or (tray_attempt or {}).get("reason"),
+                             "board": (board_attempt or {}).get("reason"),
+                             "planning": (board_attempt or {}).get("window"),
+                             "trayCounts": dict(bench.counts) if self._bench else None,
+                             "boardCounts": dict(board.counts) if self._board_current else None}
+                    if not self._item_history or self._item_history[-1] != event:
+                        self._item_history.append(event)
             self._readable = (
                 active
                 and any(row.value is not None for row in readings.values())
@@ -343,7 +359,7 @@ class Feed:
             offer = self._offer[0] if self._offer and 0 <= now - self._offer[1] < FRESH_SECONDS else None
             patch = catalog.patch if catalog else None
             known_board = self._board if catalog and self._board and self._board[0].patch == patch else None
-            board_fresh = bool(known_board and self._board_current and 0 <= now - known_board[1] < FRESH_SECONDS)
+            board_fresh = bool(known_board and self._board_current and self.observation_current(known_board[1], now))
             board_counts = dict(known_board[0].counts) if known_board else {}
             kinds = {i.id: i.kind for i in catalog.items} if catalog else {}
             captured_components = tuple((ident, count) for ident, count in board_counts.items()

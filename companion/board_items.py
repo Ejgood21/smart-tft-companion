@@ -20,6 +20,7 @@ ARENA = (278, 148, 1642, 655)
 BOARD_Y = (270, 626)
 FRONTIER = 54  # Leave time for the transition and analysis latency.
 PLANNING_START = 245
+ITEM_SIDE = 25
 
 
 @dataclass(frozen=True)
@@ -95,6 +96,7 @@ class PlanningWindow:
     armed: bool = False
     closed: bool = True
     falling: bool = False
+    timer_missing: bool = False
     reason: str = "No round transition observed"
 
     def observe(self, stage: str | None, width: int | None, captured: float) -> bool:
@@ -103,7 +105,7 @@ class PlanningWindow:
             previous, current = round_number(self.stage), round_number(stage)
             consecutive = bool(previous and current in ((previous[0], previous[1] + 1), (previous[0] + 1, 1)))
             self.stage, self.width, self.timestamp = stage, None, None
-            self.armed = self.falling = False
+            self.armed = self.falling = self.timer_missing = False
             self.closed = not consecutive or carousel_round(stage)
             self.reason = "No consecutive planning round observed" if self.closed else "Awaiting full timer"
         if stage is None or self.closed:
@@ -119,6 +121,19 @@ class PlanningWindow:
             self.closed = not self.armed
             if self.closed:
                 self.reason = "First timer was below planning start width"
+        # One unread sample can occur while the countdown is still long. Do
+        # not scan that frame, and only resume if the same timer is still high
+        # and falling. A low, refilled or expired timer closes the round.
+        recent = self.timestamp is not None and 0 < captured - self.timestamp < FRESH_SECONDS
+        if width is None and self.falling and not self.timer_missing and recent and self.width >= PLANNING_START:
+            self.timer_missing = True
+            self.reason = "One timer frame unread; awaiting continued planning countdown"
+            return False
+        if self.timer_missing and (width is None or not recent or not PLANNING_START <= width < self.width):
+            self.closed = True
+            self.reason = "Planning countdown did not resume after unread timer"
+            return False
+        self.timer_missing = False
         if (width is None or width < FRONTIER or self.width is not None and width > self.width + 3
                 or self.timestamp is not None and not 0 < captured - self.timestamp < FRESH_SECONDS):
             self.closed = True
@@ -191,21 +206,27 @@ def slot_border(pixels: np.ndarray, dark: np.ndarray, x: int, y: int, size: int)
 
 
 def scan_items(image: Image.Image, pixels: np.ndarray, bars: tuple[Bar, ...],
-               allowed: frozenset[str]) -> tuple[tuple[tuple[str, int], ...], float, int]:
+               allowed: frozenset[str], rows: list[dict] | None = None) -> tuple[tuple[tuple[str, int], ...], float, int]:
     counts = Counter()
     lowest = 1.0
     unread = 0
     dark = pixels.max(axis=2) < 69
     for bar in bars:
         scale = bar.width / 64
-        left, top, size = bar.x - round(6 * scale), bar.y + round(10 * scale), round(25 * scale)
+        left, top = bar.x - round(6 * scale), bar.y + round(10 * scale)
+        scaled_side = round(ITEM_SIDE * scale)
+        # The health rail and the equipped-item overlay can scale separately.
+        # Test the reference icon pitch as well as the rail-scaled pitch.
+        sizes = sorted(set(range(scaled_side - 2, scaled_side + 3)) | set(range(ITEM_SIDE - 2, ITEM_SIDE + 3)))
+        slots = []
         gap = False
-        for _ in range(3):
+        for slot in range(3):
             bordered = False
             scores = {}
-            for x in range(left - 2, left + 3):
-                for y in range(top - 2, top + 3):
-                    for side in range(size - 2, size + 3):
+            for side in sizes:
+                expected_x = left + slot * side
+                for x in range(expected_x - 2, expected_x + 3):
+                    for y in range(top - 2, top + 3):
                         border = slot_border(pixels, dark, x, y, side)
                         if border is None:
                             continue
@@ -218,16 +239,19 @@ def scan_items(image: Image.Image, pixels: np.ndarray, bars: tuple[Bar, ...],
                             scores[ident] = max(score, scores.get(ident, 0))
             if not bordered:
                 gap = True
-                left += size
+                slots.append(None)
                 continue
             # A framed but unresolved tile is different from an empty slot.
             if gap or len(scores) != 1 or not scores.keys() <= allowed:
                 unread += 1
+                slots.append("unread")
             else:
                 ident, score = next(iter(scores.items()))
                 counts[ident] += 1
                 lowest = min(lowest, score)
-            left += size
+                slots.append(ident)
+        if rows is not None:
+            rows.append({"rail": [bar.x, bar.y, bar.width], "iconSizes": sizes, "slots": slots})
     return tuple(sorted(counts.items())), lowest, unread
 
 
@@ -281,14 +305,16 @@ class BoardItemReader:
                     return None
                 allowed = frozenset(item.id for item in catalog.items
                                     if item.kind not in ("consumables", "charms"))
-                counts, confidence, unread = scan_items(image, pixels, own, allowed)
+                rows = []
+                counts, confidence, unread = scan_items(image, pixels, own, allowed, rows)
+                self.last_attempt = {"timerPx": width, "bars": len(own), "rows": rows,
+                                     "counts": dict(counts), "unread": unread}
                 if unread and not counts:
                     self.agreement.reset()
-                    self.last_attempt = {"reason": "equipped items unread", "timerPx": width, "unread": unread}
+                    self.last_attempt["reason"] = "equipped items unread"
                     return None
-                result = self.agreement.update({"board": Reading(repr((counts, unread)), confidence)}, captured)["board"]
-                self.last_attempt = {"reason": "confirmed" if result.value is not None else "awaiting another frame",
-                                     "timerPx": width, "bars": len(own), "counts": dict(counts), "unread": unread}
+                result = self.agreement.update({"board": Reading(repr(counts), confidence)}, captured)["board"]
+                self.last_attempt["reason"] = "confirmed" if result.value is not None else "awaiting another frame"
                 return BoardReading(catalog.patch, counts, result.confidence, unread) if result.value is not None else None
         elif phase:
             reason = "home shop unconfirmed or overlay visible"
