@@ -6,7 +6,7 @@ from PIL import Image
 
 from .hud import Tesseract, Word
 from .live_data import Catalog, Comp
-from .ocr_names import glyph_key, normalize_name, one_edit, single_glyph_change
+from .ocr_names import glyph_key, normalize_name, one_edit, single_glyph_change, variant_base
 
 NOT_VISIBLE = "Academy overlay not visible — capture the monitor, not just the game window."
 
@@ -21,6 +21,9 @@ def match_comp(title: str, confidence: float, catalog: Catalog) -> Comp | None:
     if len(possible) != 1:
         return None
     name, comp = possible[0]
+    if any(other_name != name and other_name.startswith(name) and variant_base(other.name) == name
+           for other_name, other in titles):
+        return None
     if name == key:
         return comp
     # Apply the augment reader's single-glyph rule and abstain when another

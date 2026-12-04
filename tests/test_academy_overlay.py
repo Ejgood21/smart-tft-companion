@@ -65,6 +65,10 @@ class AcademyOverlayTests(unittest.TestCase):
         self.assertIsNone(match_comp(OLAF, .99, replace(self.catalog, comps=(self.olaf, duplicate))))
         competitor = replace(duplicate, name="Axe Crescenx0 Olaf")
         self.assertIsNone(match_comp("Axe Crescend0 Olaf", .99, replace(self.catalog, comps=(self.olaf, competitor))))
+        variant = replace(duplicate, name=f"{OLAF} II")
+        distinct = replace(self.catalog, comps=(self.olaf, variant))
+        self.assertIsNone(match_comp(OLAF, .99, distinct))
+        self.assertEqual(match_comp(variant.name, .99, distinct), variant)
 
     def test_overlay_pins_and_follows_changes_without_a_hud_and_manual_wins_until_new_game(self):
         live = LiveCatalog(lambda: self.catalog)

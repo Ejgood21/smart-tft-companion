@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import re
 
 from .live_data import COMP_TIERS, Augment, Catalog, Comp
-from .ocr_names import glyph_key, normalize_name, one_edit, single_glyph_change
+from .ocr_names import glyph_key, normalize_name, one_edit, single_glyph_change, variant_base
 
 OFFER_STAGES = ("2-1", "3-2", "4-2")
 
@@ -52,8 +52,7 @@ def same_effect(rows: list[Augment]) -> Augment | None:
 def has_longer_variant(name: str, groups: dict[str, list[Augment]]) -> bool:
     for key, rows in groups.items():
         if key.startswith(name) and key != name:
-            base = re.sub(r"(?:\+{1,3}|\s+(?:I{1,3}|IV|[0-9]+))$", "", rows[0].name, flags=re.I)
-            if normalize_name(base) == name:
+            if variant_base(rows[0].name) == name:
                 return True
     return False
 
