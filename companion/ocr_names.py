@@ -31,3 +31,14 @@ def single_glyph_change(name: str, key: str) -> bool:
     left = name[start:len(name) - end]
     right = key[start:len(key) - end]
     return len(left) == len(right) == 1 or {left, right} in ({"rn", "m"}, {"vv", "w"})
+
+
+def one_edit(left: str, right: str) -> bool:
+    if len(left) > len(right):
+        left, right = right, left
+    if len(right) - len(left) > 1:
+        return False
+    if len(left) == len(right):
+        return sum(a != b for a, b in zip(left, right)) <= 1
+    first = next((i for i, (a, b) in enumerate(zip(left, right)) if a != b), len(left))
+    return left[first:] == right[first + 1:]

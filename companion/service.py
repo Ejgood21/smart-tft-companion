@@ -24,7 +24,7 @@ from .live_data import METATFT, RANKS, Catalog, Comp, LiveCatalog, get_json
 from .observation_labels import labels
 from .plan_view import pinned_plan
 from .shop import ShopReading, shop_state
-from .state import FRESH_SECONDS, HUD_FIELDS, Field, Reading, Value, game_state
+from .state import FRESH_SECONDS, HUD_FIELDS, ConfirmReadings, Field, Reading, Value, game_state
 
 LOOPBACK = "127.0.0.1"
 FEED_PORT = 8765
@@ -42,12 +42,15 @@ type CaptureStatus = Literal["picking", "capturing", "declined", "ended", "error
 
 
 def valid_plan(entry: dict) -> bool:
-    if not isinstance(entry, dict) or set(entry) - {"completedOverrides", "enteredAugments", "urgent"} != {
+    if not isinstance(entry, dict) or set(entry) - {"completedOverrides", "enteredAugments", "urgent", "selection"} != {
         "id", "match", "components", "queue", "completed"
     }:
         return False
     ident, match, components, queue, completed = (entry[key] for key in ("id", "match", "components", "queue", "completed"))
     if (ident is not None and (not isinstance(ident, str) or len(ident) > 120)) or type(match) is not int:
+        return False
+    selection = entry.get("selection", "manual")
+    if selection not in ("manual", "sync", "reset") or (selection == "reset" and ident is not None):
         return False
     if not isinstance(components, dict) or any(
         key not in labels()[0] or type(count) is not int or not 0 <= count <= 99 for key, count in components.items()
@@ -90,6 +93,8 @@ class Feed:
         self._capture_error: str | None = None
         self._catalog = catalog
         self._comp: str | None = None
+        self._pin_source: Literal["manual", "overlay"] | None = None
+        self._overlay_votes = ConfirmReadings(("comp",))
         self._offer: tuple[OfferReading, float] | None = None
         self._shop: tuple[ShopReading, float] | None = None
         self._bench: tuple[BenchReading, float] | None = None
@@ -120,6 +125,8 @@ class Feed:
             if ident is not None and (catalog is None or not any(c.id == ident for c in catalog.comps)):
                 return False
             self._comp = ident
+            self._pin_source = "manual"
+            self._overlay_votes.reset()
             self._queue = None
             return True
 
@@ -129,6 +136,9 @@ class Feed:
                 return False
             catalog, _ = self.catalog()
             ident = entry["id"]
+            selection = entry.get("selection", "manual")
+            if selection == "sync" and ident != self._comp:
+                return False
             if ident is not None and (not catalog or not any(c.id == ident for c in catalog.comps)):
                 return False
             items = {item.id for item in catalog.items if item.kind != "components"} if catalog else set()
@@ -139,6 +149,9 @@ class Feed:
             if any(item not in items for item in (*entry["completed"], *overrides)):
                 return False
             self._comp = ident
+            if selection != "sync":
+                self._pin_source = "manual" if selection == "manual" else None
+                self._overlay_votes.reset()
             self._entered = entry["components"].copy()
             self._queue = tuple((item, holder) for item, holder in entry["queue"])
             self._completed = tuple(entry["completed"])
@@ -149,6 +162,8 @@ class Feed:
 
     def clear_plan(self) -> None:
         self._comp = None
+        self._pin_source = None
+        self._overlay_votes.reset()
         self._entered.clear()
         self._queue = None
         self._completed = ()
@@ -224,13 +239,14 @@ class Feed:
                 "itemHistory": list(self._item_history),
                 "manualInventory": {"components": self._entered.copy(), "completed": dict(Counter(self._completed)),
                                     "completedOverrides": sorted(self._completed_overrides)},
+                "pinSource": self._pin_source,
             }
 
     def update(self, readings: dict[Field, Reading], captured: float, attempt: dict | None = None,
                offer: OfferReading | None = None, shop: ShopReading | None = None,
                bench: BenchReading | None = None, carousel: CarouselReading | None = None,
                held: tuple[str, tuple[tuple[str, str], ...]] | None = None,
-               board: BoardReading | None = None) -> None:
+               board: BoardReading | None = None, academy_pin: tuple[Catalog, Comp] | None = None) -> None:
         with self._lock:
             self._readings = readings
             completed = perf_counter()
@@ -248,6 +264,15 @@ class Feed:
                     self._held = None
                     self._loot = OpenerLoot()
                 self._last_stage = stage
+            if active and academy_pin and self._pin_source != "manual" and self.catalog()[0] is academy_pin[0]:
+                candidate = academy_pin[1]
+                pin = self._overlay_votes.update({"comp": Reading(candidate.id)}, captured)["comp"].value
+                if pin is not None and pin != self._comp:
+                    self._comp = candidate.id
+                    self._pin_source = "overlay"
+                    self._queue = None
+            else:
+                self._overlay_votes.reset()
             self._offer = (offer, captured) if active and offer is not None else None
             self._shop = (shop, captured) if active and shop is not None else None
             self._bench = (bench, captured) if active and bench is not None else None
@@ -413,6 +438,7 @@ class Feed:
             return {
                 "status": status,
                 "match": self._match,
+                "pin": {"id": selected.id if selected else None, "source": self._pin_source},
                 "updatedAt": self._updated_at,
                 "game": self._game,
                 "source": "fixture" if self._capture == "fixture" else "screen-capture",

@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import re
 
 from .live_data import COMP_TIERS, Augment, Catalog, Comp
-from .ocr_names import glyph_key, normalize_name, single_glyph_change
+from .ocr_names import glyph_key, normalize_name, one_edit, single_glyph_change
 
 OFFER_STAGES = ("2-1", "3-2", "4-2")
 
@@ -56,17 +56,6 @@ def has_longer_variant(name: str, groups: dict[str, list[Augment]]) -> bool:
             if normalize_name(base) == name:
                 return True
     return False
-
-
-def one_edit(left: str, right: str) -> bool:
-    if len(left) > len(right):
-        left, right = right, left
-    if len(right) - len(left) > 1:
-        return False
-    if len(left) == len(right):
-        return sum(a != b for a, b in zip(left, right)) <= 1
-    first = next((i for i, (a, b) in enumerate(zip(left, right)) if a != b), len(left))
-    return left[first:] == right[first + 1:]
 
 
 def name_match(text: str, confidence: float, groups: dict[str, list[Augment]],
