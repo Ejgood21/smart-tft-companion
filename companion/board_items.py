@@ -1,6 +1,7 @@
 """Read flat equipped-item tiles under anonymous health bars during home planning."""
 
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import lru_cache
 from io import BytesIO
@@ -94,6 +95,7 @@ class PlanningWindow:
     armed: bool = False
     closed: bool = True
     falling: bool = False
+    reason: str = "No round transition observed"
 
     def observe(self, stage: str | None, width: int | None, captured: float) -> bool:
         if stage is not None and stage != self.stage:
@@ -103,21 +105,30 @@ class PlanningWindow:
             self.stage, self.width, self.timestamp = stage, None, None
             self.armed = self.falling = False
             self.closed = not consecutive or carousel_round(stage)
+            self.reason = "No consecutive planning round observed" if self.closed else "Awaiting full timer"
         if stage is None or self.closed:
-            if self.armed:
-                self.closed = True
+            if stage is None:
+                if self.timestamp is not None and (width is None or captured - self.timestamp >= FRESH_SECONDS):
+                    self.closed = True
+                self.reason = "Stage unread"
             return False
         if not self.armed:
             if width is None:
                 return False
             self.armed = width >= PLANNING_START
             self.closed = not self.armed
+            if self.closed:
+                self.reason = "First timer was below planning start width"
         if (width is None or width < FRONTIER or self.width is not None and width > self.width + 3
                 or self.timestamp is not None and not 0 < captured - self.timestamp < FRESH_SECONDS):
             self.closed = True
+            if self.armed:
+                self.reason = ("Timer unread" if width is None else "Timer nearly empty" if width < FRONTIER
+                               else "Timer grew" if self.width is not None and width > self.width + 3 else "Frame gap")
             return False
         self.falling = self.falling or self.width is not None and width < self.width
         self.width, self.timestamp = width, captured
+        self.reason = "Falling planning timer" if self.falling else "Waiting for timer to fall"
         return self.falling
 
 
@@ -236,7 +247,7 @@ class BoardItemReader:
         self.home_view = False
 
     def read(self, frame: Image.Image, layout: Layout, catalog: Catalog | None, stage: str | None, captured: float,
-             *, home_shop: bool, overlay: bool) -> BoardReading | None:
+             *, home_shop: bool, overlay: bool, verify_shop: Callable[[], bool] | None = None) -> BoardReading | None:
         self.home_view = False
         if layout != self.layout or (catalog and catalog.patch) != self.patch:
             self.reset()
@@ -248,7 +259,7 @@ class BoardItemReader:
         phase = self.window.observe(stage, width, captured)
         if phase and return_home(pixels):
             reason = "Return Home control visible"
-        elif phase and home_shop and not overlay:
+        elif phase and not overlay and (home_shop or (verify_shop is not None and verify_shop())):
             bars = health_bars(pixels)
             own = tuple(b for b in bars if not b.enemy and BOARD_Y[0] <= b.y < BOARD_Y[1])
             if any(b.enemy for b in bars) or any(b.y < BOARD_Y[0] or BOARD_Y[1] <= b.y < 649 for b in bars):

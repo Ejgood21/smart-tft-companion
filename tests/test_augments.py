@@ -9,9 +9,9 @@ import unittest
 from PIL import Image, ImageDraw, ImageFont
 
 from companion.augment_advice import MatchContext, evaluate, match_name, name_groups, recommend
-from companion.augment_capture import OfferReader, OfferReading
+from companion.augment_capture import OfferReader, OfferReading, reroll_button_row
 from companion.capture import CaptureWorker
-from companion.hud import HudReader, Layout
+from companion.hud import HudReader, Layout, Observation
 from companion.live_data import ACADEMY, METATFT, LiveCatalog, load_catalog
 from companion.service import Feed, make_server
 from companion.state import ConfirmReadings, FIELDS, Reading
@@ -28,7 +28,7 @@ def catalog_fixture():
     return load_catalog(lambda host, path, **query: source[path])
 
 
-def offer_frame(names, size=(1920, 1080), heading="Choose One"):
+def offer_frame(names, size=(1920, 1080), heading="Choose One", title_y=472):
     with Image.open(FIXTURES / "standard.png") as base:
         frame = base.resize(size, Image.Resampling.BICUBIC).convert("RGB")
     w, h = size
@@ -46,8 +46,8 @@ def offer_frame(names, size=(1920, 1080), heading="Choose One"):
         x = round(center + offset * scale)
         draw.rectangle((x - round(143 * scale), round(320 * scale),
                         x + round(143 * scale), round(760 * scale)), fill="#232d44", outline="#b08d55", width=2)
-        draw.text((x, round(472 * scale)), name, font=title_font, anchor="mm", fill="#f6efdf")
-        draw.text((x, round(552 * scale)), "Fixture description", font=title_font,
+        draw.text((x, round(title_y * scale)), name, font=title_font, anchor="mm", fill="#f6efdf")
+        draw.text((x, round((title_y + 80) * scale)), "Fixture description", font=title_font,
                   anchor="mm", fill="#b6af9f")
     return frame
 
@@ -174,6 +174,47 @@ class AugmentTests(unittest.TestCase):
         offers = feed.read()["augment"]
         self.assertEqual(offers["stage"], "2-1")
         self.assertEqual(offers["offers"][0]["action"], "take")
+
+    def test_ultrawide_chooser_recovers_after_temporary_round_label_loss(self):
+        from types import SimpleNamespace
+
+        size = (3440, 1440)
+        viewport = Layout("Centered 16:9 viewport", (440, 0, 3000, 1440), 1.0)
+        home = Image.new("RGB", size, "#273031")
+        chooser = offer_frame(("Level Up!", "Trade Sector", "Windfall"), size, heading="", title_y=542)
+        draw = ImageDraw.Draw(chooser)
+        for x in (550, 960, 1370):
+            convert_x = lambda xx: 440 + round(xx * 4 / 3)
+            draw.rectangle((convert_x(x - 50), 1112, convert_x(x + 50), 1179),
+                           outline="#b6a58a", width=4, fill="#222730")
+        self.assertIsNotNone(reroll_button_row(chooser, viewport))
+        self.assertIsNone(reroll_button_row(home, viewport))
+        live = LiveCatalog(catalog_fixture)
+        live.refresh()
+        feed = Feed(live)
+        feed.set_capture("fixture")
+        worker = CaptureWorker(feed)
+        reader = HudReader()
+        self.addCleanup(reader.close)
+        worker.offer_reader = OfferReader(reader.ocr)
+        readings = {field: Reading() for field in FIELDS}
+        stage = None
+        hud = SimpleNamespace(observe=lambda _: Observation(viewport, {}, readings, [], stage))
+        gate = ConfirmReadings()
+
+        def analyze(frame):
+            worker.analyze(hud, gate, frame, perf_counter())
+            return feed.read()["augment"]
+
+        self.assertEqual(analyze(chooser)["offers"], [])
+        self.assertIn("round unverified", feed.diagnostics()["lastAttempt"]["augmentChooser"]["reason"])
+        stage = "1-4"
+        self.assertEqual(analyze(home)["offers"], [])
+        stage = None
+        result = analyze(chooser)
+        self.assertEqual(result["stage"], "2-1")
+        self.assertEqual(result["offers"][0]["action"], "take")
+        self.assertEqual(feed.diagnostics()["lastAttempt"]["augmentChooser"]["trigger"], "Visible chooser after 1-4")
 
     def test_worker_replays_open_reroll_and_unread_transition_without_stale_calls(self):
         live = LiveCatalog(catalog_fixture)

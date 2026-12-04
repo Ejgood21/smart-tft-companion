@@ -11,7 +11,7 @@ from typing import BinaryIO
 from PIL import Image
 
 from .augment_advice import OFFER_STAGES
-from .augment_capture import OfferReader
+from .augment_capture import OfferReader, reroll_button_row
 from .board_items import BoardItemReader
 from .carousel_capture import CarouselReader, HeldAugmentReader
 from .hud import HudReader, Layout, ROOT
@@ -69,6 +69,7 @@ class CaptureWorker:
         self.offer_stage: tuple[str, float] | None = None
         self.offer_layout: tuple[tuple[int, int], Layout] | None = None
         self.match_stage: str | None = None
+        self.match_stage_at: float | None = None
 
     def run(self) -> None:
         reader = None
@@ -119,19 +120,31 @@ class CaptureWorker:
                 if self.held_reader:
                     self.held_reader.reset()
             self.match_stage = observation.visible_stage
+            self.match_stage_at = timestamp
         offer = None
+        chooser = {"stage": observation.visible_stage, "headingFound": None,
+                   "reason": "Chooser scan skipped without a recent augment round"}
         if observation.visible_stage in OFFER_STAGES:
             if not self.offer_stage or self.offer_stage[0] != observation.visible_stage:
                 self.offer_layout = None
             self.offer_stage = observation.visible_stage, timestamp
         elif observation.visible_stage is not None:
             self.offer_stage = self.offer_layout = None
-        if self.offer_reader and self.offer_stage and timestamp - self.offer_stage[1] < 2 * FRESH_SECONDS:
-            stage = self.offer_stage[0]
+        stage = (self.offer_stage[0] if self.offer_stage and timestamp - self.offer_stage[1] < 2 * FRESH_SECONDS else None)
+        transition = False
+        if (stage is None and observation.visible_stage is None and self.match_stage_at is not None
+                and timestamp - self.match_stage_at < 2 * FRESH_SECONDS):
+            stage = {"1-4": "2-1", "3-1": "3-2", "4-1": "4-2"}.get(self.match_stage)
+            transition = stage is not None
+        buttons = reroll_button_row(image, observation.layout) if self.offer_reader and stage is None else None
+        if self.offer_reader and (stage is not None or buttons is not None):
             # The chooser can cover the level badge. Keep the viewport that
             # actually found its heading while the HUD reader tries alternatives.
             layout = self.offer_layout[1] if self.offer_layout and self.offer_layout[0] == image.size else observation.layout
-            offer = self.offer_reader.read(image, layout, stage, catalog)
+            offer = self.offer_reader.read(image, layout, stage, catalog, button_row=buttons)
+            chooser = self.offer_reader.last_attempt
+            if transition:
+                chooser["trigger"] = "Visible chooser after " + self.match_stage
             if offer is not None:
                 self.offer_stage = stage, timestamp
                 self.offer_layout = image.size, layout
@@ -139,19 +152,34 @@ class CaptureWorker:
                 self.offer_layout = None
         else:
             self.offer_stage = self.offer_layout = None
+        chooser_open = bool(chooser.get("chooserFound"))
         # A visible chooser covers the shop. Avoid running shop OCR on its cards.
-        shop = self.shop_reader.read(image, observation.layout, catalog, timestamp) if self.shop_reader and offer is None else None
+        shop = self.shop_reader.read(image, observation.layout, catalog, timestamp) if self.shop_reader and not chooser_open else None
         own_view = observation.readings["level"].value is not None
         carousel = self.carousel_reader.read(image, observation.layout, catalog, observation.visible_stage,
                                               own_view, timestamp) if self.carousel_reader else None
         held = self.held_reader.observe(image, observation.layout, catalog, observation.visible_stage,
                                         offer, timestamp, own_view) if self.held_reader else ()
         board = None
+        board_attempt = None
         if self.board_reader:
-            home_shop = own_view and observation.readings["gold"].value is not None and bool(
-                shop and any(slot.champion for slot in shop.slots))
+            local_hud = own_view and observation.readings["gold"].value is not None
+            named_shop = bool(local_hud and shop and any(slot.champion for slot in shop.slots))
+            shop_evidence = "Confirmed shop slot" if named_shop else None
+
+            def verify_shop() -> bool:
+                nonlocal shop_evidence
+                if reader.buy_xp_visible(image, observation):
+                    shop_evidence = "Buy XP label with local level and gold"
+                return shop_evidence is not None
+
             board = self.board_reader.read(image, observation.layout, catalog, observation.visible_stage, timestamp,
-                                           home_shop=home_shop, overlay=offer is not None or carousel is not None)
+                                           home_shop=named_shop, overlay=chooser_open or carousel is not None,
+                                           verify_shop=verify_shop if local_hud and observation.level_anchor is not None else None)
+            board_attempt = {**(self.board_reader.last_attempt or {}), "homeShop": shop_evidence is not None,
+                             "homeView": self.board_reader.home_view, "shopEvidence": shop_evidence, "stage": observation.visible_stage,
+                             "viewport": observation.layout.viewport, "window": self.board_reader.window.reason,
+                             "overlay": chooser_open or carousel is not None}
         bench = self.item_reader.read(image, observation.layout, catalog, timestamp,
                                       bool(self.board_reader and self.board_reader.home_view)) if self.item_reader else None
         if perf_counter() - timestamp >= FRESH_SECONDS:
@@ -174,8 +202,10 @@ class CaptureWorker:
             "candidates": {field: reading.value for field, reading in candidates.items()},
             "confirmed": [field for field, reading in readings.items() if reading.value is not None],
             "attempts": observation.attempts,
+            "xp": observation.xp_reason,
+            "augmentChooser": chooser,
             "itemBench": self.item_reader.last_attempt if self.item_reader else None,
-            "boardItems": self.board_reader.last_attempt if self.board_reader else None,
+            "boardItems": board_attempt,
             "carouselCandidates": len(carousel.candidates) if carousel else None,
         }, offer, shop, bench, carousel, (catalog.patch, held) if catalog and held else None, board)
 
