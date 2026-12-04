@@ -46,7 +46,9 @@ def main():
         bench = BenchReading(live.patch, tuple(tray), .98, flags.get("unread", 0)) if not flags.get("hiddenBench") else None
         draft = CarouselReading(live.patch, stage, (Candidate(GLOVES, None, .58, .43),)) if stage == "2-4" else None
         board = BoardReading(live.patch, (("DA_JeweledGauntlet", 2), (ROD, 1)), .98, 1) if flags.get("board") else None
-        feed.update(hud, perf_counter(), offer=offer, shop=shop, bench=bench, carousel=draft, board=board)
+        overlay = next((comp for comp in live.comps if comp.id == flags.get("overlay")), None)
+        feed.update(hud, perf_counter(), offer=offer, shop=shop, bench=bench, carousel=draft, board=board,
+                    academy_pin=(live, overlay) if overlay else None)
 
     def replay_frames():
         while not stop.wait(.12):
@@ -216,7 +218,55 @@ def main():
             page.get_by_role("button", name="Diagnostics", exact=True).click()
             expect(page.locator("summary", has_text="Capture and OCR diagnostics")).to_be_visible()
             assert not errors, errors
-            print("19.1b, team codes, overrides, 12 expiry polls, carousel marker, equipped counts, and damage-fit veto passed")
+
+            feed.clear_plan()
+            flags.update({"overlay": "fast", "rod": 2, "unread": 0})
+            observe()
+            observe()
+            overlay_page = browser.new_page(viewport={"width": 1360, "height": 1050})
+            overlay_page.on("pageerror", lambda error: errors.append(str(error)))
+            overlay_page.route("**/meta/**", serve_meta)
+            overlay_page.goto(base)
+            title = overlay_page.locator("#app-title")
+            expect(title).to_have_text("High Tower Fast 9")
+            expect(overlay_page.locator("#position-board .board-stars").first).to_be_visible()
+            expect(overlay_page.locator("#queue .qcard").first).to_be_visible()
+            flags["overlay"] = "loop"
+            observe()
+            observe()
+            expect(title).to_have_text("Moon Reroll")
+            overlay_page.reload()
+            expect(title).to_have_text("Moon Reroll")
+            assert feed.read()["pin"] == {"id": "loop", "source": "overlay"}
+            flags["overlay"] = "fast"
+            observe()
+            observe()
+            expect(title).to_have_text("High Tower Fast 9")
+
+            overlay_page.get_by_role("button", name="Explore builds", exact=True).click()
+            overlay_page.locator(".comp-suggestion h3", has_text="High Tower Fast 9").click()
+            overlay_page.wait_for_function("""async () => {
+              const {pin} = await (await fetch('/state')).json();
+              return pin.id === 'fast' && pin.source === 'manual';
+            }""")
+            flags["overlay"] = "loop"
+            observe()
+            observe()
+            assert feed.read()["pin"] == {"id": "fast", "source": "manual"}
+            expect(title).to_have_text("High Tower Fast 9")
+
+            overlay_page.locator("#utility-menu summary").click()
+            overlay_page.get_by_role("button", name="New game", exact=True).click()
+            overlay_page.wait_for_function("""async () => {
+              const {pin} = await (await fetch('/state')).json();
+              return pin.id === null && pin.source === null;
+            }""")
+            observe()
+            observe()
+            expect(title).to_have_text("Moon Reroll")
+            assert feed.read()["pin"] == {"id": "loop", "source": "overlay"}
+            assert not errors, errors
+            print("19.1b, team codes, overrides, expiry, carousel, equipped counts, damage-fit veto, and Academy pin changes passed")
         finally:
             stop.set()
             frames.join()

@@ -10,6 +10,7 @@ from typing import BinaryIO
 
 from PIL import Image
 
+from .academy_overlay import AcademyOverlayReader
 from .augment_advice import OFFER_STAGES
 from .augment_capture import OfferReader, reroll_button_row
 from .board_items import BoardItemReader
@@ -60,6 +61,7 @@ class CaptureWorker:
         self.stop = Event()
         self.thread = Thread(target=self.run, daemon=True)
         self.last_layout: Layout | None = None
+        self.academy_overlay: AcademyOverlayReader | None = None
         self.offer_reader: OfferReader | None = None
         self.shop_reader: ShopReader | None = None
         self.item_reader: ItemBenchReader | None = None
@@ -78,6 +80,7 @@ class CaptureWorker:
                 self.feed.set_capture("unsupported")
                 return
             reader = HudReader()
+            self.academy_overlay = AcademyOverlayReader(reader.ocr)
             self.offer_reader = OfferReader(reader.ocr)
             self.shop_reader = ShopReader(reader.ocr, reader.pool)
             self.item_reader = ItemBenchReader()
@@ -182,6 +185,7 @@ class CaptureWorker:
                              "overlay": chooser_open or carousel is not None}
         bench = self.item_reader.read(image, observation.layout, catalog, timestamp,
                                       bool(self.board_reader and self.board_reader.home_view)) if self.item_reader else None
+        overlay_comp = self.academy_overlay.read(image, catalog) if self.academy_overlay else None
         if perf_counter() - timestamp >= FRESH_SECONDS:
             confirmed.reset()
             if self.shop_reader:
@@ -206,8 +210,10 @@ class CaptureWorker:
             "augmentChooser": chooser,
             "itemBench": self.item_reader.last_attempt if self.item_reader else None,
             "boardItems": board_attempt,
+            "academyOverlay": self.academy_overlay.last_attempt if self.academy_overlay else None,
             "carouselCandidates": len(carousel.candidates) if carousel else None,
-        }, offer, shop, bench, carousel, (catalog.patch, held) if catalog and held else None, board)
+        }, offer, shop, bench, carousel, (catalog.patch, held) if catalog and held else None, board,
+            academy_pin=(catalog, overlay_comp) if catalog and overlay_comp else None)
 
     def native(self, reader: HudReader, confirmed: ConfirmReadings) -> None:
         packaged = ROOT / "capture" / "tft-capture.exe"

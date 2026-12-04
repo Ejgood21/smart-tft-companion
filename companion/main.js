@@ -98,6 +98,8 @@ window.smartTftCarousel = (() => {
     let autoAugments = {};
     let savedPlan = "";
     let posting = false;
+    let pinVersion = 0;
+    let pendingSelection = view.getState().activeComp && !view.getState().overlayPin ? "manual" : null;
     let heldOffers = [];
     let heldShop = [];
     let heldStage;
@@ -123,6 +125,13 @@ window.smartTftCarousel = (() => {
       return counts;
     }, {});
     const enteredCompleted = state => new Set([...cleanCompleted(state.enteredCompleted), ...Object.keys(completedCounts(state))]);
+
+    function selectPin(mode) {
+      pendingSelection = mode;
+      pinVersion++;
+      savedPlan = "";
+    }
+
     const makePlan = () => {
       const state = view.getState();
       const items = idMap();
@@ -131,6 +140,7 @@ window.smartTftCarousel = (() => {
       const known = state.queue.filter(row => items.has(row.item));
       return {
         match, id: Academy.currentGuide(state)?.id ?? null,
+        selection: pendingSelection ?? "sync",
         components: Object.fromEntries(Object.entries(state.enteredComponents ?? {}).map(([id, count]) => [componentId(id), count])),
         queue: known.filter(row => !row.done).slice(0, 128).map(row => [items.get(row.item), names.get(row.champion) ?? ""]),
         completed: known.filter(row => row.done).slice(0, 128).map(row => items.get(row.item)),
@@ -195,20 +205,53 @@ window.smartTftCarousel = (() => {
 
     async function syncPlan() {
       if (posting || match === undefined || !Academy.live) return;
-      const body = JSON.stringify(makePlan());
+      const plan = makePlan();
+      const body = JSON.stringify(plan);
       if (body === savedPlan) return;
+      const version = pinVersion;
       posting = true;
       try {
         const response = await fetch("/plan-context", {
           method: "POST", headers: { "Content-Type": "application/json" },
           body, signal: AbortSignal.timeout(1800),
         });
-        if (response.ok) savedPlan = body;
+        if (response.ok && version === pinVersion) {
+          if (pendingSelection) selectPin(null);
+          savedPlan = JSON.stringify({ ...plan, selection: "sync" });
+        }
       } catch {
         // The next poll retries a plan that has not been acknowledged.
       } finally {
         posting = false;
       }
+    }
+
+    function applyPin(pin) {
+      const state = view.getState();
+      if (pin.id === (state.activeComp?.id ?? null)) {
+        const overlay = pin.source === "overlay";
+        if (state.activeComp && Boolean(state.overlayPin) !== overlay) {
+          state.overlayPin = overlay;
+          view.save();
+        }
+        return false;
+      }
+      if (pin.id) {
+        try {
+          CompFinder.choose(state, pin.id, { alreadyPinned: true });
+        } catch {
+          return false;
+        }
+      } else if (state.overlayPin || pin.source === "manual") {
+        delete state.activeComp;
+        state.queue = state.queue.filter(row => row.done);
+        state.pivotIntents = {};
+      } else {
+        return false;
+      }
+      state.overlayPin = pin.source === "overlay";
+      view.save();
+      return true;
     }
 
     function mergeBank() {
@@ -279,10 +322,16 @@ window.smartTftCarousel = (() => {
     view.setMutate((action, message) => {
       edit(() => {
         const before = view.getState();
+        const previousPin = before.activeComp;
         const counts = { ...before.owned };
         const previousCompleted = completedCounts(before);
         action();
         const after = view.getState();
+        if (after.activeComp?.id && (after.activeComp.id !== previousPin?.id ||
+            after === before && after.activeComp !== previousPin)) {
+          after.overlayPin = false;
+          selectPin("manual");
+        }
         if (!after.enteredComponents && after !== before && !after.queue.length && !Object.keys(after.owned).length) {
           captured = {};
           bag = {};
@@ -301,6 +350,10 @@ window.smartTftCarousel = (() => {
         after.enteredCompleted = cleanCompleted([...(after.enteredCompleted ?? before.enteredCompleted ?? []), ...differences]);
       }, message);
     });
+    document.addEventListener("carousel-new-game", () => {
+      selectPin("reset");
+      void syncPlan();
+    });
     el("app").addEventListener("click", event => {
       const id = event.target.closest("[data-use-capture]")?.dataset.useCapture;
       if (id) {
@@ -315,7 +368,18 @@ window.smartTftCarousel = (() => {
         const state = view.getState();
         state.enteredCompleted = cleanCompleted(state.enteredCompleted).filter(id => id !== boardId);
       }, "Using the board count.");
-      if (event.target.closest('[data-action="undo"]')) queueMicrotask(() => { draw(); view.save(); });
+      if (event.target.closest('[data-action="undo"]')) {
+        const previous = view.getState().activeComp?.id;
+        queueMicrotask(() => {
+          const state = view.getState();
+          if (state.activeComp?.id !== previous) {
+            state.overlayPin = false;
+            selectPin("manual");
+          }
+          draw();
+          view.save();
+        });
+      }
     });
 
     function applyReadings(data) {
@@ -453,6 +517,7 @@ window.smartTftCarousel = (() => {
 
     async function poll() {
       try {
+        const version = pinVersion;
         const response = await fetch("/state", { signal: AbortSignal.timeout(2000) });
         if (!response.ok) throw new Error("Feed unavailable");
         const next = await response.json();
@@ -467,6 +532,7 @@ window.smartTftCarousel = (() => {
           heldCrafts = [];
           heldPositions = [];
           lastDecisionKey = undefined;
+          selectPin(null);
           view.setState({ queue: [], owned: {}, pins: [], enteredComponents: {} });
           view.getHistory().length = 0;
           view.save();
@@ -492,7 +558,11 @@ window.smartTftCarousel = (() => {
           craftKey = undefined;
           boardKey = nextBoardKey;
         }
-        if (applyReadings(next) || redraw) draw();
+        redraw = applyReadings(next) || redraw;
+        if (next.pin && Academy.live && next.inputs.catalogRevision === revision && !pendingSelection && version === pinVersion) {
+          redraw = applyPin(next.pin) || redraw;
+        }
+        if (redraw) draw();
         void syncPlan();
         renderDecisions(next);
       } catch {
