@@ -31,7 +31,7 @@ def main():
     source.refresh()
     feed = Feed(source)
     feed.set_capture("fixture")
-    flags = {"round": "2-1", "rod": 2}
+    flags = {"round": "2-1", "rod": 2, "offers": ("gold", "combat", "reserve")}
     shop = ShopReading(live.patch, tuple(ShopSlot(live.champions[i % 3], .98) for i in range(5)))
     stop = Event()
 
@@ -84,6 +84,9 @@ def main():
             expect(page.locator(".hud-badge svg")).to_have_count(5)
             expect(page.locator("#hud-hp")).to_have_text("?")
             expect(page.locator("#hud-xp")).to_have_text("4/6")
+            expect(page.locator("#captured-augment-verdict")).to_have_text("Reroll — Level Up! is in the pool")
+            expect(page.get_by_text("Don’t take this one", exact=True)).to_have_count(0)
+            flags.pop("offers")
             expect(page.locator("#comp-select")).to_have_count(0)
             expect(page.locator(".comp-suggestion h3")).to_have_text(["High Tower Fast 9", "Moon Reroll"])
             page.locator(".comp-suggestion h3").first.click()
@@ -140,6 +143,7 @@ def main():
             frames.join()
             observe()
             fresh = feed.read()
+            first_verdict = fresh["augment"]["popup"]["verdict"]
             with patch("companion.service.perf_counter", return_value=perf_counter() + 3):
                 expired = feed.read()
             modes = []
@@ -156,6 +160,9 @@ def main():
                 with page.expect_response("**/state"):
                     pass
                 expect(rod.locator("output")).to_have_text("1")
+                expect(page.locator("#augment-popup")).to_be_visible()
+                expect(page.locator("#captured-augment-verdict")).to_have_text("Take " + first_verdict["name"])
+                expect(page.locator("#capture-augments article")).to_have_count(3)
                 expect(page.locator("#shop-slots h4").first).to_have_text("Ahri")
                 if attempt % 2 == 0:
                     expect(page.locator("#shop-slots [data-call='buy']")).to_have_count(0)
@@ -211,11 +218,14 @@ def main():
             selected[0] = feed.read()
             expect(cybernetic).to_have_count(0)
             expect(page.locator("#capture-augments [data-call='take']")).to_contain_text("Level Up!")
+            expect(page.locator("#captured-augment-verdict")).to_have_text("Take Level Up!")
+            expect(page.get_by_text("Don’t take this one", exact=True)).to_have_count(2)
             flags["offers"] = (None, "trade", "gold")
             observe()
             selected[0] = feed.read()
             expect(page.locator("#capture-augments [data-call='take']")).to_have_count(0)
-            expect(page.locator("#capture-augments h4").first).to_have_text("—")
+            expect(page.locator("#capture-augments .held-offer h4")).to_contain_text("Level Up!")
+            expect(page.get_by_text("Don’t take this one", exact=True)).to_have_count(0)
             page.locator("#utility-menu summary").click()
             page.get_by_role("button", name="Diagnostics", exact=True).click()
             expect(page.locator("summary", has_text="Capture and OCR diagnostics")).to_be_visible()
