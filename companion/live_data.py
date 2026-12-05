@@ -89,6 +89,7 @@ class Catalog:
     items: tuple[Item, ...] = ()
     carousel_snapshot: bytes = b""
     carousel_revision: str | None = None
+    augment_tiers: tuple[tuple[str, int, str, str], ...] = ()
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -288,6 +289,23 @@ def comp_from_guide(guide: dict, items: tuple[Item, ...], roles: dict[str, str],
                 carry_damage_type(carry, units, roles), augment_carries)
 
 
+def academy_augment_tiers(fetch, game_set: int) -> tuple[tuple[str, int, str, str], ...]:
+    try:
+        rows = fetch(ACADEMY, "/api/tierlist/augments", set=game_set)["augments_tierlists"]
+        grades = {}
+        for row in sorted(rows, key=lambda row: row.get("updated") or ""):
+            stage, rarity = row.get("stage"), row.get("augmenttier")
+            if row.get("set") != game_set or stage not in ("2-1", "3-2", "4-2", "All") or rarity not in (1, 2, 3):
+                continue
+            for letter in "SABC":
+                for ident in row["tier"].get(letter, ()):
+                    if isinstance(ident, str):
+                        grades[stage, rarity, ident] = letter
+        return tuple((*key, letter) for key, letter in grades.items())
+    except (OSError, HTTPException, ValueError, KeyError, TypeError, AttributeError):
+        return ()
+
+
 def load_catalog(fetch=get_json) -> Catalog:
     guide_data = fetch(ACADEMY, "/api/tierlist/comps")
     public = [g for g in guide_data["guides"] if g.get("isPublic") and isinstance(g.get("finalComp"), list)
@@ -299,14 +317,16 @@ def load_catalog(fetch=get_json) -> Catalog:
     if not unit:
         raise ValueError("No Academy guide with a playable champion")
     filters = dict(unit=unit, patch="current", queue=1100, days=3, rank=RANKS, permit_filter_adjustment="true")
-    with ThreadPoolExecutor(max_workers=5) as pool:
+    with ThreadPoolExecutor(max_workers=6) as pool:
         assets = pool.submit(fetch, ACADEMY, "/api/assets/augments", set=game_set)
         champion_assets = pool.submit(fetch, ACADEMY, "/api/assets/champions", set=game_set)
         item_assets = pool.submit(fetch, ACADEMY, "/api/assets/items", set=game_set)
         meta_overall = pool.submit(fetch, METATFT, "/tft-stat-api/unit_detail_overall", **filters)
         meta_items = pool.submit(fetch, METATFT, "/tft-stat-api/unit_detail_items", **filters, num_items=3)
+        tiers = pool.submit(academy_augment_tiers, fetch, game_set)
         augments_data, champion_data, item_data = assets.result(), champion_assets.result(), item_assets.result()
         overall, items = meta_overall.result(), meta_items.result()
+        augment_tiers = tiers.result()
 
     if any(m.get("unit") != unit or m.get("tft_set") != f"TFTSet{game_set}" for m in (overall, items)):
         raise ValueError("Academy and MetaTFT sets differ")
@@ -350,7 +370,7 @@ def load_catalog(fetch=get_json) -> Catalog:
         "items": item_rows, "augments": assets,
         "sourceUpdated": max((str(g.get("updated") or "") for g in guides), default=""),
     }, separators=(",", ":"), allow_nan=False).encode()
-    return Catalog(patch, game_set, augments, comps, champions, items, snapshot, sha256(snapshot).hexdigest()[:16])
+    return Catalog(patch, game_set, augments, comps, champions, items, snapshot, sha256(snapshot).hexdigest()[:16], augment_tiers)
 
 
 class LiveCatalog:

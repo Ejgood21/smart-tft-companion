@@ -30,6 +30,16 @@
 .capture-decisions { padding: 10px 12px; }
 .capture-decisions h3 { font-size: 13px; margin: 0 0 4px; }
 .capture-decisions section + section { margin-top: 8px; }
+#augment-popup { max-width: 740px; max-height: 86vh; overflow: auto; }
+#augment-popup .modal-heading { align-items: center; }
+#augment-recommendation-basis { margin: -5px 0 10px; }
+#captured-augment-verdict { min-height: 1.45em; margin: 3px 0 10px; font-size: clamp(18px, 3vw, 25px); font-weight: 700; }
+#augment-popup[data-verdict="take"] #captured-augment-verdict { color: var(--green); }
+#augment-popup[data-verdict="reroll"] #captured-augment-verdict { color: var(--gold); }
+#augment-popup .capture-card { min-height: 104px; padding: 9px; }
+#augment-popup .capture-card h4 { font-size: 14px; margin-bottom: 4px; }
+#augment-popup .capture-card p { line-height: 1.4; font-size: 12px; margin: 3px 0 0; }
+#augment-popup .held-offer { opacity: .7; }
 .capture-tempo { min-height: 22px; margin: 0 0 6px; font-size: 13px; }
 .capture-offers, .capture-shop { display: grid; gap: 5px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .capture-shop { grid-template-columns: repeat(5, minmax(0, 1fr)); }
@@ -63,4 +73,6 @@
 @media (max-width: 560px) {
   .hud-badge span { display: none; }
   .capture-shop { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  #augment-popup .capture-offers { grid-template-columns: 1fr; }
+  #augment-popup .capture-card { min-height: 64px; }
 }

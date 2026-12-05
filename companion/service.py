@@ -12,7 +12,7 @@ from time import perf_counter
 from typing import Literal
 from urllib.parse import parse_qs, urlsplit
 
-from .augment_advice import OFFER_STAGES, AugmentPlan, MatchContext, recommend
+from .augment_advice import OFFER_STAGES, AugmentPlan, MatchContext, offer_verdict, recommend
 from .augment_capture import OfferReading
 from .board_items import BoardReading
 from .carousel_advice import RING_FRESH_SECONDS, CarouselReading, OpenerLoot, carousel_state
@@ -100,6 +100,10 @@ class Feed:
         self._pin_source: Literal["manual", "overlay"] | None = None
         self._overlay_votes = ConfirmReadings(("comp",))
         self._offer: tuple[OfferReading, float] | None = None
+        self._chooser_stage: str | None = None
+        self._chooser_misses = 0
+        self._popup_view: dict | None = None
+        self._popup_sample: tuple[float, str | None] | None = None
         self._shop: tuple[ShopReading, float] | None = None
         self._bench: tuple[BenchReading, float] | None = None
         self._bench_known: BenchReading | None = None
@@ -159,6 +163,8 @@ class Feed:
             if selection != "sync":
                 self._pin_source = "manual" if selection == "manual" else None
                 self._overlay_votes.reset()
+            if selection == "reset":
+                self.close_chooser()
             self._entered = entry["components"].copy()
             self._component_pins = tuple(entry.get("componentPins", ()))
             self._queue = tuple((item, holder) for item, holder in entry["queue"])
@@ -175,6 +181,7 @@ class Feed:
         self._entered.clear()
         self._component_pins = ()
         self._locations = ItemLocations()
+        self.close_chooser()
         self._queue = None
         self._completed = ()
         self._completed_overrides = frozenset()
@@ -192,6 +199,7 @@ class Feed:
                 self._readable = False
                 self._stream_since = None
                 self._offer = None
+                self.close_chooser()
                 self._shop = None
                 self._bench = None
                 self._board_current = False
@@ -289,6 +297,23 @@ class Feed:
             else:
                 self._overlay_votes.reset()
             self._offer = (offer, captured) if active and offer is not None else None
+            if active:
+                chooser_visible = bool(attempt and (attempt.get("augmentChooser") or {}).get("chooserFound"))
+                if offer is not None and offer.stage in OFFER_STAGES:
+                    if self._chooser_stage != offer.stage:
+                        self.close_chooser()
+                    self._chooser_stage = offer.stage
+                    self._chooser_misses = 0
+                elif chooser_visible:
+                    self._chooser_misses = 0
+                elif self._chooser_stage:
+                    visible_round = carousel.stage if carousel is not None else stage
+                    if isinstance(visible_round, str) and visible_round != self._chooser_stage:
+                        self.close_chooser()
+                    elif readings.get("level", Reading()).value is not None and stage:
+                        self._chooser_misses += 1
+                        if self._chooser_misses >= 2:
+                            self.close_chooser()
             self._shop = (shop, captured) if active and shop is not None else None
             self._bench = (bench, captured) if active and bench is not None else None
             if self._bench and (bench.counts or not bench.unread):
@@ -347,6 +372,46 @@ class Feed:
         value = self._readings.get(field, Reading()).value if live else None
         return value if isinstance(value, int) else None
 
+    def close_chooser(self) -> None:
+        self._chooser_stage = None
+        self._chooser_misses = 0
+        self._popup_view = None
+        self._popup_sample = None
+
+    def augment_popup(self, active: dict) -> dict:
+        if self._chooser_stage is None:
+            return {"open": False}
+        offers = active["offers"]
+        phase = active["stage"] == self._chooser_stage and any(row["name"] for row in offers)
+        identity = {"patch": active["patch"], "selectedComp": active["selectedComp"]}
+        previous = self._popup_view
+        same_context = previous is not None and all(previous[key] == value for key, value in identity.items())
+        if phase:
+            sample = (self._offer[1], active["selectedComp"])
+            if sample != self._popup_sample:
+                self._popup_sample = sample
+                old_rows = previous["offers"] if same_context else []
+                known_names = {row["name"] for row in offers if row["name"]}
+                previous_call = previous["verdict"] if same_context else None
+                call_confirmed = (previous_call is None or previous_call["action"] in ("hold", "pass") or
+                                  previous_call["action"] == "take" and previous_call["name"] in known_names)
+                unchanged = bool(old_rows and any(row["name"] is None for row in offers) and all(
+                    not row["name"] or row["name"] == old["name"] for row, old in zip(offers, old_rows)) and call_confirmed)
+                if not unchanged:
+                    rows = [({**old, "action": "unread", "held": True} if old and old["name"] not in known_names
+                             and not row["name"] else row) for row, old in zip(offers, old_rows or [None] * len(offers))]
+                    self._popup_view = {**identity, "offers": rows, "verdict": offer_verdict(offers),
+                                        "generalOffers": active["generalOffers"],
+                                        "generalVerdict": offer_verdict(active["generalOffers"])}
+        view = self._popup_view
+        result = {"open": True, "stage": self._chooser_stage, "fresh": phase, "offers": [], "verdict": {"action": "hold"}, **identity}
+        if view and all(view[key] == value for key, value in identity.items()) and active["dataStatus"] == "live":
+            result.update(offers=view["offers"], verdict=view["verdict"], generalOffers=view["generalOffers"],
+                          generalVerdict=view["generalVerdict"])
+        elif view:
+            result["offers"] = [{**row, "action": "unread", "held": True, "comps": []} for row in view["offers"]]
+        return result
+
     def augment_state(self, now: float, live: bool, catalog: Catalog | None, data_status: str,
                       selected: Comp | None, plan: AugmentPlan) -> dict:
         comps = [] if catalog is None else [
@@ -354,7 +419,7 @@ class Feed:
         ]
         result = {"status": "idle", "dataStatus": data_status, "patch": catalog.patch if catalog else None,
                   "stage": None, "selectedComp": selected.id if selected else None, "comps": comps, "offers": []}
-        if self._offer is None or not 0 <= now - self._offer[1] < FRESH_SECONDS:
+        if self._offer is None or not self.observation_current(self._offer[1], now):
             return result
         offer, _ = self._offer
         if offer.stage not in OFFER_STAGES:
@@ -367,6 +432,8 @@ class Feed:
         ctx = MatchContext(offer.stage, self.measured("gold", live), self.measured("hp", live),
                            self.measured("level", live))
         result["offers"] = recommend(offer.ids, catalog, ctx, selected, frozenset(self._seen_offers), plan)
+        result["generalOffers"] = (recommend(offer.ids, catalog, ctx, seen=frozenset(self._seen_offers), plan=plan)
+                                   if selected else result["offers"])
         result["basedOn"] = ["Academy augment fit", *[key for key, value in (
             ("gold", ctx.gold), ("HP", ctx.hp), ("level", ctx.level),
         ) if value is not None]]
@@ -486,6 +553,8 @@ class Feed:
             inventory = item_bench_state(effective_bench, catalog, current_plan, data_status, attached)
             board_rows = [{"id": ident, "name": item_names[ident], "count": count}
                           for ident, count in board_counts.items() if ident in item_names]
+            augment = self.augment_state(now, live, catalog, data_status, selected, augment_plan)
+            augment["popup"] = self.augment_popup(augment)
             return {
                 "status": status,
                 "match": self._match,
@@ -496,7 +565,7 @@ class Feed:
                 "capture": self._capture,
                 "ageMs": None if age is None else max(0, round(age * 1000)),
                 "fields": fields,
-                "augment": self.augment_state(now, live, catalog, data_status, selected, augment_plan),
+                "augment": augment,
                 "shop": shop_state(shop, catalog, selected, self.measured("gold", live), data_status),
                 "itemBench": observed_bench,
                 "boardItems": {"fresh": board_fresh, "lastKnown": board_rows,
