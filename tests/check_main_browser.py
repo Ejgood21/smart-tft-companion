@@ -26,7 +26,10 @@ def main():
     data = b_patch_source()
     implants = CYBERNETIC_IMPLANTS["apiName"]
     data["/api/assets/augments"]["augments"].append(CYBERNETIC_IMPLANTS)
-    data["/api/tierlist/comps"]["guides"][0]["augments"] = [{"apiName": implants}]
+    fast, reroll = data["/api/tierlist/comps"]["guides"]
+    fast.update(sticker=2, mainItem={"apiName": "DA_KDA19_Emblem"}, augments=[{"apiName": implants}])
+    reroll.update(sticker=10, mainAugment={"apiName": implants}, style="1-Cost Reroll")
+    reroll["mainChampion"]["cost"] = 1
     data["/api/tierlist/augments"] = {"augments_tierlists": [
         {"set": 19, "stage": "2-1", "augmenttier": 3, "tier": {"B": ["gold"], "A": ["combat"], "C": ["reserve"]}},
     ]}
@@ -102,8 +105,18 @@ def main():
             expect(dialog).to_have_count(0)
             expect(page.locator("#comp-select")).to_have_count(0)
             expect(page.locator(".comp-suggestion h3")).to_have_text(["High Tower Fast 9", "Moon Reroll"])
+            icons = page.locator(".comp-suggestion .comp-icon")
+            expect(icons).to_have_count(2)
+            expect(icons.first.locator(".comp-portrait")).to_have_css("background-color", "rgb(168, 85, 247)")
+            expect(icons.first.get_by_role("img", name="Rising")).to_be_visible()
+            expect(icons.first.locator(".comp-feature img").last).to_have_attribute("src", "/item-icons/DA_KDA19_Emblem")
+            expect(icons.last.locator(".comp-portrait")).to_have_css("background-color", "rgb(172, 172, 172)")
+            expect(icons.last.get_by_role("img", name="B Tier")).to_be_visible()
+            expect(icons.last.locator(".comp-feature img")).to_have_attribute("src", "/augment-icons/" + implants)
             page.locator(".comp-suggestion h3").first.click()
             expect(page.locator("#app-title")).to_have_text("High Tower Fast 9")
+            expect(page.locator("#pinned-comp-icon .comp-sticker")).to_have_attribute("aria-label", "Rising")
+            expect(page.locator(".brand > svg")).to_be_hidden()
             expect(page.locator("#position-board .hex-row")).to_have_count(4)
             expect(page.locator("#position-board .hex-row > .board-cell")).to_have_count(28)
             expect(page.locator("#position-board .hex-row").nth(3).locator(".board-cell").nth(3)).to_contain_text("Ahri")
