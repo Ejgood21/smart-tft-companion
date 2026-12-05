@@ -235,14 +235,14 @@ def scan_items(image: Image.Image, pixels: np.ndarray, bars: tuple[Bar, ...],
                         bottom = y + (round(side * .75) if upper else side - 1)
                         ident, score = (upper_matcher() if upper else matcher()).identify(
                             image.crop((x + 1, y + 1, x + side - 1, bottom)))
-                        if ident is not None and score >= (.91 if upper else .88):
+                        if ident is not None and score >= (.94 if gap else .91 if upper else .88):
                             scores[ident] = max(score, scores.get(ident, 0))
             if not bordered:
                 gap = True
                 slots.append(None)
                 continue
             # A framed but unresolved tile is different from an empty slot.
-            if gap or len(scores) != 1 or not scores.keys() <= allowed:
+            if len(scores) != 1 or not scores.keys() <= allowed:
                 unread += 1
                 slots.append("unread")
             else:
@@ -250,6 +250,13 @@ def scan_items(image: Image.Image, pixels: np.ndarray, bars: tuple[Bar, ...],
                 counts[ident] += 1
                 lowest = min(lowest, score)
                 slots.append(ident)
+        # A missing leading rim can be an occluded tile. Count it as unread
+        # when a later tile in the same row provides positive evidence.
+        last = max((i for i, slot in enumerate(slots) if slot), default=-1)
+        for i in range(last):
+            if slots[i] is None:
+                slots[i] = "unread"
+                unread += 1
         if rows is not None:
             rows.append({"rail": [bar.x, bar.y, bar.width], "iconSizes": sizes, "slots": slots})
     return tuple(sorted(counts.items())), lowest, unread

@@ -1,4 +1,5 @@
 """Verify the vendored Carousel view and its local capture bridge in Chromium."""
+from math import cos, sin
 from pathlib import Path
 from threading import Event, Thread
 from time import perf_counter
@@ -131,29 +132,12 @@ def main():
             page.evaluate(paste, PARITY["codes"]["fast02"].replace("TFTSet18", "TFTSet19"))
             expect(page.locator("#app-title")).to_have_text("High Tower Fast 9")
 
-            rod = page.locator("#bench .benchitem").filter(has=page.locator('[data-id="NeedlesslyLargeRod"]'))
-            expect(rod.locator("output")).to_have_text("2")
-            rod.locator('[data-action="gain"]').click()
-            expect(rod.locator("output")).to_have_text("3")
-            expect(rod.locator(".bench-override small")).to_have_text("Entered")
-            flags["rod"] = 0
+            rod = page.locator('#owned-items [data-item="DA_Component_NeedlesslyLargeRod"]')
+            expect(rod).to_contain_text("×2")
+            expect(page.locator("#component-rail, #bench, #receive-open, #receive-dialog, [data-action='gain']")).to_have_count(0)
             expect(page.locator("#capture-craftable")).to_contain_text("Rabadon's Deathcap")
-            page.wait_for_function("""async () => {
-              const data = await (await fetch("/state")).json();
-              return data.inventory.entered.DA_Component_NeedlesslyLargeRod === 3 && !data.itemBench.components.length;
-            }""")
-            expect(rod.locator("output")).to_have_text("3")
-            expect(page.locator("#queue .qcard h3").first).to_have_text("Rabadon's Deathcap")
-            expect(page.locator('#queue [data-action="make"]')).to_have_count(0)
-            page.get_by_role("button", name="Craft Rabadon's Deathcap for Ahri").click()
-            expect(page.locator("#completed-strip")).to_be_visible()
-            expect(rod.locator("output")).to_have_text("1")
-            page.wait_for_function("""async () => {
-              const data = await (await fetch("/state")).json();
-              return data.inventory.completed.includes("DA_RabadonsDeathcap");
-            }""")
 
-            selectors = ("#position-board", "#shopping", "#bench", "#queue", "#shop-slots", "#capture-augments")
+            selectors = ("#position-board", "#shopping", "#owned-items", "#queue", "#shop-slots", "#capture-augments")
             stop.set()
             frames.join()
             flags["round"] = "2-1"
@@ -177,13 +161,13 @@ def main():
                 selected[0] = expired if attempt % 2 == 0 else fresh
                 with page.expect_response("**/state"):
                     pass
-                expect(rod.locator("output")).to_have_text("1")
+                expect(rod).to_contain_text("×2")
                 expect(page.locator("#augment-popup")).to_be_visible()
                 expect(page.locator("#captured-augment-verdict")).to_have_text("Take " + first_verdict["name"])
                 expect(page.locator("#capture-augments article")).to_have_count(3)
                 expect(page.locator("#shop-slots h4").first).to_have_text("Ahri")
                 if attempt % 2 == 0:
-                    expect(page.locator("#shop-slots [data-call='buy']")).to_have_count(0)
+                    expect(page.locator("#shop-slots [data-call='buy'][data-stale='true']").first).to_be_visible()
                 else:
                     expect(page.locator("#shop-slots [data-call='buy']").first).to_be_visible()
                 actual = [page.locator(selector).bounding_box() for selector in selectors]
@@ -196,20 +180,39 @@ def main():
             expect(page.locator("#carousel-map .pick")).to_have_count(1)
             expect(page.locator("#carousel-pick strong")).to_have_text("Take Sparring Gloves")
             expect(page.locator("#carousel-map .pick")).to_contain_text("Sparring Gloves")
-            rod.locator('[data-use-capture]').click()
-            expect(rod.locator("output")).to_have_text("0")
-            expect(rod.locator(".bench-override")).to_have_count(0)
-            flags.update({"round": "2-5", "board": True, "benchCompleted": True})
+
+            carousel = selected[0]["carousel"]
+            bow = "DA_Component_RecurveBow"
+            components = [(GLOVES, "Sparring Gloves"), (ROD, "Needlessly Large Rod"), (bow, "Recurve Bow")]
+            priority = [{"id": api_name, "name": name} for api_name, name in components]
+
+            def ring_frame(sample, offset, stopped=False):
+                candidates = []
+                for index, (api_name, name) in enumerate(components):
+                    angle = index * 2 + (.18 if stopped and index == 0 else offset)
+                    candidates.append({"itemId": api_name, "item": name, "x": .5 + .26 * cos(angle), "y": .48 + .29 * sin(angle)})
+                selected[0] = {**selected[0], "carousel": {**carousel, "sample": sample, "sampleAgeMs": 40,
+                                                            "priority": priority, "candidates": candidates}}
+                with page.expect_response("**/state"):
+                    pass
+
+            sample = carousel["sample"]
+            ring_frame(sample + .3, 0)
+            ring_frame(sample + .6, .18)
+            expect(page.locator("#carousel-map .ring-marker")).to_have_count(3)
+            ring_frame(sample + .9, .36, stopped=True)
+            expect(page.locator("#carousel-pick strong")).to_have_text("Take Needlessly Large Rod")
+            expect(page.locator("#carousel-pick")).to_contain_text("Sparring Gloves is gone")
+            expect(page.locator("#carousel-map .ring-marker")).to_have_count(2)
+            flags.update({"round": "2-5", "board": True, "benchCompleted": True, "rod": 0})
             observe()
             selected[0] = feed.read()
             board_count = page.locator('#completed [aria-label="Jeweled Gauntlet ×2 on board"]')
             bench_count = page.locator('#completed [aria-label="Jeweled Gauntlet ×1 on bench"]')
             expect(board_count).to_be_visible()
             expect(bench_count).to_be_visible()
-            expect(page.locator("#completed-total")).to_have_text("4")
-            expect(page.get_by_text("1 unread on board", exact=True)).to_be_visible()
-            expect(rod.locator(".bench-ownership")).to_have_text("Owned 2 · 1 equipped")
-            expect(rod.locator("output")).to_have_text("0")
+            expect(page.locator("#completed-total")).to_have_text("3")
+            expect(rod).to_contain_text("×2 · 1 equipped")
             flags["board"] = False
             flags["hiddenBench"] = True
             observe()
@@ -220,11 +223,10 @@ def main():
             flags.update({"round": "4-5", "rod": 2, "hiddenBench": False})
             observe()
             selected[0] = feed.read()
-            expect(rod.locator("output")).to_have_text("2")
+            expect(rod).to_contain_text("×2")
             flags.update({"round": "4-6", "rod": 0, "unread": 1})
             observe()
             selected[0] = feed.read()
-            expect(rod.locator("output")).to_have_text("0")
             flags.update({"round": "2-1", "offers": (implants, "trade", "gold")})
             observe()
             selected[0] = feed.read()

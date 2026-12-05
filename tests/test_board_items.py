@@ -27,7 +27,7 @@ WIDE = Layout("Centered 16:9 viewport", (440, 0, 3000, 1440))
 
 
 def planning_frame(width, *, enemy=False, scout=False, far_ally=False, hidden=False, shift=0, unread=False,
-                   all_unread=False, stocked=False):
+                   all_unread=False, stocked=False, item_row=None):
     """A labeled capture-style fixture with framed, actual bundled item art."""
     image = Image.new("RGB", (1920, 1080), "#414a54")
     draw = ImageDraw.Draw(image)
@@ -49,8 +49,8 @@ def planning_frame(width, *, enemy=False, scout=False, far_ally=False, hidden=Fa
 
     ally = (22, 212, 64)
     first = ("unknown",) if all_unread else (ROD, "unknown" if unread else GAUNTLET)
-    health(693 + shift, 420, ally, first if not hidden else ())
-    health(889, 528, ally, (ROD,) if not (hidden or all_unread) else ())
+    health(693 + shift, 420, ally, item_row if item_row is not None else first if not hidden else ())
+    health(889, 528, ally, (ROD,) if item_row is None and not (hidden or all_unread) else ())
     if stocked:
         health(1118, 315, ally, (CAP, GAUNTLET, GAUNTLET), rail=76, side=26)
         health(995, 355, ally)
@@ -328,6 +328,57 @@ class BoardItemTests(unittest.TestCase):
     def test_two_equipped_components_do_not_create_a_craft(self):
         self.assertEqual(craft_count((ROD, ROD), Counter(), Counter({ROD: 2})), (0, 0))
         self.assertEqual(craft_count((ROD, ROD), Counter({ROD: 1}), Counter({ROD: 2})), (1, 0))
+
+    def test_inventory_updates_through_a_simulated_match_without_manual_entries(self):
+        live = LiveCatalog(lambda: self.catalog)
+        live.refresh()
+        feed = Feed(live)
+        feed.set_capture("fixture")
+        worker = CaptureWorker(feed)
+        worker.board_reader, worker.item_reader = BoardItemReader(), ItemBenchReader()
+        shop = ShopReading(self.catalog.patch, (ShopSlot(self.catalog.champions[0], .99),))
+        worker.shop_reader = SimpleNamespace(read=lambda *_: shop)
+        votes = ConfirmReadings()
+
+        def observe(_):
+            hud = {field: Reading(value, .99) for field, value in
+                   {"gold": 20, "hp": 98, "level": 6, "stage": stage}.items()}
+            return Observation(STANDARD, {}, hud, [], stage)
+
+        def replay(stage_name, width, tray, equipped, *, hide_rim=False, gap=False, scout=False):
+            nonlocal stage
+            stage = stage_name
+            frame = planning_frame(width, item_row=equipped, scout=scout)
+            stripe = bench_frame(tray).crop((0, 0, 140, 1080))
+            if hide_rim:
+                art = stripe.crop((14, 265, 51, 302))
+                ImageDraw.Draw(stripe).rectangle((9, 260, 55, 306), fill="#162021")
+                stripe.paste(art, (14, 265))
+            if gap:
+                ImageDraw.Draw(frame).rectangle((686, 430, 711, 455), fill="#414a54")
+            frame.paste(stripe, (0, 0))
+            worker.analyze(SimpleNamespace(observe=observe), votes, frame, perf_counter())
+            return feed.read()["inventory"]
+
+        stage = "1-3"
+        replay(stage, 170, [], ())
+        for width in (350, 331, 310):
+            opener = replay("1-4", width, [ROD, ROD], (), hide_rim=True)
+        self.assertEqual(opener["itemTotals"], [{"id": ROD, "count": 2, "loose": 2, "equipped": 0, "unresolved": 0}])
+        for width in (350, 331, 310):
+            middle = replay("2-1", width, [ROD], (ROD,))
+        self.assertEqual(middle["itemTotals"][0]["equipped"], 1)
+        self.assertEqual(middle["itemTotals"][0]["count"], 2)
+        for width in (350, 331, 310):
+            crafted = replay("3-1", width, [], (CAP,))
+        self.assertEqual(crafted["itemTotals"], [{"id": CAP, "count": 1, "loose": 0, "equipped": 1, "unresolved": 0}])
+        for width in (350, 331, 310):
+            end = replay("4-1", width, [], (CAP, GAUNTLET), gap=True)
+        self.assertEqual(end["displayBoardItems"], {GAUNTLET: 1})
+        self.assertEqual({row["id"] for row in end["itemTotals"]}, {CAP, GAUNTLET})
+        guarded = replay("4-1", 286, [ROD], (ROD,), scout=True)
+        self.assertEqual(guarded["itemTotals"], end["itemTotals"])
+        self.assertEqual(guarded["entered"], {})
 
     def test_transfer_keeps_total_through_partial_read_and_stale_board(self):
         live = LiveCatalog(lambda: self.catalog)
