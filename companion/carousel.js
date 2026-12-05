@@ -2137,7 +2137,6 @@ module.exports = function createTracker({LootTracker}) {
   const ACADEMY_BUNDLED = {patch: "", set: 0, guides: [], champions: [], items: [], augments: []};
   const META_BUNDLED = {units: []};
   const model = require("./model")({core, academy: ACADEMY_BUNDLED, meta: META_BUNDLED, requireLive: true});
-  const Backup = require("./backup");
   const {fetchMetaTFT: sourceMeta, fetchMetaEmblem: sourceEmblem} = require("./snapshots");
   const {
     DATA, byId, componentOrder, academyTier, Academy, Tracker, OfflineTracker, LootTracker,
@@ -2205,7 +2204,7 @@ const componentRail=`<aside class="component-rail panel" aria-label="Component b
   </button>
   <div id="bench" class="benchgrid"></div>
 </aside>`;
-document.getElementById('app').innerHTML=`<header class="topbar"><div class="brand"><svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M16 2 29 9v14l-13 7L3 23V9Z" stroke="currentColor" stroke-width="1.8"/><path d="m16 8 7 4v8l-7 4-7-4v-8Z" stroke="currentColor" stroke-width="1.8"/></svg><div><h1 id="app-title">Carousel</h1><div id="comp-fit" hidden></div><small>Ctrl + V anywhere to import</small></div></div><div class="topright"><button data-action="help" class="helpbutton">How it works</button></div></header><main class="wrap"><div class="pagehead"><div class="actions"><button data-action="undo" id="undo" class="quiet" disabled>↶ Undo</button><button data-action="reset" class="quiet">New game</button></div></div><div id="storage-warning"></div><div class="climb-layout"><div class="climb-plan"><div id="next-build" hidden></div><div class="workspace"><section class="centercol" aria-labelledby="queue-title"><div class="queuehead"><div><h2 id="queue-title">Build Queue</h2></div></div><div id="queue"></div><div id="completed"></div></section><aside class="rightcol panel shopping" aria-labelledby="shopping-title"><div class="panelhead"><h2 id="shopping-title">Carousel priorities</h2></div><p class="shoppingintro">The components your builds still need.</p><div id="shopping" class="shoppinglist"></div><div class="shoppingfoot">★ Pin within planned needs or alternatives.</div></aside></div></div>${componentRail}</div><section class="bench panel" aria-labelledby="game-decisions-title"><div class="panelhead"><h2 id="game-decisions-title">Game decisions</h2></div></section><footer class="footer"><span id="saved">Saved in this browser · Export a backup before moving this file</span><span>Bundled recipes · Patch ${esc(DATA.patch)} · verified ${esc(DATA.curatedAt)} · <a href="https://tftacademy.com/api/assets/items?set=${DATA.set}" target="_blank" rel="noopener">${esc(DATA.source)}</a><span id="recipe-freshness"> · may be stale</span></span></footer></main><div class="toast" id="toast" role="status" aria-live="polite"></div><dialog id="help"><h2>A little planning. A better carousel.</h2><ol><li>Drag a card by its grip to reorder. Reset order restores the recommended sequence without changing targets. Keyboard: focus the grip, press Space, move with arrow keys, then Enter; Escape cancels. Loose components are reserved from the top down; each component counts only once.</li><li>Add components on your bench, or click <b>Got one</b> on your carousel priorities. Green ingredients are already covered. Click a missing ingredient in a build to record one.</li><li><b>Mark made</b> completes a queued item. It spends a full recipe automatically when available. Otherwise, it records the item as received and keeps your loose components.</li><li>Star a component to prioritize it within planned needs or alternatives. Stars do not change your build order.</li></ol><p>Capture fills in readings on this PC. The same item controls let you correct or record anything capture misses. Progress stays in this browser; other devices have their own tracker.</p><p>Comp plans can include emblems and special items; items without a recipe do not add component needs. Offline tracking uses saved recipes. Current comp recommendations require a successful live refresh.</p><p>Item assets belong to Riot Games. This companion is not endorsed by Riot Games.</p><div class="dialogactions"><button data-action="close-help" class="primary">Got it</button></div></dialog>`;
+document.getElementById('app').innerHTML=`<header class="topbar"><div class="brand"><svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M16 2 29 9v14l-13 7L3 23V9Z" stroke="currentColor" stroke-width="1.8"/><path d="m16 8 7 4v8l-7 4-7-4v-8Z" stroke="currentColor" stroke-width="1.8"/></svg><div><h1 id="app-title">Carousel</h1><div id="comp-fit" hidden></div><small>Ctrl + V anywhere to import</small></div></div><div class="topright"></div></header><main class="wrap"><div class="pagehead"><div class="actions"><button data-action="undo" id="undo" class="quiet" disabled>↶ Undo</button><button data-action="reset" class="quiet">New game</button></div></div><div id="storage-warning"></div><div class="climb-layout"><div class="climb-plan"><div id="next-build" hidden></div><div class="workspace"><section class="centercol" aria-labelledby="queue-title"><div class="queuehead"><div><h2 id="queue-title">Build Queue</h2></div></div><div id="queue"></div><div id="completed"></div></section><aside class="rightcol panel shopping" aria-labelledby="shopping-title"><div class="panelhead"><h2 id="shopping-title">Carousel priorities</h2></div><p class="shoppingintro">The components your builds still need.</p><div id="shopping" class="shoppinglist"></div><div class="shoppingfoot">★ Pin within planned needs or alternatives.</div></aside></div></div>${componentRail}</div><section class="bench panel" aria-labelledby="game-decisions-title"><div class="panelhead"><h2 id="game-decisions-title">Game decisions</h2></div></section><footer class="footer"><span id="saved">Saved in this browser</span><span>Bundled recipes · Patch ${esc(DATA.patch)} · verified ${esc(DATA.curatedAt)} · <a href="https://tftacademy.com/api/assets/items?set=${DATA.set}" target="_blank" rel="noopener">${esc(DATA.source)}</a><span id="recipe-freshness"> · may be stale</span></span></footer></main><div class="toast" id="toast" role="status" aria-live="polite"></div>`;
 const componentToggle=document.getElementById('component-toggle');
 componentToggle.addEventListener('click',()=>{
  componentToggle.setAttribute('aria-expanded',String(componentToggle.getAttribute('aria-expanded')==='false'));
@@ -2223,7 +2222,7 @@ function render(){
  }else{
    nextBuild.innerHTML='<span class="next-build-label">Next item</span><strong>Queue complete</strong>';
  }
- document.getElementById('queue').innerHTML=a.rows.map((q,n)=>{const i=byId[q.item],ready=i.recipe.length===2&&q.slots.every(c=>c.have);return `<article class="qcard" data-queue-uid="${q.uid}" aria-label="${esc(i.name)} · ${esc(q.champion||'Unassigned')}"><div class="qtop"><button class="queue-grip" aria-label="Reorder ${esc(i.name)}" aria-describedby="queue-drag-help" aria-pressed="false" data-focus="drag-${q.uid}">⠿</button>${icon(i.id)}<div class="itemtitle"><h3>${esc(i.name)}</h3>${q.champion?`<small class="item-owner">For ${q.earlyChampion&&q.earlyChampion!==q.champion?`${IconUI.championLabel(q.earlyChampion)} → `:''}${IconUI.championLabel(q.champion)}</small>`:'<small class="item-owner">Unassigned</small>'}</div><div class="recipe">${q.slots.map((c,idx)=>`${idx?'<span class="plus">+</span>':''}${c.have?`<span class="componentpill have" title="${esc(byId[c.id].name)} reserved for this item">${icon(c.id)}<span aria-hidden="true">✓</span></span>`:`<button class="componentpill" data-action="gain" data-id="${c.id}" data-focus="slot-${q.uid}-${idx}" aria-label="Record one ${esc(byId[c.id].name)} received">${icon(c.id)}<span aria-hidden="true">+</span></button>`}`).join('')}</div>${btn('remove',q.uid,`Remove ${i.name}`,'×','remove')}</div><div class="qbottom">${btn('make',q.uid,i.special?`Record ${i.name} received; no components used`:`Mark ${i.name} made`,i.special?'✓ Received':ready?'✓ Ready · Mark made':'✓ Mark made',`make ${ready?'ready':''}`)}</div></article>`;}).join('')||`<div class="empty"><div class="emptyicon" aria-hidden="true">${done.length?'✓':'+'}</div><h3>${done.length?'Every build, checked off.':'No items queued yet'}</h3><p>${done.length?'Your completed items are tracked above.':'Choose a comp in Explore builds or paste an Academy team code.'}</p></div>`;
+ document.getElementById('queue').innerHTML=a.rows.map((q,n)=>{const i=byId[q.item],ready=i.recipe.length===2&&q.slots.every(c=>c.have);return `<article class="qcard" data-queue-uid="${q.uid}" aria-label="${esc(i.name)} · ${esc(q.champion||'Unassigned')}"><div class="qtop"><button class="queue-grip" aria-label="Reorder ${esc(i.name)}" aria-describedby="queue-drag-help" aria-pressed="false" data-focus="drag-${q.uid}">⠿</button>${icon(i.id)}<div class="itemtitle"><h3>${esc(i.name)}</h3>${q.champion?`<small class="item-owner">For ${q.earlyChampion&&q.earlyChampion!==q.champion?`${IconUI.championLabel(q.earlyChampion)} → `:''}${IconUI.championLabel(q.champion)}</small>`:'<small class="item-owner">Unassigned</small>'}</div><div class="recipe">${q.slots.map((c,idx)=>`${idx?'<span class="plus">+</span>':''}${c.have?`<span class="componentpill have" title="${esc(byId[c.id].name)} reserved for this item">${icon(c.id)}<span aria-hidden="true">✓</span></span>`:`<button class="componentpill" data-action="gain" data-id="${c.id}" data-focus="slot-${q.uid}-${idx}" aria-label="Record one ${esc(byId[c.id].name)} received">${icon(c.id)}<span aria-hidden="true">+</span></button>`}`).join('')}</div>${btn('remove',q.uid,`Remove ${i.name}`,'×','remove')}</div><div class="qbottom"></div></article>`;}).join('')||`<div class="empty"><div class="emptyicon" aria-hidden="true">${done.length?'✓':'+'}</div><h3>${done.length?'Every build, checked off.':'No items queued yet'}</h3><p>${done.length?'Your completed items are tracked above.':'Choose a comp in Explore builds or paste an Academy team code.'}</p></div>`;
  document.getElementById('completed').innerHTML=done.map(q=>`<div class="completeitem" role="listitem" title="${esc(byId[q.item].name)}${q.champion?' · '+esc(q.champion):''}" aria-label="${esc(byId[q.item].name)}${q.champion?' for '+esc(q.champion):''}">${icon(q.item)}${btn('restore',q.uid,`Restore ${byId[q.item].name}${q.champion?' for '+q.champion:''} to queue and return its tracked ingredients`,'Restore','quiet')}</div>`).join('');
  const needs=Object.entries(a.needs).sort(([x,v],[y,w])=>(Number(state.pins.includes(y))-Number(state.pins.includes(x)))||v.rank-w.rank||Academy.componentPreference(state,x)-Academy.componentPreference(state,y)||w.count-v.count||LootTracker.compare(state,x,y)||componentOrder.indexOf(x)-componentOrder.indexOf(y));
  document.getElementById('shopping').innerHTML=needs.map(([id,n])=>`<div class="need ${state.pins.includes(id)?'pinned':''}"><div class="needtop">${icon(id)}<div class="needname">${esc(byId[id].name)}<small title="${esc(n.items.join(', '))}">For ${esc(n.items[0])}${n.items.length>1?` +${n.items.length-1}`:''}</small></div><span class="needed" aria-label="${n.count} needed">×${n.count}</span></div><div class="needactions"><button class="pin ${state.pins.includes(id)?'active':''}" data-action="pin" data-id="${id}" data-focus="pin-${id}" aria-label="Prioritize ${esc(byId[id].name)}" aria-pressed="${state.pins.includes(id)}">${state.pins.includes(id)?'★':'☆'}</button>${btn('gain',id,`Record one ${byId[id].name} received`,'+ Got one','got')}</div></div>`).join('')||`<div class="shopempty" style="grid-column:1/-1"><b>${a.rows.some(q=>byId[q.item].special)?'No components left to chase.':a.rows.length?'You have the ingredients.':done.length?'All planned items made.':'Your shopping list starts here.'}</b>${a.rows.length?'Check off your items as you make them.':'Add a build to see which components to collect.'}</div>`;
@@ -2234,8 +2233,8 @@ function render(){
    const count=state.owned[c.id],label=esc(`${c.name}: ${count} in hand`);
    return `<span class="component-stock-item" role="img" aria-label="${label}" title="${label}">${icon(c.id)}<b aria-hidden="true">${count}</b></span>`;
  }).join('')||'<span class="component-stock-empty">None in hand</span>';
- document.getElementById('storage-warning').innerHTML=storageOK?'':'<p class="storagewarn">Browser storage is unavailable or could not be read. Keep this tab open and use Export backup to preserve your tracker.</p>';
- document.getElementById('saved').textContent=storageOK?'Saved in this browser · Export a backup before moving this file':'Session only · Changes may not survive closing this tab';
+ document.getElementById('storage-warning').innerHTML=storageOK?'':'<p class="storagewarn">Browser storage is unavailable. Changes are saved for this session.</p>';
+ document.getElementById('saved').textContent=storageOK?'Saved in this browser':'Session only · Changes may not survive closing this tab';
  if(focus) document.querySelector(`[data-focus="${CSS.escape(focus)}"]`)?.focus({preventScroll:true});
 }
 function save(){QueueOrder.ensure(state);try{localStorage.setItem(KEY,JSON.stringify(state));storageOK=true;}catch(e){storageOK=false;}}
@@ -2285,22 +2284,12 @@ function applyItemPivot(apply,message,onApplied){
  itemPivotConfirm.showModal();
 }
 document.addEventListener('click',e=>{const b=e.target.closest('[data-action]');if(!b||b.disabled)return;const {action,id}=b.dataset,q=state.queue.find(q=>q.uid===id);
- if(action==='help'){document.getElementById('help').showModal();return;}
- if(action==='close-help'){document.getElementById('help').close();return;}
- if(action==='reset'){componentToggle.setAttribute('aria-expanded','false');mutate(()=>state={queue:[],owned:{},pins:[]},'New game. Queue and bench cleared.');document.dispatchEvent(new Event('carousel-new-game'));return;}
+ if(action==='reset'){componentToggle.setAttribute('aria-expanded','false');document.dispatchEvent(new Event('carousel-new-game'));return;}
  if(action==='undo'){if(history.length){state=JSON.parse(history.pop());save();render();toast('Last change undone.');}return;}
  if(action==='gain'&&(state.owned[id]||0)<99)mutate(()=>LootTracker.gain(state,id,b.closest('#shopping')?'carousel':b.closest('#bench')?'loot':'other'),`${byId[id].name} collected.`);
  if(action==='lose'&&state.owned[id]>0)mutate(()=>LootTracker.remove(state,id),`${byId[id].name} removed from bench.`);
  if(action==='pin')mutate(()=>state.pins=state.pins.includes(id)?state.pins.filter(x=>x!==id):[...state.pins,id],`${byId[id].name} priority changed.`);
  if(action==='remove'&&q)mutate(()=>state.queue=state.queue.filter(x=>x.uid!==id),`${byId[q.item].name} removed. Undo to bring it back.`);
- if(action==='make'&&q&&!q.done){
-   const item=byId[q.item];
-   if(!Academy.canEquip(state,q.champion,q.item)){toast(q.champion+' has no room for this item.');return;}
-   const message=Tracker.canCraft(state.owned,item)
-     ? `${item.name} marked made.`
-     : `Received ${item.name}; loose components kept.`;
-   mutate(()=>OfflineTracker.markMade(state,q),message);
- }
  if(action==='restore'&&q&&q.done)mutate(()=>Tracker.restore(state,q),`${byId[q.item].name} returned to queue${Object.values(q.used||{}).some(Boolean)?'; recorded ingredients returned to bench':''}.`);
 });
 render();
@@ -2357,25 +2346,19 @@ render();
     }
     if(dialog.open)drawCandidates();
   };
-  document.querySelector('#help ol').insertAdjacentHTML('beforeend','<li>On a queued item, <b>Pivot</b> ranks alternatives by MetaTFT for assigned champions; unassigned items use similarity. <b>Plan instead</b> replaces its target; <b>Build instead</b> also consumes tracked ingredients. Undo reverses either action.</li>');
   render();
 })();
 
 /* Compact manual controls. Keyboard shortcuts and whole-item receipts. */
 (() => {
-  const PREF_KEY='carousel-offline-preferences-v1';let shortcuts=true,receiveQuery='',pendingImport=null;
-  try{shortcuts=JSON.parse(localStorage.getItem(PREF_KEY)||'{}').shortcuts!==false;}catch(e){}
-  const preferences=()=>{try{localStorage.setItem(PREF_KEY,JSON.stringify({shortcuts}));}catch(e){toast('Settings could not be saved in this browser.');}};
+  let receiveQuery='';
   mutate=function(fn,message='Tracker updated.') {history.push(JSON.stringify(state));if(history.length>40)history.shift();fn();save();render();toast(message);};
-  document.querySelector('.topright').insertAdjacentHTML('beforeend','<button id="settings-open" class="quiet">Data & keys</button>');
   const craft=document.createElement('div');craft.id='craft-strip';craft.className='craft-strip';craft.hidden=true;
   craft.innerHTML='<span class="craft-label">Craft now</span><div id="craft-options"></div>';
   document.querySelector('.queuehead').after(craft);
   document.querySelector('.queuehead').insertAdjacentHTML('beforeend','<button id="receive-open" class="receive-open" title="Record a completed item without using loose components">+ Received item</button>');
   const dialog=(id,html)=>{const d=document.createElement('dialog');d.id=id;d.innerHTML=html;document.body.append(d);return d;};
   const receive=dialog('receive-dialog','<div class="modal-heading"><h2 id="receive-title">Received a completed item</h2><button data-close="receive-dialog" aria-label="Close item chooser">×</button></div><p>Completes the next matching target without spending loose components.</p><label class="receive-holder">For <select id="receive-champion"><option value="">Auto · next matching target</option></select></label><label for="receive-search" class="visuallyhidden">Find an item</label><input id="receive-search" class="search" type="search" placeholder="Find an item…"><div id="receive-items" class="receive-items"></div>');receive.setAttribute('aria-labelledby','receive-title');const receiveHolderPicker=IconUI.picker(document.getElementById('receive-champion'),'champion','Received item holder');
-  const settings=dialog('settings-dialog','<div class="modal-heading"><h2 id="settings-title">Data & keys</h2><button data-close="settings-dialog" aria-label="Close settings">×</button></div><label class="shortcut-toggle"><input type="checkbox" id="shortcuts-enabled"> Enable component keyboard shortcuts</label><p><kbd>1</kbd>–<kbd>8</kbd> add · <kbd>Shift</kbd> + number removes.<br><kbd>Ctrl/Cmd</kbd> + <kbd>Z</kbd> undo.<br>Shortcuts pause while typing or using a dialog.</p><hr><p>Progress saves in this browser. Export a backup before moving this HTML file or switching browsers.</p><div class="backup-buttons"><button id="export-backup">Export backup</button><button id="import-open">Import backup</button></div>');settings.setAttribute('aria-labelledby','settings-title');
-  const imp=dialog('import-dialog','<div class="modal-heading"><h2 id="import-title">Import tracker backup</h2><button data-close="import-dialog" aria-label="Close backup import">×</button></div><p>Import saved inventory and targets. Paste TFT Academy codes anywhere on the page.</p><label for="backup-file">Backup file</label><input id="backup-file" type="file" accept=".json,application/json"><label for="backup-text">Or paste backup JSON</label><textarea id="backup-text" rows="4" spellcheck="false"></textarea><button id="review-import">Review backup</button><p id="import-feedback" role="status"></p><div id="import-confirm" hidden><p id="import-summary"></p><button id="apply-import" class="primary">Replace tracker</button></div>');imp.setAttribute('aria-labelledby','import-title');
   function drawCraft(){
     const options=OfflineTracker.craftOptions(state);craft.hidden=!options.length;
     document.getElementById('craft-options').innerHTML=options.map(q=>`<button class="craft-chip" data-craft="${q.uid}" data-focus="craft-${q.uid}" aria-label="Craft ${esc(byId[q.item].name)}${q.champion?' for '+esc(q.champion):''}">${icon(q.item)}<span class="craft-champion">${q.champion?IconUI.championLabel(q.champion):esc(byId[q.item].name)}</span></button>`).join('');
@@ -2397,44 +2380,15 @@ render();
       mutate(()=>{let q=state.queue.find(q=>q.item===id&&!q.done&&(!holder||q.champion===holder)&&Academy.canEquip(state,q.champion,id));if(!q){q={uid:crypto.randomUUID(),item:id,champion:holder};state.queue.push(q);}OfflineTracker.receive(state,q);},`Received ${byId[id].name}; loose components kept.`);receive.close();}
     const c=e.target.closest('[data-craft]');if(c){const q=state.queue.find(q=>q.uid===c.dataset.craft&&!q.done);if(q&&Academy.canEquip(state,q.champion,q.item)&&OfflineTracker.canCraft(state.owned,byId[q.item]))mutate(()=>Tracker.complete(state,q,byId[q.item]),`${byId[q.item].name} crafted.`);}
   });
-  document.getElementById('settings-open').addEventListener('click',()=>{document.getElementById('shortcuts-enabled').checked=shortcuts;settings.showModal();});
-  document.getElementById('shortcuts-enabled').addEventListener('change',e=>{shortcuts=e.target.checked;preferences();});
   document.addEventListener('keydown',e=>{
     if(e.defaultPrevented||e.repeat||e.isComposing||document.querySelector('dialog[open]')||['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName)||document.activeElement?.isContentEditable)return;
     if((e.ctrlKey||e.metaKey)&&!e.shiftKey&&!e.altKey&&e.key.toLowerCase()==='z'){e.preventDefault();document.getElementById('undo').click();return;}
-    if(e.ctrlKey||e.metaKey||e.altKey||!shortcuts)return;
+    if(e.ctrlKey||e.metaKey||e.altKey)return;
     const m=/^(?:Digit|Numpad)([1-8])$/.exec(e.code||'');if(!m)return;
     e.preventDefault();const id=componentOrder[Number(m[1])-1];
     if(e.shiftKey){if(state.owned[id]>0)mutate(()=>LootTracker.remove(state,id),`${byId[id].name} removed.`);}
     else if((state.owned[id]||0)<99)mutate(()=>LootTracker.gain(state,id,'loot'),`${byId[id].name} collected.`);
   });
-  document.getElementById('export-backup').addEventListener('click',()=>{
-    const backup=Backup.exportBackup(model,state,shortcuts);
-    const url=URL.createObjectURL(new Blob([backup],{type:'application/json'})),a=document.createElement('a');a.href=url;a.download='Carousel-backup-'+new Date().toISOString().slice(0,10)+'.json';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);toast('Backup download started.');
-  });
-  function resetImport(){pendingImport=null;document.getElementById('import-confirm').hidden=true;document.getElementById('import-feedback').textContent='';}
-  function review(text){resetImport();try{
-    pendingImport=Backup.reviewBackup(model,text);
-    const s=pendingImport.state;document.getElementById('import-summary').textContent=`Replace your tracker with ${s.queue.length} items and ${Object.values(s.owned).reduce((a,b)=>a+b,0)} loose components? Undo can restore your previous tracker.`;document.getElementById('import-confirm').hidden=false;
-  }catch(e){document.getElementById('import-feedback').textContent=e instanceof SyntaxError?'That is not valid backup JSON.':e.message;}}
-  document.getElementById('import-open').addEventListener('click',()=>{settings.close();resetImport();document.getElementById('backup-text').value='';document.getElementById('backup-file').value='';imp.showModal();});
-  document.getElementById('backup-text').addEventListener('input',resetImport);
-  document.getElementById('backup-file').addEventListener('change',async e=>{resetImport();const f=e.target.files?.[0];if(!f)return;try{if(f.size>Backup.maxBackupBytes)throw new Error('Choose a backup smaller than 5 MB.');const text=await f.text();document.getElementById('backup-text').value=text;review(text);}catch(err){document.getElementById('import-feedback').textContent=err.message;}});
-  document.getElementById('review-import').addEventListener('click',()=>review(document.getElementById('backup-text').value));
-  document.getElementById('apply-import').addEventListener('click',()=>{
-    if(!pendingImport)return;
-    const reviewed=pendingImport;
-    if(reviewed.academy){
-      Academy.live=false;
-      Academy.useSnapshot(reviewed.academy);
-      try{localStorage.setItem(Academy.cacheKey,JSON.stringify(reviewed.academy));}catch{}
-    }
-    if(typeof reviewed.shortcuts==='boolean')shortcuts=reviewed.shortcuts;
-    mutate(()=>state=reviewed.state,'Tracker backup imported.');
-    document.dispatchEvent(new Event('carousel-backup-imported'));
-    preferences();imp.close();pendingImport=null;
-  });
-  document.querySelector('#help ol').insertAdjacentHTML('beforeend','<li><b>Craft now</b> is a compact row of ready-item shortcuts. Click an icon to craft it immediately; the name underneath is its target champion.</li><li><b>Received item</b> records completed carousel/anvil items without spending loose components.</li><li>Use <b>1–8</b> to add components, <b>Shift + number</b> to remove, and <b>Ctrl/Cmd + Z</b> to undo. Keys are shown on the bench. Manage backups in <b>Data & keys</b>.</li>');
   render();
 })();
 
@@ -2450,7 +2404,8 @@ function academyTierBadges(guide,label=guide.tier){
 const AcademyUI=(() => {
   let intent=0,controller,checking=true,error='';
   const bar=document.createElement('div');bar.className='academy-bar';
-  bar.innerHTML='<a id="academy-tierlist" href="https://tftacademy.com/tierlist/comps" aria-haspopup="dialog">TFT Academy ↗</a><button id="refresh-live-data" class="quiet">Refresh live data</button><span id="academy-status" role="status"></span>';
+  document.querySelector('.footer').insertAdjacentHTML('beforeend','<button id="refresh-live-data" class="quiet">Refresh live data</button>');
+  bar.innerHTML='<a id="academy-tierlist" href="https://tftacademy.com/tierlist/comps" aria-haspopup="dialog">TFT Academy ↗</a><span id="academy-status" role="status"></span>';
   document.querySelector('.footer').before(bar);
   const warning=document.createElement('p');warning.id='live-data-warning';warning.className='live-data-warning';warning.setAttribute('role','alert');document.querySelector('.workspace').before(warning);
   const reference=document.createElement('details');reference.className='academy-reference';
@@ -2466,7 +2421,7 @@ const AcademyUI=(() => {
     const el=document.getElementById('academy-status');
     el.textContent='';
     document.getElementById('recipe-freshness').hidden=true;
-    bar.querySelector('#refresh-live-data').disabled=checking;
+    document.getElementById('refresh-live-data').disabled=checking;
     warning.hidden=true;
     const message=`Live data unavailable — showing saved Patch ${s.patch} data from ${date}. Recommendations may be wrong for the current patch.`;
     if(warning.textContent!==message)warning.textContent=message;
@@ -2553,11 +2508,9 @@ const AcademyUI=(() => {
     if(e.target.closest?.('#team-code')||!/^(?:01|02)[0-9a-f]*TFTSet\d+(?:_(?:Act2|Stage2_Revival))?$/i.test(text))return;
     e.preventDefault();void importCode(text);
   },true);
-  bar.querySelector('#refresh-live-data').addEventListener('click',()=>void refreshData(plannedSet()));
-  document.addEventListener('carousel-backup-imported',()=>void refreshData(plannedSet()));
-  document.addEventListener('carousel-new-game',()=>{intent++;feedback.textContent='';feedback.classList.remove('error');void refreshData();});
+  document.getElementById('refresh-live-data').addEventListener('click',()=>void refreshData(plannedSet()));
+  document.addEventListener('carousel-new-game',()=>{intent++;feedback.textContent='';feedback.classList.remove('error');controller?.abort();controller=null;checking=false;});
   document.addEventListener('click',e=>{if(e.target.closest('[data-action="undo"],#apply-import')){intent++;feedback.textContent='';feedback.classList.remove('error');}},true);
-  document.querySelector('#help ol').insertAdjacentHTML('beforeend','<li>Paste a TFT Academy team code anywhere with <b>Ctrl/Cmd + V</b>. Its final-board items immediately replace unfinished targets, ordered by Academy’s Item Priority list. Each listed item promotes one copy; component-only lists use the guide’s early-board items first, then favor recipes using its preferred components. Early holder → final holder appears on those cards. Loose components and completed items stay; matching completed items count toward the new build. Undo reverses the import.</li><li><b>New game</b> immediately clears targets, completed items, components, and pins. Live data is checked when you open Carousel, start a new game, paste a code or select <b>Refresh live data</b>. Saved tier lists remain available as stale reference during an outage.</li><li>Only exact champion matches are imported. If multiple guides use the same code, the highest-tier, most recently updated guide is used and shown in the heading.</li>');
   void refreshData(plannedSet());
   return {
     isChecking:()=>checking,
@@ -2588,7 +2541,7 @@ const AcademyUI=(() => {
     if(Array.isArray(saved))for(const entry of saved)MetaBuilds.cache(entry,'browser cache');
   }catch{}
   const status=document.createElement('span');status.id='meta-status';status.className='meta-status';document.querySelector('.academy-bar').append(status);
-  status.title='Requests go to api-hc.metatft.com. Data & keys shows last checks and errors. Academy remains the baseline.';
+  status.title='Requests go to api-hc.metatft.com. Academy remains the baseline.';
   const statusLink='<a href="https://www.metatft.com/units" target="_blank" rel="noopener noreferrer">MetaTFT supplement</a>';
   MetaBuilds.connection=name=>{
     const cached=MetaBuilds.find(name,true);
@@ -2685,17 +2638,12 @@ const AcademyUI=(() => {
     const name=byId[q.item].name;
     applyItemPivot(next=>PivotPlanner.replace(next,q.uid,choice.item.id,DATA.items,true),`${choice.item.name} built instead of ${name}.`);
   });
-  document.querySelector('#help ol').insertAdjacentHTML('beforeend','<li><b>Build instead</b> beneath a queued item offers a one-click, craftable pivot. MetaTFT suggestions rank three-item builds around your champion’s equipped items, then show the best craftable pivot. Only S/A builds with at least 100 games qualify. The three small icons show the full build; other unbuilt targets may differ. With no strong match, no pivot is suggested. Generic similarity is only used for items without an assigned champion. Undo restores the original item and ingredients.</li>');
   render();
 })();
 
 /* Compact champion reference and source-aware component entry. */
 (() => {
-  const note=document.createElement('details');note.className='loot-note';
-  note.innerHTML='<summary id="loot-summary">Loot-history tie-break</summary><p>Among equally urgent needs, prefer components already dropped more often from natural PvE loot. This is a historical bag heuristic, not verified current-set odds. Pins, queue order, Academy priorities and the number needed come first. It does not predict when another component will drop.</p><p>Bench + and 1–8 record PvE loot. Choose component anvils in Anvil choices; those record Other. “Got one” always records carousel. Anvils, augments, special components and recipe clicks do not count as natural drops. − corrects the source of the last loose copy; crafting keeps the drop history. Undo corrects any recent action.</p><label><input type="checkbox" id="loot-enabled"> Use loot history to break ties</label><div id="loot-counts"></div><p id="loot-coverage"></p></details>';
-  document.querySelector('.bench').append(note);
   document.querySelector('.shoppingfoot').textContent='Got one = carousel · ★ Pin to put first';
-  document.getElementById('loot-enabled').addEventListener('change',e=>mutate(()=>state.lootTieBreak=e.target.checked,'Carousel ordering updated.'));
   const makeDialog=(id,html)=>{const d=document.createElement('dialog');d.id=id;d.innerHTML=html;document.body.append(d);return d;};
   const reference=makeDialog('meta-reference','<div class="modal-heading"><h2 id="reference-title">MetaTFT · S/A item builds</h2><button data-close="meta-reference" aria-label="Close builds">×</button></div><div class="reference-controls"><label>Champion <select id="reference-champion"></select></label><label>Containing item <select id="reference-item"><option value="">Any item</option></select></label></div><div class="reference-options"><label><input type="checkbox" id="reference-equipped" checked> Match completed items</label><button id="reference-pivot">Pivot to an item…</button><button id="reference-site">Open MetaTFT here ↗</button></div><div id="reference-owned" class="reference-owned"></div><div class="reference-hint"><span>Green ✓ = completed on this champion</span><button id="reference-clear">Clear item filter</button></div><details class="reference-data"><summary id="reference-data-summary">Data details</summary><p id="reference-date" class="reference-date"></p></details><div class="reference-table-heading"><span>Build</span><span>Tier</span><span>Avg place</span><span>Games</span></div><div id="reference-results"></div>');
   reference.setAttribute('aria-labelledby','reference-title');
@@ -2767,10 +2715,6 @@ const AcademyUI=(() => {
       const b=document.createElement('button');b.className='queue-champion';b.dataset.championBuilds=q.champion;b.innerHTML=owner.innerHTML;b.setAttribute('aria-label',q.champion+' S/A builds');b.setAttribute('aria-haspopup','dialog');b.setAttribute('aria-expanded','false');owner.replaceChildren(b);
     }
     const h=state.lootHistory;
-    document.getElementById('loot-enabled').checked=state.lootTieBreak!==false;document.getElementById('loot-enabled').disabled=!h.complete;
-    document.getElementById('loot-summary').textContent='Loot-history tie-break · '+(!h.complete?'unavailable':state.lootTieBreak===false?'off':'estimate');
-    document.getElementById('loot-coverage').textContent=h.complete?'Tracks natural PvE components from the start of this game.':'This game predates source tracking. Start a new game for a complete history; current inventory is preserved.';
-    document.getElementById('loot-counts').innerHTML='<span>Natural drops</span>'+componentOrder.slice(0,8).map(id=>`<span title="${esc(byId[id].name)}" aria-label="${esc(byId[id].name)}: ${h.counts[id]||0} natural drops">${icon(id)} ×${h.counts[id]||0}</span>`).join('');
     for(const el of document.querySelectorAll('#shopping .need')){const id=el.querySelector('[data-action="gain"]')?.dataset.id;if(!id)continue;el.querySelector('[data-action="gain"]').setAttribute('aria-label','Got one '+byId[id].name+' from carousel');if(h.complete&&state.lootTieBreak!==false&&(h.counts[id]||0)>0)el.querySelector('.needname').insertAdjacentHTML('beforeend',`<small class="loot-history-label">${h.counts[id]} prior PvE drop${h.counts[id]===1?'':'s'} · tie-break only</small>`);}
     if(reference.open){
       if(lastSnapshot!==Academy.snapshot)champions();
@@ -2787,8 +2731,6 @@ const AcademyUI=(() => {
   overview.innerHTML='<section class="board-panel panel" aria-label="Final board"><div class="board-heading"><span id="board-source-status" class="source-notice"></span><a id="board-source" target="_blank" rel="noopener noreferrer">Academy original ↗</a></div><div id="position-board"></div><div class="board-legend"><span>○ Planned</span><span>◐ Components ready</span><span>✓ Completed</span><span>↔ Adjusted plan</span></div><div id="board-extras"></div></section><section class="tips-panel panel"><div class="tips-heading"><h2>Academy tips</h2></div><div id="academy-tips"></div></section>';
   const origin=document.createElement('div');origin.className='academy-order';origin.innerHTML='<button id="restore-academy" class="quiet">Reset targets to Academy</button>';overview.prepend(origin);origin.prepend(document.getElementById('academy-priority'));
   document.getElementById('restore-academy').addEventListener('click',()=>mutate(()=>PlanAdvisor.restoreAcademy(state),'Academy targets restored. Inventory kept.'));
-  const diagnostics=document.createElement('details');diagnostics.className='data-diagnostics';diagnostics.innerHTML='<summary>MetaTFT connection details</summary><p>Live checks run for assigned champions after a verified refresh, on focus, and while this tab is visible. Stats can guide pivots for 15 minutes. A failed check makes prior stats stale reference.</p><p>Host: <code>api-hc.metatft.com</code><br>Endpoints: <code>unit_detail_overall</code> and <code>unit_detail_items</code>. Filters: ranked, Platinum+, current patch, last 3 days, three-item builds. No API key.</p><div id="meta-diagnostics"></div>';
-  document.getElementById('settings-dialog').append(diagnostics);
   if(state.activeComp&&!state.activeComp.guide){const g=Academy.guide(state);if(g){state.activeComp.guide=Academy.cleanGuide(g);save();}}
   let assignmentUid='';
   const assign=document.createElement('dialog');assign.id='assign-holder';assign.innerHTML='<div class="modal-heading"><h2 id="holder-title">Item holder</h2><button data-close="assign-holder" aria-label="Close holder chooser">×</button></div><p>Assign this completed item so the board and suggestions use it.</p><label>Champion <select id="holder-select"></select></label><button id="holder-save">Assign item</button>';document.body.append(assign);
@@ -2833,7 +2775,6 @@ const AcademyUI=(() => {
   }
 
   function drawConnections(){
-    document.getElementById('meta-diagnostics').innerHTML=MetaBuilds.connections().map(s=>`<p><b>${IconUI.championLabel(Academy.snapshot.champions.find(c=>c.apiName===s.unit)?.name||s.unit)}</b> · ${esc(s.source||'no data')} · checked ${new Date(s.checked).toLocaleTimeString()}${s.error?`<br><span class="connection-error">${esc(s.error)} · saved stats are reference only</span>`:''}</p>`).join('')||'<p>No requests yet. Import a comp or choose a champion in S/A item builds.</p>';
   }
   overview.addEventListener('click',e=>{
     const target=e.target.closest('[data-board-target]');if(target)PivotDialog.open(target.dataset.boardTarget);
@@ -2842,7 +2783,6 @@ const AcademyUI=(() => {
     for(const tile of document.querySelectorAll('#completed .completeitem')){const uid=tile.querySelector('[data-action="restore"]')?.dataset.id,img=tile.querySelector('img');if(!uid||!img)continue;const button=document.createElement('button');button.className='completed-holder';button.dataset.assignHolder=uid;const q=state.queue.find(q=>q.uid===uid);button.setAttribute('aria-label',`Assign ${byId[q.item].name}; holder: ${Academy.equipment(state).get(uid)||'unassigned'}`);img.before(button);button.append(img);}
   };
   document.addEventListener('carousel-meta-updated',()=>{renderBoard();drawConnections();});
-  document.querySelector('#help ol').insertAdjacentHTML('beforeend','<li><b>Academy is the baseline.</b> The board uses its positioning and target stars; item slots reflect your tracked plan. Dim items are planned, amber items have reserved components, and checked items are completed. Click a planned board item to choose a pivot.</li><li><b>Assign completed items</b> with the holder selector when receiving an item, or by clicking its completed icon. MetaTFT can then propose a compatible S/A combination for the remaining slots. Use the champion’s S/A builds dialog to pivot remaining targets; inventory stays intact. Undo reverses the change. Reset targets to Academy restores the baseline around existing inventory.</li>');
   render();
 })();
 
@@ -3048,7 +2988,6 @@ const DialogDismiss = {
   document.addEventListener('carousel-meta-updated',draw);
   document.addEventListener('click',e=>{const b=e.target.closest('[data-pivot-item]:not([data-pivot-kind])');if(b)PivotDialog.open(b.dataset.pivotItem);});
   const previous=render;render=function(){const focus=document.activeElement?.dataset.focus;previous();draw();if(focus?.startsWith('unit-'))document.querySelector('[data-focus="'+CSS.escape(focus)+'"]')?.focus();for(const card of document.querySelectorAll('#queue .qcard')){const uid=card.querySelector('[data-action="remove"]')?.dataset.id,img=card.querySelector('.qtop > .icon');if(!uid||!img)continue;const b=document.createElement('button');b.className='queue-item-pivot';b.dataset.pivotItem=uid;b.setAttribute('aria-label','Pivot '+byId[state.queue.find(q=>q.uid===uid).item].name);b.setAttribute('aria-haspopup','dialog');img.before(b);b.append(img);}};
-  document.querySelector('#help ol').insertAdjacentHTML('beforeend','<li><b>Explore builds:</b> type a champion name and Enter, then set its stars. Record your first augment and any completed items using the owned-item search or Browse all. Standard items, emblems, radiants, artifacts and other items are supported; click once per owned copy. Effective score combines your fit and a bonus for the Academy tier. Unbuilt wishlist items do not count. Suggestions update from your board and inventory. Aim here loads an Academy guide and preserves everything recorded. Radiants cover the corresponding normal-item targets. Other special-item carrier suggestions do not assign equipment automatically. Explore builds can be reopened from your plan. New game clears board, augment and inventory; Undo restores them.</li><li>Click an unfinished item icon on the board or queue to pivot. Click outside any dialog to close it.</li>');
   render();
 })();
 
@@ -3064,7 +3003,6 @@ const DecisionUI = (()=>{
   const intent=document.createElement('div');intent.id='reference-intents';intent.className='reference-owned';document.getElementById('reference-owned').after(intent);
   document.querySelector('.shoppingintro').textContent='×N = still missing from your queue, after your bench. Planned needs first.';
   document.querySelector('.shoppingfoot').textContent='★ Pin within planned needs or alternatives. Got one records a carousel pick.';
-  document.querySelector('.loot-note p').textContent='A historical bag heuristic, not verified current-set odds. Used only after equally useful component choices and pins. It does not predict when another component will drop.';
   function signature(){
     const names=[...new Set([...state.queue.map(q=>q.champion),...Academy.snapshot.guides.map(g=>Academy.snapshot.champions.find(c=>c.apiName===g.mainChampion?.apiName)?.name)].filter(Boolean))];
     return JSON.stringify(state)+'|'+Academy.revision+'|'+Academy.live+'|'+Academy.snapshot.sourceUpdated+'|'+names.map(n=>{const d=MetaBuilds.dataFor({champion:n});return (d?.updated||0)+':'+(d?.fetchedAt||0);}).join(',');
@@ -3074,7 +3012,7 @@ const DecisionUI = (()=>{
   function drawPlan(){
     const result=get().craft,crafts=result.actions.flatMap(a=>a.crafts.map(id=>({id,champion:a.choice.champion,source:a.choice.source})));
     suggestion.hidden=!crafts.length;
-    suggestion.innerHTML=crafts.length?'<span class="decision-label">'+(state.tempo==='urgent'?'Strength now':'Good together')+'</span><div class="bench-plan-items">'+crafts.map(c=>`<span class="bench-plan-item">${compactItem(c.id)}<small>${c.champion?IconUI.championLabel(c.champion):esc(byId[c.id].name)}</small></span>`).join('')+'</div><button id="craft-plan" class="quiet">Mark made'+(crafts.length>1?' · '+crafts.length:'')+'</button>':'';
+    suggestion.innerHTML=crafts.length?'<span class="decision-label">'+(state.tempo==='urgent'?'Strength now':'Good together')+'</span><div class="bench-plan-items">'+crafts.map(c=>`<span class="bench-plan-item">${compactItem(c.id)}<small>${c.champion?IconUI.championLabel(c.champion):esc(byId[c.id].name)}</small></span>`).join('')+'</div>':'';
     // Inline suggestions are derived from the same compatible batch, rather
     // than independently proposing mutually exclusive replacement items.
     document.querySelectorAll('.inline-pivot').forEach(el=>el.remove());
@@ -3122,7 +3060,6 @@ const DecisionUI = (()=>{
   document.getElementById('champion-pivot-search').addEventListener('input',e=>{pivotQuery=e.target.value;drawPivot();});
   document.addEventListener('click',e=>{
     let b=e.target.closest('[data-tempo]');if(b)mutate(()=>state.tempo=b.dataset.tempo,b.dataset.tempo==='urgent'?'Prioritizing useful crafts now.':'Balanced planning.');
-    b=e.target.closest('#craft-plan');if(b){const result=get().craft;if(result.actions.length)applyItemPivot(next=>DecisionPlanner.execute(next,result),'Items recorded. Remaining targets updated; Undo restores the whole change.');}
     b=e.target.closest('[data-batch-champion]');if(b){const action=get().craft.actions.find(a=>a.choice.champion===b.dataset.batchChampion);if(action)applyItemPivot(next=>DecisionPlanner.execute(next,{actions:[action]}),'Pivot crafted and remaining targets adjusted.');}
     b=e.target.closest('[data-plan-pivot],[data-build-pivot],[data-owned-pivot]');if(b){
       const id=b.dataset.planPivot||b.dataset.buildPivot||b.dataset.ownedPivot,mode=b.dataset.buildPivot?'craft':b.dataset.ownedPivot?'owned':'plan';
@@ -3136,8 +3073,6 @@ const DecisionUI = (()=>{
   const oldRender=render;render=function(){oldRender();draw();};
   document.addEventListener('carousel-meta-updated',()=>{cacheKey='';draw();});
   document.addEventListener('carousel-new-game',()=>{pivot.close();cacheKey='';draw();});
-  document.querySelector('#help ol').insertAdjacentHTML('beforeend','<li><b>Balanced / Need strength now:</b> one optional preference. Both compare compatible crafts across your whole bench. Strength now tolerates more deviation from Academy for immediate crafts. These are fit estimates, not win probabilities. Suggestions never rewrite your queue until you use a build/pivot action.</li><li><b>Good together:</b> a bounded search of Academy targets and supported MetaTFT S/A combinations. Mark made records the entire displayed combination and spends components once. Undo reverses the transaction. Manual Craft now shortcuts remain available.</li><li><b>Champion pivot:</b> open S/A builds from a champion, then Pivot to an item. Plan pivot preserves equipment and replaces unfinished targets with a compatible S/A combination. Build now also spends the recipe; Use owned assigns an unassigned completed copy. A pivot target stays locked until built, removed, or released.</li><li><b>Anvil choices:</b> scan ranked icons and record only the item selected. Holder names are suggestions; an exact queued target is completed, otherwise the item remains unassigned. Component anvils follow the carousel ranking and record Other automatically. Browse the full list or compare only your offers; entering offers does not add inventory.</li>');
-  for(const li of document.querySelectorAll('#help li'))if(li.textContent.startsWith('Build instead'))li.textContent='Build & adjust beneath a queued champion shows a compatible S/A pivot from the whole-bench plan. It updates that champion’s unfinished targets together. Completed items stay; Undo restores the transaction.';
   render();return {openPivot,refresh:draw,get};
 })();
 
@@ -3239,7 +3174,6 @@ const AugmentUI=(()=>{
   const previous=render;render=function(){previous();contextKey='';draw();};
   document.addEventListener('carousel-new-game',()=>{modal.close();query='';variants=null;input.value='';contextKey='';drawSelected();});
   document.addEventListener('carousel-meta-updated',()=>{contextKey='';draw();});
-  document.querySelector('#help ol').insertAdjacentHTML('beforeend','<li><b>Augment choices:</b> type a few letters and Enter for each of the three offers. Entry advances automatically. The round defaults to your next unrecorded augment; change it if needed. Took this records the selected augment, keeps your inventory untouched and updates comp fit. Enter reroll replaces only that offer after you reroll in game. Reroll guidance is conditional; the app does not know the replacement pool or rerolls left.</li>');
   drawSelected();return {open,refresh:draw};
 })();
 
@@ -3325,7 +3259,6 @@ const AnvilUI=(()=>{
   const previous=render;render=function(){previous();if(modal.open)draw(true);};
   document.addEventListener('carousel-meta-updated',()=>{if(modal.open)draw(true);});
   document.addEventListener('carousel-new-game',()=>{modal.close();offers={};mode='browse';setQuery();});
-  document.querySelector('#help ol').insertAdjacentHTML('beforeend','<li><b>Anvil offers:</b> keep the full priority list, or switch to My offers. Type a few letters and Enter for each option; the chosen offers are ranked automatically. Component anvils also use the displayed 1–8 keys (Shift removes an offer). These keys only enter offers inside that dialog. Took this adds exactly one selected item; component anvils are recorded as Other, not PvE. Closing and reopening keeps unfinished offers; taking an item clears them.</li><li><b>Carousel counts:</b> ×N is the number still missing from your current queue after using your loose bench components. Planned needs rank before alternatives. Pivot item means a component supports a suggested alternative build; Not needed means no current queue shortage or supported pivot. Pins move components within these priority groups. The single item icon shows the highest-priority planned target, or the top compatible pivot when there is no planned need. Completed copies and loose components are already accounted for.</li>');
   return {open,refresh:()=>draw(true)};
 })();
 
@@ -3504,65 +3437,10 @@ const AnvilUI=(()=>{
 /* One header, compact controls, and pointer/keyboard sorting without inventory edits. */
 (()=>{
   const top=document.querySelector('.topright'),actions=document.querySelector('.actions');
-  const help=top.querySelector('[data-action="help"]'),settings=document.getElementById('settings-open');
-  const menu=document.createElement('details');menu.id='utility-menu';menu.className='utility-menu';
-  menu.innerHTML='<summary aria-label="More options" title="More options">⋯</summary><div class="utility-options"></div>';
-  const options=menu.querySelector('.utility-options');
   const newGame=actions.querySelector('[data-action="reset"]');
-  const shortcut=(name, run)=>{
-    const button=document.createElement('button');
-    button.type='button';
-    button.textContent=name;
-    button.addEventListener('click',()=>{
-      menu.open=false;
-      run();
-    });
-    return button;
-  };
-  const markMade=shortcut('Mark made',()=>document.querySelector('#queue button[data-action="make"]')?.click());
-  const runChecks=shortcut('Run checks',()=>document.getElementById('refresh-live-data').click());
-  const resetDialog=document.createElement('dialog');
-  resetDialog.id='reset-carousel-data';
-  resetDialog.setAttribute('aria-labelledby','reset-carousel-title');
-  resetDialog.innerHTML='<h2 id="reset-carousel-title">Reset all saved data?</h2><p>This clears your Carousel tracker, settings and cached data in this browser.</p><form method="dialog" class="dialogactions"><button value="cancel" autofocus>Cancel</button><button value="reset">Reset saved data</button></form>';
-  document.body.append(resetDialog);
-  resetDialog.addEventListener('close',()=>{
-    if(resetDialog.returnValue!=='reset')return;
-    try {
-      for(const key of [KEY, Academy.cacheKey, 'carousel-offline-preferences-v1', 'carousel-metatft-v2']) {
-        localStorage.removeItem(key);
-      }
-    } catch {
-      toast('Saved data could not be cleared in this browser.');
-      return;
-    }
-    location.reload();
-  });
-  options.append(
-    markMade,
-    shortcut('Save a backup',()=>document.getElementById('export-backup').click()),
-    shortcut('Restore a backup',()=>document.getElementById('import-open').click()),
-    shortcut('Paste a comp',()=>AcademyUI.openImport()),
-    newGame,
-    shortcut('Reset all saved data',()=>{
-      resetDialog.returnValue='';
-      resetDialog.showModal();
-    }),
-    runChecks,
-    shortcut('Diagnostics',()=>location.assign('/status')),
-    help,
-    settings
-  );
-  actions.append(menu);
+  newGame.classList.add('primary');
   top.append(actions);
   document.querySelector('.pagehead').remove();
-  menu.querySelector('summary').addEventListener('click',()=>{
-    markMade.disabled=!document.querySelector('#queue button[data-action="make"]');
-    runChecks.disabled=AcademyUI.isChecking();
-  });
-  menu.addEventListener('click',e=>{if(e.target.closest('button'))menu.open=false;});
-  document.addEventListener('click',e=>{if(!menu.contains(e.target))menu.removeAttribute('open');});
-  document.addEventListener('keydown',e=>{if(e.key==='Escape'&&menu.open){menu.removeAttribute('open');menu.querySelector('summary').focus();}});
   document.getElementById('academy-tierlist').addEventListener('click',e=>{e.preventDefault();MetaReference.openPage('https://tftacademy.com/tierlist/comps','TFT Academy tierlist');});
   const reset=document.createElement('button');reset.id='reset-queue-order';reset.className='quiet';reset.textContent='Reset order';reset.title='Restore recommended order; keep current targets and inventory';
   document.querySelector('.queuehead').insertBefore(reset,document.getElementById('receive-open'));

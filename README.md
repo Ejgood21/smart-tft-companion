@@ -5,17 +5,17 @@ A standalone Windows companion that reads your Teamfight Tactics HUD, augment of
 ## Test in a ranked match on Windows
 
 1. On the PR for the build you are testing, open the successful **Windows executable** run for its head commit. Download **Smart TFT Companion Windows x64**, unzip it, and double-click `smart-tft-companion.exe` once a ranked match is running. Select the **TFT game window** in the Windows picker. [Local Carousel view](http://127.0.0.1:8765/)
-2. Open **Explore builds**. Its ranked cards show the same fit details and **Aim here** action as Carousel. Click a card to pin its guide. Then use **Paste a comp** in **More options**, or press **Ctrl+V** while focused on the page, to switch to a current TFT Academy team code. The queue, selected guide, and Final board should switch together. Invalid codes leave the current plan intact.
+2. Open **Explore builds**. Its ranked cards show the same fit details and **Aim here** action as Carousel. Click a card to pin its guide. Then press **Ctrl+V** while focused on the page to switch to a current TFT Academy team code. The queue, selected guide, and Final board should switch together. Invalid codes leave the current plan intact.
 3. Compare the five corner badges. Gold, HP, Level, Round, and XP should agree with the game HUD when readable. Unknown values are `?`. Compare the Final board with Academy, including hex positions, stars, planned items, and the unplaced units list.
-4. Check **Components** against your loose item tray. Use its **+** and **−** controls to enter a count. **Entered** marks the count you supplied. Use **Use capture** to return that component to the detected count. To record an equipped item, use **Mark made** in its queue card or **+ Received item** and choose its holder. A manual count must affect crafting and carousel priorities. A completed item should move to **Completed** and appear on its assigned holder.
+4. Check **Components** against your loose item tray. Use its **+** and **−** controls to enter a count. **Entered** marks the count you supplied. Use **Use capture** to return that component to the detected count. To record an equipped item, use **+ Received item** and choose its holder. A manual count must affect crafting and carousel priorities. A completed item should move to **Completed** and appear on its assigned holder.
 5. Reroll the shop in game. Compare the five names and prices, then check green **BUY** flags against the pinned lineup and your gold. At **2-1**, compare all three offers in the **Augment choices** popup. Reroll an offer in TFT and check that the new name and verdict appear without input in the companion. At carousel, follow the highlighted pick and its map position.
-6. For a side-by-side trust test, open **More options** → **Diagnostics** → **Side-by-side inputs** and choose **Freeze inputs**. Compare both apps with the same guide, components, completed items, and held augments. Keep any manually entered champions consistent across both views. Visible shop offers are recorded separately from owned champions.
+6. For a side-by-side trust test, open [the direct status URL](http://127.0.0.1:8765/status) and expand **Side-by-side inputs** and choose **Freeze inputs**. Compare both apps with the same guide, components, completed items, and held augments. Keep any manually entered champions consistent across both views. Visible shop offers are recorded separately from owned champions.
 
 ### Follow the Academy desktop pin
 
 1. Pin a comp in the TFTAcademy desktop app. Leave its name and **All Comps** button visible over the game. In the companion's Windows picker, select the **monitor** that shows TFT. A game-window capture excludes the desktop overlay.
 2. Check that the companion loads the same comp, Build Queue, and Final board. Change the pin in Academy and check that the companion follows. Briefly hiding the overlay should leave the current plan in place.
-3. Pick a comp in the companion or paste a team code. Changes in Academy should leave that choice in place. **More options** → **New game** enables following again. If the comp is missing, check **Academy Overlay** under **Diagnostics**.
+3. Pick a comp in the companion or paste a team code. Changes in Academy should leave that choice in place. **New game** enables following again. If the comp is missing, check **Academy Overlay** at the direct status URL.
 
 ### Check items on your board
 
@@ -23,7 +23,7 @@ A standalone Windows companion that reads your Teamfight Tactics HUD, augment of
 2. Leave a loose component that completes one of the equipped components. Check **Game decisions** for **Finish on board** and confirm the carousel priority updates. Change a component count manually or record a completed item and confirm that the entered value takes precedence. **Use capture** returns that item to the captured count.
 3. Scout an opponent with different items, return home, then watch the transition to combat. The last confirmed board counts should stay visible. The opponent’s items should never appear, and an expired board read should stop driving craft suggestions. Repeat when another player appears on your board. The next clear planning round should pick up any changes.
 4. Repeat later in the match, including around **4-6**. Equip another completed item, then spend or move a loose component. After two clear home planning frames, check that **Completed** counts both loose and equipped completed items and **Components** drops the old loose count. **Mark made** is a manual action.
-5. For a missed read, open **More options** → **Diagnostics** → **Capture and OCR diagnostics**. Copy **ITEM BENCH**, **BOARD ITEMS**, and **RECENT INVENTORY CHANGES**, or download the linked diagnostics JSON. Note the round, resolution, and HUD scale. Use manual entry while a board read is unavailable.
+5. For a missed read, open [the direct status URL](http://127.0.0.1:8765/status) and expand **Capture and OCR diagnostics**. Copy **ITEM BENCH**, **BOARD ITEMS**, and **RECENT INVENTORY CHANGES**, or download the linked diagnostics JSON. Note the round, resolution, and HUD scale. Use manual entry while a board read is unavailable.
 
 ### Check the carousel and equipped counts
 
@@ -54,3 +54,5 @@ To run a specific screenshot through the normal feed, start the app with `python
 The browser parity check uses Playwright and Chromium. Run `PYTHONPATH=. python tests/check_main_browser.py` after installing them. Regenerate the bundled v1 view with `python scripts/sync_carousel.py /path/to/gaming-hub` from the revision recorded in the generated files. To regenerate the ranking reference, run `node tests/check_v1_ranking.cjs /path/to/gaming-hub`.
 
 Slice 1’s retired local API implementation remains on the `slice-1/live-client-data-feed` branch. [Closed Slice 1 PR](https://github.com/Ejgood21/smart-tft-companion/pull/1)
+
+Use **New game** in the header between matches. It clears tracker and capture data, starts a fresh catalogue check, and opens the capture picker if the previous capture has ended.

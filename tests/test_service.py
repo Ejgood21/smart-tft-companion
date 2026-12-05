@@ -1,10 +1,13 @@
 from http.client import HTTPConnection
 import json
-from threading import Thread
+from threading import Event, Thread
 from time import perf_counter
 import unittest
 
 from carousel_fixture import carousel_catalog
+from companion.augment_capture import OfferReading
+from companion.board_items import BoardReading
+from companion.carousel_advice import Candidate, CarouselReading
 from companion.item_bench import BenchReading
 from companion.live_data import LiveCatalog
 from companion.service import Feed, make_server
@@ -66,6 +69,56 @@ class FeedServerTests(unittest.TestCase):
         self.feed.set_capture("declined")
         state = json.loads(self.request()[2])
         self.assertEqual((state["status"], state["capture"], state["game"]), ("idle", "declined", None))
+
+    def test_new_game_rejects_in_flight_frames_and_refreshes_catalog(self):
+        live = carousel_catalog()
+        refreshed, proceed = Event(), Event()
+        source = LiveCatalog(lambda: live)
+        source.refresh()
+
+        def reload_catalog():
+            refreshed.set()
+            proceed.wait(2)
+            return live
+
+        source._load = reload_catalog
+        self.addCleanup(proceed.set)
+        self.feed._catalog = source
+        self.feed.set_capture("capturing")
+        rod = "DA_Component_NeedlesslyLargeRod"
+        item = "DA_RabadonsDeathcap"
+        self.assertTrue(self.feed.set_plan({"id": "fast", "match": 0, "components": {rod: 2}, "queue": [], "completed": [item]}))
+        stamp = perf_counter()
+        self.feed.frame_received((3440, 1440), stamp)
+        bench = BenchReading(live.patch, ((rod, 2),), .99, 0)
+        board = BoardReading(live.patch, ((item, 1),), .99)
+        shop = ShopReading(live.patch, (ShopSlot(live.champions[0], .99),))
+        offer = OfferReading("3-2", live.patch, ("trade", "level", "gold"))
+        carousel = CarouselReading(live.patch, "3-4", (Candidate(rod, None, .4, .5),))
+        self.feed.update(READINGS, stamp, {"itemBench": {"agreement": "Confirmed"}}, offer=offer,
+                         bench=bench, board=board, shop=shop, carousel=carousel, held=(live.patch, (("2-1", "trade"),)))
+        self.assertEqual(self.request("POST", "/new-game")[0], 403)
+        origin = {"Origin": f"http://127.0.0.1:{self.server.server_port}"}
+        self.assertEqual(json.loads(self.request("POST", "/new-game", origin)[2]), {"match": 1})
+        self.assertTrue(refreshed.wait(1))
+        self.feed.update(READINGS, stamp, bench=bench, board=board, offer=offer, shop=shop, carousel=carousel)
+        cleared = self.feed.read()
+        self.assertIsNone(cleared["game"])
+        self.assertTrue(all(row["lastKnown"] is None for row in cleared["fields"].values()))
+        self.assertEqual(cleared["pin"], {"id": None, "source": None})
+        self.assertFalse(cleared["augment"]["popup"]["open"])
+        self.assertEqual(cleared["augment"]["dataStatus"], "loading")
+        self.assertEqual(cleared["inventory"]["itemTotals"], [])
+        self.assertEqual(cleared["inventory"]["entered"], {})
+        self.assertEqual(cleared["inventory"]["completed"], [])
+        self.assertEqual(cleared["inputs"]["held"], [])
+        self.assertFalse(self.feed._seen_offers)
+        self.assertEqual(cleared["carousel"]["candidates"], [])
+        self.assertIsNone(self.feed.diagnostics()["lastAttempt"])
+        self.assertEqual(self.feed.diagnostics()["itemHistory"], [])
+        self.assertEqual(self.feed.diagnostics()["framesReceived"], 0)
+        self.feed.update({**READINGS, "gold": Reading(5, .98), "stage": Reading("1-2", .98)}, perf_counter())
+        self.assertEqual(self.feed.read()["game"]["gold"], 5)
 
     def test_snapshot_expires_even_if_the_capture_thread_stops(self):
         from unittest.mock import patch

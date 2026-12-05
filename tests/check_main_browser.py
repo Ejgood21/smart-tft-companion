@@ -114,18 +114,21 @@ def main():
             page.wait_for_function("""() => JSON.parse(localStorage.getItem('carousel-metatft-v2') || '[]')
               .some(row => row.unit === 'DA_19_Ahri' && row.patch === '19.1b' && row.builds.length)""")
 
-            # Exercise the original paste dialog and both exact encodings.
-            page.locator("#utility-menu summary").click()
-            page.get_by_role("button", name="Paste a comp", exact=True).filter(visible=True).click()
-            page.locator("#team-code").fill(PARITY["codes"]["loop01"].replace("TFTSet18", "TFTSet19"))
-            page.locator("#team-code-dialog button[type=submit]").click()
+            for name in ("Export backup", "Import backup", "Import a game", "Mark made", "Reset all saved data",
+                         "Run checks", "How it works", "Data & keys", "Diagnostics"):
+                expect(page.get_by_role("button", name=name, exact=True)).to_have_count(0)
+            expect(page.locator('a[href="/status"], #settings-dialog, #help, #utility-menu')).to_have_count(0)
+            expect(page.get_by_role("button", name="New game", exact=True)).to_be_visible()
+            expect(page.locator(".footer #refresh-live-data")).to_be_visible()
+            paste = """code => {
+              const data = new DataTransfer();
+              data.setData('text/plain', code);
+              document.body.dispatchEvent(new ClipboardEvent('paste', {clipboardData:data, bubbles:true, cancelable:true}));
+            }"""
+            page.evaluate(paste, PARITY["codes"]["loop01"].replace("TFTSet18", "TFTSet19"))
             expect(page.locator("#app-title")).to_have_text("Moon Reroll")
             expect(page.locator("#position-board .board-stars").last).to_have_text("★★★")
-            page.evaluate("""code => {
-              const data = new DataTransfer();
-              data.setData("text/plain", code);
-              document.body.dispatchEvent(new ClipboardEvent("paste", {clipboardData:data, bubbles:true, cancelable:true}));
-            }""", PARITY["codes"]["fast02"].replace("TFTSet18", "TFTSet19"))
+            page.evaluate(paste, PARITY["codes"]["fast02"].replace("TFTSet18", "TFTSet19"))
             expect(page.locator("#app-title")).to_have_text("High Tower Fast 9")
 
             rod = page.locator("#bench .benchitem").filter(has=page.locator('[data-id="NeedlesslyLargeRod"]'))
@@ -141,7 +144,8 @@ def main():
             }""")
             expect(rod.locator("output")).to_have_text("3")
             expect(page.locator("#queue .qcard h3").first).to_have_text("Rabadon's Deathcap")
-            page.locator('#queue [data-action="make"]').first.click()
+            expect(page.locator('#queue [data-action="make"]')).to_have_count(0)
+            page.get_by_role("button", name="Craft Rabadon's Deathcap for Ahri").click()
             expect(page.locator("#completed-strip")).to_be_visible()
             expect(rod.locator("output")).to_have_text("1")
             page.wait_for_function("""async () => {
@@ -242,8 +246,7 @@ def main():
             expect(page.get_by_text("Don’t take this one", exact=True)).to_have_count(0)
             expect(page.locator("#captured-augment-verdict")).to_have_text("Hold off until the offers are clear")
             page.get_by_role("button", name="Close captured augment choices").click()
-            page.locator("#utility-menu summary").click()
-            page.get_by_role("button", name="Diagnostics", exact=True).click()
+            page.goto(base + "/status")
             expect(page.locator("summary", has_text="Capture and OCR diagnostics")).to_be_visible()
             assert not errors, errors
 
@@ -283,12 +286,14 @@ def main():
             assert feed.read()["pin"] == {"id": "fast", "source": "manual"}
             expect(title).to_have_text("High Tower Fast 9")
 
-            overlay_page.locator("#utility-menu summary").click()
             overlay_page.get_by_role("button", name="New game", exact=True).click()
             overlay_page.wait_for_function("""async () => {
-              const {pin} = await (await fetch('/state')).json();
-              return pin.id === null && pin.source === null;
+              const state = await (await fetch('/state')).json();
+              return state.pin.id === null && state.pin.source === null && state.match === 1 && state.game === null;
             }""")
+            expect(title).to_have_text("Carousel")
+            expect(overlay_page.locator("#hud-gold")).to_have_text("?")
+            expect(overlay_page.locator("#undo")).to_be_disabled()
             observe()
             observe()
             expect(title).to_have_text("Moon Reroll")
