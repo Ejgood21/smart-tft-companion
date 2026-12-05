@@ -14,13 +14,13 @@ def main() -> int:
     args = parser.parse_args()
     catalog = LiveCatalog() if args.fixture is None else None
     feed = Feed(catalog)
+    capture = CaptureWorker(feed, args.fixture)
     try:
-        server = make_server(feed)
+        server = make_server(feed, restart_capture=capture.restart)
     except OSError as error:
         print(f"Could not start Smart TFT Companion on port {FEED_PORT}. {error}", file=sys.stderr)
         return 1
 
-    capture = CaptureWorker(feed, args.fixture)
     url = f"http://{LOOPBACK}:{FEED_PORT}/"
     print(f"Smart TFT Companion is running at {url}", flush=True)
     print("Keep this window open while you play. Press Ctrl+C to stop.", flush=True)

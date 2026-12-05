@@ -172,3 +172,9 @@ In replay, the diagnostics recorded a confirmed tray reduction while the board i
 The existing chooser loop continues to read offers and keep same-round reroll history. A separate popup view keeps the last read visible during a polling or capture gap. A confirmed round change or two normal HUD frames without the chooser close it. A newly read offer replaces its prior slot and re-runs the advisor. If OCR loses the selected offer during a new partial read, the old card can remain visible without a take call.
 
 The popup gives one verdict from the advisor. A supported take names the present augment. A reroll names a better fitting, unseen augment of the same rarity and marks the slot to replace. Other cards only say to skip when there is a take. Each card keeps the Academy tier and comp list. The selected comp's fit and damage mismatch get first place.
+
+## Slice 20 match reset
+
+New game clears all match observations, browser tracker state, manual selections and the diagnostics history. The feed increments the match generation and rejects observations captured before the reset. The worker starts new detector agreement for the new generation. A live catalog check starts in the background, and a stopped Windows capture can reopen the picker.
+
+The main UI keeps the header's Undo and New game controls, clipboard team-code import, and the footer refresh. The status page and diagnostics JSON remain available by direct URL.

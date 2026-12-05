@@ -120,6 +120,7 @@ class Feed:
         self._seen_offers: set[str] = set()
         self._last_stage: str | None = None
         self._match = 0
+        self._reset_at: float | None = None
         self._entered: dict[str, int] = {}
         self._queue: tuple[tuple[str, str], ...] | None = None
         self._completed: tuple[str, ...] = ()
@@ -191,6 +192,35 @@ class Feed:
         self._bench_known = None
         self._item_history.clear()
 
+    def clear_game(self, timestamp: float) -> None:
+        self._match += 1
+        self._reset_at = timestamp
+        self.clear_plan()
+        self._captured = self._analysis_finished = self._updated_at = None
+        self._readings = {}
+        self._last_known.clear()
+        self._game = None
+        self._readable = False
+        self._offer = self._shop = self._bench = self._carousel = self._held = None
+        self._ring_only = False
+        self._loot = OpenerLoot()
+        self._loot_patch = self._seen_stage = self._last_stage = None
+        self._seen_offers.clear()
+        self._received = self._analyzed = self._skipped = 0
+        self._stream_since = self._received_at = self._frame_size = self._last_attempt = self._last_skip = None
+        self._capture_error = None
+
+    def new_game(self) -> int:
+        with self._lock:
+            self.clear_game(perf_counter())
+            if self._catalog is not None:
+                self._catalog.refresh_now()
+            return self._match
+
+    def match_marker(self) -> tuple[int, float | None]:
+        with self._lock:
+            return self._match, self._reset_at
+
     def set_capture(self, status: CaptureStatus, error: str | None = None) -> None:
         with self._lock:
             self._capture = status
@@ -205,17 +235,13 @@ class Feed:
                 self._board_current = False
                 self._carousel = None
             if status in ("ended", "declined", "error", "unsupported"):
-                self._match += 1
-                self.clear_plan()
-                self._seen_stage = None
-                self._seen_offers.clear()
-                self._last_stage = None
-                self._held = None
-                self._loot = OpenerLoot()
-                self._loot_patch = None
+                self.clear_game(perf_counter())
+                self._capture_error = error
 
-    def frame_received(self, size: tuple[int, int]) -> None:
+    def frame_received(self, size: tuple[int, int], captured: float | None = None) -> None:
         with self._lock:
+            if captured is not None and self._reset_at is not None and captured < self._reset_at:
+                return
             received = perf_counter()
             if self._stream_since is None or received - self._received_at >= FRESH_SECONDS:
                 self._stream_since = received
@@ -268,6 +294,8 @@ class Feed:
                board: BoardReading | None = None, academy_pin: tuple[Catalog, Comp] | None = None,
                *, ring_only: bool = False) -> None:
         with self._lock:
+            if self._reset_at is not None and captured < self._reset_at:
+                return
             self._readings = readings
             completed = perf_counter()
             age = completed - captured
@@ -279,13 +307,9 @@ class Feed:
             stage = readings.get("stage", Reading()).value
             if active and isinstance(stage, str):
                 if stage.startswith("1-") and self._last_stage is not None and not self._last_stage.startswith("1-"):
-                    self._match += 1
-                    self._last_known.clear()
-                    self.clear_plan()
-                    self._seen_stage = None
-                    self._seen_offers.clear()
-                    self._held = None
-                    self._loot = OpenerLoot()
+                    self.clear_game(captured)
+                    self._readings = readings
+                    self._analysis_finished = completed
                 self._last_stage = stage
             if active and academy_pin and self._pin_source != "manual" and self.catalog()[0] is academy_pin[0]:
                 candidate = academy_pin[1]
@@ -600,7 +624,7 @@ class Feed:
             }
 
 
-def make_server(feed: Feed, port: int = FEED_PORT) -> ThreadingHTTPServer:
+def make_server(feed: Feed, port: int = FEED_PORT, restart_capture=None) -> ThreadingHTTPServer:
     pages = {route: (mime, STATUS_PAGE.with_name(name).read_bytes()) for route, (name, mime) in VIEW_FILES.items()}
 
     class Handler(BaseHTTPRequestHandler):
@@ -631,6 +655,15 @@ def make_server(feed: Feed, port: int = FEED_PORT) -> ThreadingHTTPServer:
                 self.respond(403, "text/plain", b"Forbidden")
                 return
             parsed = urlsplit(self.path)
+            if parsed.path == "/new-game" and self.command == "POST":
+                if origin != location:
+                    self.respond(403, "text/plain", b"Forbidden")
+                    return
+                match = feed.new_game()
+                if restart_capture is not None:
+                    restart_capture()
+                self.respond(200, "application/json", json.dumps({"match": match}).encode())
+                return
             if parsed.path in ("/comp", "/plan-context") and self.command == "POST":
                 self.apply_plan(parsed.path, origin == location)
                 return

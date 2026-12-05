@@ -383,6 +383,7 @@ class LiveCatalog:
         self._catalog = None
         self._loaded_at = None
         self._status = "loading"
+        self._revision = 0
         self.stop = Event()
         self.thread = Thread(target=self._run, daemon=True)
 
@@ -395,14 +396,24 @@ class LiveCatalog:
             return self._catalog, self._status
 
     def refresh(self) -> None:
+        with self._lock:
+            revision = self._revision
         try:
             catalog = self._load()
         except (OSError, HTTPException, ValueError, KeyError, TypeError, AttributeError, IndexError):
-            with self._lock:
-                self._catalog, self._loaded_at, self._status = None, None, "unavailable"
-            return
+            catalog = None
         with self._lock:
-            self._catalog, self._loaded_at, self._status = catalog, self._clock(), "live"
+            if revision != self._revision:
+                return
+            self._catalog = catalog
+            self._loaded_at = self._clock() if catalog else None
+            self._status = "live" if catalog else "unavailable"
+
+    def refresh_now(self) -> None:
+        with self._lock:
+            self._revision += 1
+            self._catalog, self._loaded_at, self._status = None, None, "loading"
+        Thread(target=self.refresh, daemon=True).start()
 
     def _run(self) -> None:
         while not self.stop.is_set():
