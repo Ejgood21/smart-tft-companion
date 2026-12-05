@@ -8,6 +8,7 @@
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Graphics.Capture.h>
 #include <winrt/Windows.Graphics.DirectX.Direct3D11.h>
+#include <algorithm>
 #include <cstdio>
 #include <cstdint>
 #include <cwchar>
@@ -29,10 +30,6 @@ bool report(char const* message) {
     return std::puts(message) >= 0 && std::fflush(stdout) == 0;
 }
 
-bool parent_connected() {
-    return PeekNamedPipe(GetStdHandle(STD_INPUT_HANDLE), nullptr, 0, nullptr, nullptr, nullptr);
-}
-
 struct CaptureController {
     HWND window{};
     GraphicsCaptureItem item{nullptr};
@@ -44,6 +41,22 @@ struct CaptureController {
     com_ptr<ID3D11Texture2D> staging;
     SizeInt32 size{};
     event_token closed_token{};
+    bool fast{};
+
+    bool update_interval() {
+        auto input = GetStdHandle(STD_INPUT_HANDLE);
+        DWORD available{};
+        if (!PeekNamedPipe(input, nullptr, 0, nullptr, &available, nullptr)) return false;
+        if (available == 0) return true;
+        char commands[16]{};
+        DWORD read{};
+        if (!ReadFile(input, commands, std::min(available, DWORD(sizeof commands)), &read, nullptr)) return false;
+        if (read != 0 && (commands[read - 1] == 'F' || commands[read - 1] == 'N')) {
+            fast = commands[read - 1] == 'F';
+            return SetTimer(window, capture_timer, fast ? 220 : 650, nullptr) != 0;
+        }
+        return true;
+    }
 
     ~CaptureController() {
         if (item && closed_token.value) item.Closed(closed_token);
@@ -156,7 +169,7 @@ fire_and_forget pick(CaptureController& capture) {
 LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM word, LPARAM parameter) {
     auto capture = reinterpret_cast<CaptureController*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     if (message == WM_TIMER && capture) {
-        if (!parent_connected()) {
+        if (!capture->update_interval()) {
             DestroyWindow(hwnd);
             return 0;
         }

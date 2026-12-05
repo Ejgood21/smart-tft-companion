@@ -26,6 +26,7 @@
 .bench-override { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 3px; }
 .bench-override small { font-size: 10px; color: var(--muted); }
 .bench-override button { min-height: 22px; padding: 1px 3px; font-size: 10px; }
+.bench-ownership { grid-column: 1 / -1; font-size: 10px; color: var(--muted); }
 .capture-decisions { padding: 10px 12px; }
 .capture-decisions h3 { font-size: 13px; margin: 0 0 4px; }
 .capture-decisions section + section { margin-top: 8px; }
@@ -43,12 +44,22 @@
 #capture-craftable { min-height: 24px; font-size: 12px; }
 #capture-craftable span { display: inline-flex; align-items: center; gap: 3px; margin-right: 6px; }
 #capture-craftable .icon { width: 23px; height: 23px; }
-#carousel-ring { width: min(300px, 100%); margin: 4px auto; text-align: center; }
-#carousel-pick { color: var(--green); min-height: 1.5em; }
-#carousel-map { height: 82px; position: relative; }
-#carousel-map::before { content: ""; position: absolute; inset: 8% 15%; border: 1px solid #54646c; border-radius: 50%; }
-#carousel-map i { position: absolute; transform: translate(-50%, -50%); width: 8px; height: 8px; background: #697782; border-radius: 50%; }
-#carousel-map i.pick { width: 13px; height: 13px; background: var(--green); outline: 2px solid #426d58; }
+#carousel-ring { margin: 8px 0; padding: 8px; border: 1px solid #3e5650; border-radius: 7px; background: #182923; }
+#carousel-pick { min-height: 50px; display: flex; align-items: center; gap: 10px; padding: 4px 8px; color: var(--green); }
+#carousel-pick strong { display: block; font-size: clamp(17px, 3vw, 25px); }
+#carousel-pick div span { font-size: 12px; color: var(--muted); }
+#carousel-map { height: 160px; position: relative; margin: 0 22px; }
+#carousel-map::before { content: ""; position: absolute; inset: 7% 11%; border: 1px solid #587368; border-radius: 50%; }
+.ring-marker { position: absolute; display: flex; flex-direction: column; align-items: center; gap: 2px;
+  transform: translate(-50%, -50%); font-size: 10px; line-height: 1; color: var(--text); text-align: center;
+  text-shadow: 0 1px 3px #000; max-width: 84px; }
+.ring-marker .icon { width: 24px; height: 24px; }
+.ring-marker.pick { z-index: 1; color: var(--green); font-weight: 700; }
+.ring-marker.pick .icon { width: 34px; height: 34px; outline: 2px solid var(--green); }
+.ring-held #carousel-map { opacity: .5; }
+#carousel-alternatives { min-height: 26px; display: flex; align-items: center; flex-wrap: wrap; gap: 5px 12px; font-size: 12px; }
+.ring-option { display: inline-flex; align-items: center; gap: 4px; }
+.ring-option .icon { width: 20px; height: 20px; }
 @media (max-width: 560px) {
   .hud-badge span { display: none; }
   .capture-shop { grid-template-columns: repeat(3, minmax(0, 1fr)); }

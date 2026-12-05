@@ -329,6 +329,32 @@ class BoardItemTests(unittest.TestCase):
         self.assertEqual(craft_count((ROD, ROD), Counter(), Counter({ROD: 2})), (0, 0))
         self.assertEqual(craft_count((ROD, ROD), Counter({ROD: 1}), Counter({ROD: 2})), (1, 0))
 
+    def test_transfer_keeps_total_through_partial_read_and_stale_board(self):
+        live = LiveCatalog(lambda: self.catalog)
+        live.refresh()
+        feed = Feed(live)
+        feed.set_capture("fixture")
+        hud = {"gold": Reading(42), "hp": Reading(86), "level": Reading(6), "stage": Reading("4-6")}
+        empty_tray = BenchReading(self.catalog.patch, (), .99, 0)
+        feed.update(hud, perf_counter(), bench=BenchReading(self.catalog.patch, ((ROD, 1),), .99, 0),
+                    board=BoardReading(self.catalog.patch, ((CAP, 1),), .99))
+        feed.update(hud, perf_counter(), bench=empty_tray,
+                    board=BoardReading(self.catalog.patch, ((CAP, 1),), .99, unread=1))
+        row = next(row for row in feed.read()["inventory"]["itemTotals"] if row["id"] == ROD)
+        self.assertEqual(row, {"id": ROD, "count": 1, "equipped": 0, "loose": 0, "unresolved": 1})
+        feed.update(hud, perf_counter(), bench=empty_tray,
+                    board=BoardReading(self.catalog.patch, ((ROD, 1), (CAP, 1)), .99, unread=1))
+        feed.update(hud, perf_counter())
+        inventory = feed.read()["inventory"]
+        self.assertEqual(inventory["displayBoardItems"], {ROD: 1, CAP: 1})
+        self.assertEqual(next(row for row in inventory["itemTotals"] if row["id"] == ROD),
+                         {"id": ROD, "count": 1, "equipped": 1, "loose": 0, "unresolved": 0})
+        self.assertEqual(inventory["equippedComponents"], {})
+        plan = {"id": "fast", "match": 0, "components": {ROD: 2}, "queue": [], "completed": []}
+        self.assertTrue(feed.set_plan(plan))
+        row = next(row for row in feed.read()["inventory"]["itemTotals"] if row["id"] == ROD)
+        self.assertEqual((row["count"], row["equipped"]), (2, 0))
+
     def test_completed_bench_item_covers_target_and_manual_override_wins(self):
         source = LiveCatalog(lambda: self.catalog)
         source.refresh()

@@ -67,6 +67,9 @@ class CarouselReading:
     candidates: tuple[Candidate, ...]
 
 
+RING_FRESH_SECONDS = .85
+
+
 def target_rows(comp: Comp, index: dict[str, Item]) -> tuple[tuple[int, Item, str], ...]:
     holders = comp.target_holders
     return tuple((rank, index[ident], holders[rank] if rank < len(holders) else "")
@@ -164,8 +167,10 @@ def component_priority(catalog: Catalog, comp: Comp, counts: tuple[tuple[str, in
 
 
 def carousel_state(catalog: Catalog | None, comp: Comp | None, reading: CarouselReading | None,
-                   evidence: MatchEvidence, bench_fresh: bool, bag: tuple[tuple[str, int], ...]) -> dict:
+                   evidence: MatchEvidence, bench_fresh: bool, bag: tuple[tuple[str, int], ...],
+                   pins: tuple[str, ...] = ()) -> dict:
     result = {"status": "unavailable", "comp": None, "priority": [], "candidates": [], "pick": None,
+              "fresh": False, "alternatives": [], "missingFirst": None,
               "bagSource": "observed opener PvE" if bag else None}
     if catalog is None:
         return result
@@ -184,6 +189,8 @@ def carousel_state(catalog: Catalog | None, comp: Comp | None, reading: Carousel
         priority = tuple({"id": ident, "name": items[ident].name, "needed": None, "finishes": []}
                          for ident in order if ident in items)
         result["priorityBasis"] = "guide-order"
+    if pins:
+        priority = tuple(sorted(priority, key=lambda row: row["id"] not in pins))
     result["priority"] = priority
     if reading is None or reading.patch != catalog.patch:
         return result
@@ -193,14 +200,14 @@ def carousel_state(catalog: Catalog | None, comp: Comp | None, reading: Carousel
         {"slot": pos, "itemId": candidate.item, "item": items[candidate.item].name if candidate.item in items else None,
          "champion": champions.get(candidate.champion),
          "x": candidate.x, "y": candidate.y}
-        for pos, candidate in enumerate(reading.candidates, 1)
+        for pos, candidate in enumerate(reading.candidates, 1) if candidate.item in items
     ]
     result.update(status="active" if any(row["item"] for row in candidates) else "unread",
-                  candidates=candidates, stage=reading.stage)
-    needs = [row["id"] for row in priority if row["needed"]]
-    for ident in needs:
-        pick = next((row for row in candidates if row["itemId"] == ident and row["item"]), None)
-        if pick is not None:
-            result["pick"] = pick
-            break
+                  candidates=candidates, stage=reading.stage, fresh=True)
+    ranks = {row["id"]: index for index, row in enumerate(priority)}
+    ranked = sorted((row for row in candidates if row["itemId"] in ranks), key=lambda row: ranks[row["itemId"]])
+    if ranked:
+        result.update(pick=ranked[0], alternatives=ranked[1:])
+        if priority[0]["id"] != ranked[0]["itemId"]:
+            result["missingFirst"] = priority[0]["name"]
     return result

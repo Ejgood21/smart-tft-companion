@@ -89,7 +89,7 @@ window.smartTftCarousel = (() => {
     const ring = document.createElement("div");
     ring.id = "carousel-ring";
     ring.hidden = true;
-    ring.innerHTML = '<p id="carousel-pick"></p><div id="carousel-map" aria-label="Carousel positions"></div>';
+    ring.innerHTML = '<div id="carousel-pick" aria-live="polite"></div><div id="carousel-map" aria-label="Carousel positions"></div><div id="carousel-alternatives"></div>';
     document.querySelector(".shoppinglist").after(ring);
 
     let match;
@@ -109,7 +109,6 @@ window.smartTftCarousel = (() => {
     let positionStage;
     let lastDecisionKey;
     let craftKey;
-    let planPriority = [];
     let boardInventory;
     let boardPriority = [];
     let boardKey;
@@ -142,6 +141,7 @@ window.smartTftCarousel = (() => {
         match, id: Academy.currentGuide(state)?.id ?? null,
         selection: pendingSelection ?? "sync",
         components: Object.fromEntries(Object.entries(state.enteredComponents ?? {}).map(([id, count]) => [componentId(id), count])),
+        componentPins: (state.pins ?? []).filter(id => componentOrder.includes(id)).map(componentId),
         queue: known.filter(row => !row.done).slice(0, 128).map(row => [items.get(row.item), names.get(row.champion) ?? ""]),
         completed: known.filter(row => row.done).slice(0, 128).map(row => items.get(row.item)),
         completedOverrides: [...enteredCompleted(state)].map(id => items.get(id)).filter(Boolean).slice(0, 128),
@@ -274,6 +274,17 @@ window.smartTftCarousel = (() => {
       }
     }
 
+    function drawComponentOwnership() {
+      for (const row of boardInventory?.itemTotals ?? []) {
+        if (!row.id.startsWith("DA_Component_") || !row.equipped && !row.unresolved) continue;
+        const id = short(row.id);
+        if (Object.hasOwn(view.getState().enteredComponents ?? {}, id)) continue;
+        const card = document.querySelector(`#bench [data-action="gain"][data-id="${id}"]`)?.closest(".benchitem");
+        const equipped = row.equipped ? ` · ${row.equipped} equipped` : "";
+        card?.insertAdjacentHTML("beforeend", `<small class="bench-ownership">Owned ${row.count}${equipped}</small>`);
+      }
+    }
+
     function drawBoardItems(state) {
       const completed = el("completed");
       const entered = enteredCompleted(state);
@@ -281,14 +292,17 @@ window.smartTftCarousel = (() => {
       let total = Object.values(manual).reduce((sum, count) => sum + count, 0);
       completed.querySelectorAll(".observed-board-item").forEach(row => row.remove());
       const cards = [];
-      for (const [place, counts] of [["on board", boardInventory?.displayBoardItems], ["on bench", boardInventory?.displayBenchItems]]) {
+      const unplacedCompleted = Object.fromEntries((boardInventory?.itemTotals ?? [])
+        .filter(row => !row.id.startsWith("DA_Component_") && row.unresolved).map(row => [row.id, row.unresolved]));
+      for (const [place, counts] of [["on board", boardInventory?.displayBoardItems], ["on bench", boardInventory?.displayBenchItems],
+        ["owned", unplacedCompleted]]) {
         for (const [api, count] of Object.entries(counts ?? {})) {
           const item = api.startsWith("DA_Component_") ? short(api) : Academy.itemMap.get(api);
           if (!item || !byId[item] || entered.has(item) || Object.hasOwn(state.enteredComponents ?? {}, item)) continue;
           if (!api.startsWith("DA_Component_")) total += count;
           const name = byId[item].name;
           cards.push(`<div class="completeitem observed-board-item" title="${esc(name)} ${place}" aria-label="${esc(name)} ×${count} ${place}">
-            ${icon(item)}<small>×${count} ${place}</small></div>`);
+            ${icon(item)}<small>×${count} ${place === "on board" ? "equipped" : place}</small></div>`);
         }
       }
       if (boardInventory?.unreadBoardItems) cards.push(`<div class="completeitem observed-board-item">
@@ -311,9 +325,9 @@ window.smartTftCarousel = (() => {
       originalRender();
       const state = view.getState();
       markEntered(state);
+      drawComponentOwnership();
       drawBoardItems(state);
       lastDecisionKey = undefined;
-      if (Academy.live) planPriority = DecisionPlanner.carousel(state);
       void syncPlan();
     }
     view.setRender(draw);
@@ -460,7 +474,7 @@ window.smartTftCarousel = (() => {
       const state = view.getState();
       const current = Academy.live && data.augment.dataStatus === "live";
       const payload = [current, data.game, data.fields.stage.fresh, data.inputs.hud, data.augment.selectedComp, data.augment.offers,
-        data.shop.slots, data.inputs.shop, data.compRecommendation.tempo, data.carousel, data.itemBench.fresh];
+        data.shop.slots, data.inputs.shop, data.compRecommendation.tempo, data.itemBench.fresh];
       const key = JSON.stringify(payload);
       if (key === lastDecisionKey) return;
       lastDecisionKey = key;
@@ -477,7 +491,6 @@ window.smartTftCarousel = (() => {
       el("tempo").classList.toggle("capture-quiet", !tempo);
 
       const entered = state.enteredComponents ?? {};
-      const evidence = data.itemBench.fresh || Object.keys(entered).length;
       const read = data.itemBench.fresh
         ? Object.fromEntries(data.itemBench.components.map(row => [short(row.id), row.count])) : {};
       // Held counts keep the Component rail stable without promoting an unread
@@ -496,22 +509,33 @@ window.smartTftCarousel = (() => {
       }
       put("capture-craftable", heldCrafts.map(item => `<span class="${ready ? "" : "capture-quiet"}">${icon(item.id)}
         ${esc(byId[item.id]?.name)}${item.onBoard ? " · Finish on board" : ""}</span>`).join(""));
-      if (current && data.carousel.candidates.length) {
-        heldPositions = data.carousel.candidates;
-        positionStage = data.carousel.stage;
+    }
+
+    function renderCarousel(data, fresh) {
+      const carousel = data.carousel;
+      const active = fresh && Academy.live && carousel.fresh;
+      if (active) {
+        heldPositions = carousel.candidates;
+        positionStage = carousel.stage;
       } else if (data.fields.stage.fresh && data.game?.stage !== positionStage) {
         heldPositions = [];
+        positionStage = undefined;
       }
-      const active = current && evidence && data.carousel.candidates.length;
-      const priority = active ? DecisionPlanner.carousel({ ...state, owned }) : planPriority;
-      const pick = active ? priority.filter(row => row.count || row.discovery)
-        .map(row => data.carousel.candidates.find(candidate => candidate.itemId === componentId(row.id))).find(Boolean) : null;
-      ring.hidden = !heldPositions.length;
-      show("carousel-pick", pick ? "Take " + pick.item : "");
+      const pick = active ? carousel.pick : null;
+      const art = row => icon(row.itemId.startsWith("DA_Component_") ? short(row.itemId) : Academy.itemMap.get(row.itemId));
+      ring.hidden = !positionStage;
+      ring.classList.toggle("ring-held", !active);
+      put("carousel-pick", pick ? `${art(pick)}<div>${carousel.missingFirst ? `<span>${esc(carousel.missingFirst)} is gone</span>` : ""}
+        <strong>Take ${esc(pick.item)}</strong></div>` : "");
+      const alternatives = active ? carousel.alternatives : [];
+      put("carousel-alternatives", alternatives.length ? `<span>Next best</span>${alternatives.map(row =>
+        `<span class="ring-option">${art(row)}${esc(row.item)}</span>`).join("")}` : "");
       put("carousel-map", heldPositions.map(row => {
-        const x = Math.min(98, Math.max(2, 100 * row.x));
-        const y = Math.min(98, Math.max(2, 100 * row.y));
-        return `<i class="${pick?.slot === row.slot ? "pick" : ""}" style="left:${x}%;top:${y}%" title="${esc(row.item)}"></i>`;
+        const x = Math.min(95, Math.max(5, 100 * (row.x - .21) / .58));
+        const y = Math.min(92, Math.max(8, 100 * (row.y - .15) / .70));
+        const selected = pick?.slot === row.slot;
+        return `<span class="ring-marker${selected ? " pick" : ""}" style="left:${x}%;top:${y}%" aria-label="${esc(row.item)}${selected ? " · take" : ""}">
+          ${art(row)}<span>${esc(row.item)}</span></span>`;
       }).join(""));
     }
 
@@ -531,6 +555,7 @@ window.smartTftCarousel = (() => {
           heldShop = [];
           heldCrafts = [];
           heldPositions = [];
+          positionStage = undefined;
           lastDecisionKey = undefined;
           selectPin(null);
           view.setState({ queue: [], owned: {}, pins: [], enteredComponents: {} });
@@ -549,9 +574,9 @@ window.smartTftCarousel = (() => {
         boardInventory = { ...next.inventory, unreadBoardItems: next.boardItems?.unreadSlots };
         const observed = next.inventory.equippedComponents ?? {};
         const completed = next.inventory.observedCompleted ?? {};
-        boardPriority = Object.keys(observed).length || Object.keys(completed).length ? next.carousel.priority : [];
+        boardPriority = Object.keys(observed).length || Object.keys(completed).length || next.carousel.fresh ? next.carousel.priority : [];
         const nextBoardKey = JSON.stringify([next.inventory.displayBoardItems, next.inventory.displayBenchItems,
-          next.boardItems?.unreadSlots, observed, completed, boardPriority,
+          next.boardItems?.unreadSlots, next.inventory.itemTotals, observed, completed, boardPriority,
           next.boardItems?.fresh, next.inventory.suggestions]);
         if (boardKey !== nextBoardKey) {
           redraw = true;
@@ -565,12 +590,16 @@ window.smartTftCarousel = (() => {
         if (redraw) draw();
         void syncPlan();
         renderDecisions(next);
+        renderCarousel(next, true);
       } catch {
         // Keep card layout during a missed poll, but suppress expired calls.
-        if (lastSnapshot) renderAugments(lastSnapshot, false, view.getState());
+        if (lastSnapshot) {
+          renderAugments(lastSnapshot, false, view.getState());
+          renderCarousel(lastSnapshot, false);
+        }
         lastDecisionKey = undefined;
       } finally {
-        setTimeout(poll, 400);
+        setTimeout(poll, positionStage ? 120 : 400);
       }
     }
     draw();

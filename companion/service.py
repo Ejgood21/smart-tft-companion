@@ -15,10 +15,10 @@ from urllib.parse import parse_qs, urlsplit
 from .augment_advice import OFFER_STAGES, AugmentPlan, MatchContext, recommend
 from .augment_capture import OfferReading
 from .board_items import BoardReading
-from .carousel_advice import CarouselReading, OpenerLoot, carousel_state
+from .carousel_advice import RING_FRESH_SECONDS, CarouselReading, OpenerLoot, carousel_state
 from .carousel_capture import artwork
 from .comp_recommendation import MatchEvidence, comp_state
-from .equipped_inventory import remaining_targets
+from .equipped_inventory import ItemLocations, remaining_targets
 from .item_bench import OTHER, BenchReading, icon_art, item_bench_state
 from .live_data import METATFT, RANKS, Catalog, Comp, LiveCatalog, get_json
 from .observation_labels import labels
@@ -42,7 +42,7 @@ type CaptureStatus = Literal["picking", "capturing", "declined", "ended", "error
 
 
 def valid_plan(entry: dict) -> bool:
-    if not isinstance(entry, dict) or set(entry) - {"completedOverrides", "enteredAugments", "urgent", "selection"} != {
+    if not isinstance(entry, dict) or set(entry) - {"completedOverrides", "enteredAugments", "urgent", "selection", "componentPins"} != {
         "id", "match", "components", "queue", "completed"
     }:
         return False
@@ -57,6 +57,10 @@ def valid_plan(entry: dict) -> bool:
     ):
         return False
     overrides = entry.get("completedOverrides", [])
+    pins = entry.get("componentPins", [])
+    if (not isinstance(pins, list) or len(pins) > len(labels()[0])
+            or any(not isinstance(key, str) or key not in labels()[0] for key in pins)):
+        return False
     entered_augments = entry.get("enteredAugments", [])
     if (not isinstance(entered_augments, list) or len(entered_augments) > len(OFFER_STAGES)
             or any(ident is not None and (not isinstance(ident, str) or len(ident) > 120) for ident in entered_augments)
@@ -101,7 +105,10 @@ class Feed:
         self._bench_known: BenchReading | None = None
         self._board: tuple[BoardReading, float] | None = None
         self._board_current = False
+        self._locations = ItemLocations()
+        self._component_pins: tuple[str, ...] = ()
         self._carousel: tuple[CarouselReading, float] | None = None
+        self._ring_only = False
         self._held: tuple[str, tuple[tuple[str, str], ...]] | None = None
         self._loot = OpenerLoot()
         self._loot_patch: str | None = None
@@ -153,6 +160,7 @@ class Feed:
                 self._pin_source = "manual" if selection == "manual" else None
                 self._overlay_votes.reset()
             self._entered = entry["components"].copy()
+            self._component_pins = tuple(entry.get("componentPins", ()))
             self._queue = tuple((item, holder) for item, holder in entry["queue"])
             self._completed = tuple(entry["completed"])
             self._completed_overrides = frozenset((*entry["completed"], *overrides))
@@ -165,6 +173,8 @@ class Feed:
         self._pin_source = None
         self._overlay_votes.reset()
         self._entered.clear()
+        self._component_pins = ()
+        self._locations = ItemLocations()
         self._queue = None
         self._completed = ()
         self._completed_overrides = frozenset()
@@ -240,18 +250,23 @@ class Feed:
                 "manualInventory": {"components": self._entered.copy(), "completed": dict(Counter(self._completed)),
                                     "completedOverrides": sorted(self._completed_overrides)},
                 "pinSource": self._pin_source,
+                "ringOnly": self._ring_only,
             }
 
     def update(self, readings: dict[Field, Reading], captured: float, attempt: dict | None = None,
                offer: OfferReading | None = None, shop: ShopReading | None = None,
                bench: BenchReading | None = None, carousel: CarouselReading | None = None,
                held: tuple[str, tuple[tuple[str, str], ...]] | None = None,
-               board: BoardReading | None = None, academy_pin: tuple[Catalog, Comp] | None = None) -> None:
+               board: BoardReading | None = None, academy_pin: tuple[Catalog, Comp] | None = None,
+               *, ring_only: bool = False) -> None:
         with self._lock:
             self._readings = readings
             completed = perf_counter()
             age = completed - captured
             active = self._capture in ("capturing", "fixture") and 0 <= age < FRESH_SECONDS
+            self._ring_only = ring_only
+            if ring_only:
+                self._analyzed += 1
             self._analysis_finished = completed if active else None
             stage = readings.get("stage", Reading()).value
             if active and isinstance(stage, str):
@@ -281,6 +296,12 @@ class Feed:
             self._board_current = bool(active and board is not None)
             if self._board_current:
                 self._board = board, captured
+            if self._bench or self._board_current:
+                patch = bench.patch if self._bench else board.patch
+                matching_board = self._board_current and board.patch == patch
+                self._locations.record(patch, Counter(dict(bench.counts)) if self._bench else None,
+                                       Counter(dict(board.counts)) if matching_board else None,
+                                       bool(self._bench and matching_board and not (bench.unread or board.unread)))
             self._carousel = (carousel, captured) if active and carousel is not None else None
             if active and held:
                 self._held = held
@@ -380,13 +401,29 @@ class Feed:
                                target_holders=tuple(holder for _, holder in self._queue))
             shop = self._shop[0] if self._shop and self.observation_current(self._shop[1], now) else None
             bench = self._bench[0] if self._bench and self.observation_current(self._bench[1], now) else None
-            carousel = self._carousel[0] if self._carousel and self.observation_current(self._carousel[1], now) else None
+            carousel = self._carousel[0] if self._carousel and 0 <= now - self._carousel[1] < RING_FRESH_SECONDS else None
             offer = self._offer[0] if self._offer and 0 <= now - self._offer[1] < FRESH_SECONDS else None
             patch = catalog.patch if catalog else None
             known_board = self._board if catalog and self._board and self._board[0].patch == patch else None
             board_fresh = bool(known_board and self._board_current and self.observation_current(known_board[1], now))
             board_counts = dict(known_board[0].counts) if known_board else {}
             kinds = {i.id: i.kind for i in catalog.items} if catalog else {}
+            locations = self._locations if self._locations.patch == patch else ItemLocations()
+            shown_loose = {i: n for i, n in locations.loose.items() if i in kinds and i not in self._completed_overrides}
+            shown_equipped = {i: n for i, n in locations.equipped.items()
+                              if i in kinds and i not in self._entered and i not in self._completed_overrides}
+            unresolved = {i: n for i, n in locations.unresolved.items()
+                          if i in kinds and i not in self._entered and i not in self._completed_overrides}
+            owned_ids = shown_loose.keys() | shown_equipped.keys() | unresolved.keys() | self._entered.keys() | set(self._completed)
+            owned_totals = []
+            manual_completed = Counter(self._completed)
+            for ident in sorted(owned_ids):
+                loose = self._entered.get(ident, shown_loose.get(ident, 0))
+                equipped = shown_equipped.get(ident, 0)
+                pending = unresolved.get(ident, 0)
+                total = loose + equipped + pending + manual_completed[ident]
+                if total and ident in kinds:
+                    owned_totals.append({"id": ident, "count": total, "loose": loose, "equipped": equipped, "unresolved": pending})
             captured_components = tuple((ident, count) for ident, count in board_counts.items()
                                         if kinds.get(ident) == "components" and ident not in self._entered)
             captured_completed = Counter({ident: count for ident, count in board_counts.items()
@@ -427,6 +464,20 @@ class Feed:
             decisions, chosen = comp_state(catalog, evidence, selected)
             decisions["heldAugments"] = [item.name for _, ident in held for item in catalog.augments if item.id == ident] if catalog else []
             bag = self._loot.snapshot() if self._loot_patch == patch else ()
+            ring_plan = current_plan or remaining_targets(chosen, Counter(completed))
+            ring_evidence, ring_inventory = evidence, inventory_known
+            if carousel:
+                # The tray is hidden during a draft. Use its last known locations
+                # for planning without treating the held inventory as a fresh read.
+                loose = {i: n for i, n in shown_loose.items() if kinds[i] == "components"}
+                loose.update(self._entered)
+                ring_completed = Counter({i: n for i, n in shown_loose.items() if kinds[i] != "components"})
+                ring_completed.update({i: n for i, n in shown_equipped.items() if kinds[i] != "components"})
+                ring_plan = remaining_targets(plan or chosen, ring_completed if self._queue is not None
+                                              else ring_completed + manual_completed)
+                ring_evidence = replace(evidence, components=tuple(sorted((i, n) for i, n in loose.items() if n)),
+                                        equipped=tuple(sorted((i, n) for i, n in shown_equipped.items() if kinds[i] == "components")))
+                ring_inventory = inventory_known or self._bench_known is not None or bool(locations.equipped)
             augment_names = {a.id: a.name for a in catalog.augments} if catalog and (offered or held) else {}
             item_names = {i.id: i.name for i in catalog.items} if catalog and (evidence.components or completed or board_counts) else {}
             shop_inputs = [{"id": slot.champion.id, "name": slot.champion.name, "cost": slot.champion.cost}
@@ -453,13 +504,13 @@ class Feed:
                                "ageMs": round((now - known_board[1]) * 1000) if known_board else None},
                 "inventory": {**inventory, "entered": self._entered.copy(), "completed": list(completed),
                               "equippedComponents": dict(attached),
+                              "itemTotals": owned_totals,
                               "observedCompleted": dict(automatic),
-                              "displayBoardItems": dict((*captured_components, *captured_completed.items())),
-                              "displayBenchItems": dict(bench_completed(self._bench_known))},
+                              "displayBoardItems": shown_equipped,
+                              "displayBenchItems": {i: n for i, n in shown_loose.items() if kinds[i] != "components"}},
                 "compRecommendation": decisions,
                 "plan": pinned_plan(catalog, selected, evidence.components, fresh_bench) if selected else None,
-                "carousel": carousel_state(catalog, current_plan or remaining_targets(chosen, Counter(completed)),
-                                           carousel, evidence, inventory_known, bag),
+                "carousel": carousel_state(catalog, ring_plan, carousel, ring_evidence, ring_inventory, bag, self._component_pins),
                 "inputs": {
                     "patch": patch, "pinnedComp": selected.name if selected else None,
                     "catalogRevision": catalog.carousel_revision if catalog else None,
