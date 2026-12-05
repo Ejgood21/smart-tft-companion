@@ -139,6 +139,16 @@ def viewport_frame(frame: Image.Image, layout: Layout) -> Image.Image:
                         box=(left, vertical, left + source_w, vertical + height * unit))
 
 
+def ring_frame(frame: Image.Image, layout: Layout) -> Image.Image:
+    x0, y0, x1, y1 = layout.viewport
+    width, height = REFERENCE_SIZE
+    unit = min((x1 - x0) / width, (y1 - y0) / height)
+    left, top = (x0 + x1 - width * unit) / 2, (y0 + y1 - height * unit) / 2
+    x, y, right, bottom = CAROUSEL_BOX
+    return frame.resize(((right - x) // 2, (bottom - y) // 2), Image.Resampling.BILINEAR,
+                        box=(left + x * unit, top + y * unit, left + right * unit, top + bottom * unit))
+
+
 def carousel_round(stage: str | None) -> bool:
     value = round_number(stage)
     return bool(value and 2 <= value[0] <= 6 and value[1] == 4)
@@ -150,9 +160,11 @@ class CarouselReader:
         self._items: ArtMatcher | None = None
         self._portraits: ArtMatcher | None = None
         self._previous: tuple[str, float, Counter, Counter] | None = None
+        self.identified = 0
 
     def reset(self) -> None:
         self._previous = None
+        self.identified = 0
 
     def matchers(self, catalog: Catalog) -> tuple[ArtMatcher, ArtMatcher]:
         if self._patch != catalog.patch:
@@ -169,21 +181,22 @@ class CarouselReader:
         return self._items, self._portraits
 
     def read(self, frame: Image.Image, layout: Layout, catalog: Catalog | None, stage: str | None,
-             own_view: bool, timestamp: float) -> CarouselReading | None:
+             own_view: bool, timestamp: float, *, fast: bool = False) -> CarouselReading | None:
         if catalog is None or not carousel_round(stage) or own_view:
             self.reset()
             return None
         item_art, portrait_art = self.matchers(catalog)
-        full = viewport_frame(frame, layout)
-        region = full.crop(CAROUSEL_BOX)
-        area = region.resize((region.width // 2, region.height // 2), Image.Resampling.BILINEAR)
-        tiles = item_art.locate(area, ITEM_SIZES)
+        area = ring_frame(frame, layout)
+        components = frozenset(item.id for item in catalog.items if item.kind == "components")
+        allowed = components if fast and int(stage[0]) < 5 else None
+        tiles = item_art.locate(area, ITEM_SIZES, allowed)
+        self.identified = sum(tile.ident is not None for tile in tiles)
         options = []
         observed_items = Counter()
         observed_pairs = Counter()
         portrait_counts = Counter()
         for tile in tiles:
-            champion = self.portrait(area, tile, portrait_art)
+            champion = None if fast else self.portrait(area, tile, portrait_art)
             if tile.ident is not None:
                 observed_items[tile.ident] += 1
                 if champion is not None:

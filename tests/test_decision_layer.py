@@ -5,6 +5,7 @@ from dataclasses import replace
 from io import BytesIO
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from time import perf_counter
 import unittest
 from unittest.mock import patch
@@ -14,14 +15,15 @@ from PIL import Image, ImageEnhance
 from companion.augment_capture import OfferReading
 from companion.carousel_advice import Candidate, CarouselReading, OpenerLoot, carousel_state, component_priority
 from companion.carousel_capture import ArtMatcher, CarouselReader, HeldAugmentReader, artwork
+from companion.capture import CaptureWorker
 from companion.comp_recommendation import MatchEvidence, comp_state, component_fit, emblem_fit, level_roll, rank_comps
-from companion.hud import Layout
+from companion.hud import Layout, Observation
 from companion.item_bench import BenchReading
 from companion.live_data import Augment, Catalog, Champion, Comp, Item, LiveCatalog
 from companion.plan_view import pinned_plan
 from companion.service import Feed
 from companion.shop import ShopReading, ShopSlot
-from companion.state import FIELDS, Reading
+from companion.state import FIELDS, ConfirmReadings, Reading
 
 FIXTURES = Path(__file__).with_name("fixtures")
 SWORD = "DA_Component_BFSword"
@@ -62,13 +64,15 @@ def draw_art(frame, group, ident, left, top, size):
     frame.paste(image, (left, top))
 
 
-def carousel_frame(size, scale=1.0, move=0):
+def carousel_frame(size, scale=1.0, move=0, removed=()):
     width, height = size
     unit = height / 1080
     origin = (width - 1920 * unit) / 2
     image = Image.new("RGB", size, "#302444")
     side = round(32 * unit * scale)
     for item, champion, left, top in fixture()["carousel"]:
+        if item in removed:
+            continue
         x, y = round(origin + (left + move) * unit), round(top * unit)
         draw_art(image, "items", item, x, y, side)
         if champion:
@@ -225,7 +229,7 @@ class CarouselTests(unittest.TestCase):
         held = reader.observe(frame, layout, live, "2-2", None, 2.1, True)
         self.assertEqual(held, (("2-1", KEY),))
 
-    def test_carousel_preparation_and_pick_require_fresh_item_and_need(self):
+    def test_carousel_preparation_and_pick_use_guide_order_without_a_tray(self):
         live = catalog()
         comp = live.comps[0]
         current = evidence(components=((TEAR, 1),))
@@ -237,9 +241,46 @@ class CarouselTests(unittest.TestCase):
         self.assertEqual((active["status"], active["pick"]["itemId"], active["pick"]["champion"]),
                          ("active", SWORD, None))
         unknown_bench = carousel_state(live, comp, reading, current, False, ())
-        self.assertIsNone(unknown_bench["pick"])
+        self.assertEqual(unknown_bench["pick"]["itemId"], SWORD)
         self.assertEqual(unknown_bench["priorityBasis"], "guide-order")
         self.assertTrue(all(row["needed"] is None for row in unknown_bench["priority"]))
+
+    def test_ring_fast_path_removes_taken_item_and_updates_position_without_full_hud(self):
+        live = catalog()
+        source = LiveCatalog(lambda: live)
+        source.refresh()
+        feed = Feed(source)
+        feed.set_capture("fixture")
+        plan = {"id": "fast", "match": 0, "components": {}, "queue": None, "completed": [], "componentPins": [TEAR]}
+        self.assertTrue(feed.set_plan({**plan, "queue": [["DA_SpearOfShojin", ""]]}))
+        reader = CaptureWorker(feed)
+        reader.carousel_reader = CarouselReader()
+        size = (3440, 1440)
+        layout = Layout("Centered 16:9 viewport", (440, 0, 3000, 1440), 1.15)
+        full_ocr = []
+
+        def observe(_):
+            full_ocr.append(True)
+            return Observation(layout, {}, dict.fromkeys(FIELDS, Reading()), [], "2-4")
+
+        hud = SimpleNamespace(observe=observe, read_stage=lambda _: Reading("2-4"), ocr=None)
+        votes = ConfirmReadings()
+        for offset in (0, 10):
+            reader.analyze(hud, votes, carousel_frame(size, 1.15, offset, (BOW,)), perf_counter())
+        first = feed.read()["carousel"]
+        self.assertEqual(first["pick"]["itemId"], TEAR)
+        self.assertEqual([row["itemId"] for row in first["alternatives"]], [SWORD])
+        reader.analyze(hud, votes, carousel_frame(size, 1.15, 24, (BOW, TEAR)), perf_counter())
+        next_pick = feed.read()["carousel"]
+        self.assertEqual(next_pick["pick"]["itemId"], SWORD)
+        self.assertEqual(next_pick["missingFirst"], "Tear of the Goddess")
+        self.assertEqual([row["itemId"] for row in next_pick["candidates"]], [SWORD])
+        self.assertGreater(next_pick["pick"]["x"], first["alternatives"][0]["x"])
+        self.assertEqual(len(full_ocr), 1)
+        self.assertTrue(feed.diagnostics()["ringOnly"])
+        reader.analyze(hud, votes, carousel_frame(size, 1.15, removed=(BOW, TEAR, SWORD)), perf_counter())
+        self.assertTrue(feed.read()["carousel"]["fresh"])
+        self.assertEqual(feed.read()["carousel"]["candidates"], [])
 
     def test_feed_expiration_and_live_source_failure_clear_decisions_and_picks(self):
         live = catalog()

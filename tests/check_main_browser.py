@@ -169,7 +169,8 @@ def main():
             observe()
             selected[0] = feed.read()
             expect(page.locator("#carousel-map .pick")).to_have_count(1)
-            expect(page.locator("#carousel-pick")).to_have_text("Take Sparring Gloves")
+            expect(page.locator("#carousel-pick strong")).to_have_text("Take Sparring Gloves")
+            expect(page.locator("#carousel-map .pick")).to_contain_text("Sparring Gloves")
             rod.locator('[data-use-capture]').click()
             expect(rod.locator("output")).to_have_text("0")
             expect(rod.locator(".bench-override")).to_have_count(0)
@@ -182,6 +183,7 @@ def main():
             expect(bench_count).to_be_visible()
             expect(page.locator("#completed-total")).to_have_text("4")
             expect(page.get_by_text("1 unread on board", exact=True)).to_be_visible()
+            expect(rod.locator(".bench-ownership")).to_have_text("Owned 1 · 1 equipped")
             expect(rod.locator("output")).to_have_text("0")
             flags["board"] = False
             flags["hiddenBench"] = True

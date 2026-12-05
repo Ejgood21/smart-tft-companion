@@ -2,6 +2,7 @@
 
 from pathlib import Path
 from collections import deque
+from dataclasses import dataclass
 import subprocess
 import sys
 from threading import Condition, Event, Thread
@@ -14,8 +15,8 @@ from .academy_overlay import AcademyOverlayReader
 from .augment_advice import OFFER_STAGES
 from .augment_capture import OfferReader, reroll_button_row
 from .board_items import BoardItemReader
-from .carousel_capture import CarouselReader, HeldAugmentReader
-from .hud import HudReader, Layout, ROOT
+from .carousel_capture import CarouselReader, HeldAugmentReader, carousel_round
+from .hud import HudReader, HudView, Layout, ROOT
 from .item_bench import ItemBenchReader
 from .service import CaptureStatus, Feed
 from .shop import ShopReader
@@ -30,6 +31,15 @@ STATUSES: dict[bytes, CaptureStatus] = {
     b"UNSUPPORTED": "unsupported",
     b"ERROR": "error",
 }
+
+
+@dataclass
+class RingMode:
+    stage: str
+    layout: Layout
+    size: tuple[int, int]
+    last_stage_check: float
+    last_icon: float
 
 
 def read_packet(stream: BinaryIO) -> CaptureStatus | tuple[Image.Image, float] | None:
@@ -67,6 +77,7 @@ class CaptureWorker:
         self.item_reader: ItemBenchReader | None = None
         self.board_reader: BoardItemReader | None = None
         self.carousel_reader: CarouselReader | None = None
+        self.ring_mode: RingMode | None = None
         self.held_reader: HeldAugmentReader | None = None
         self.offer_stage: tuple[str, float] | None = None
         self.offer_layout: tuple[tuple[int, int], Layout] | None = None
@@ -96,7 +107,7 @@ class CaptureWorker:
                     timestamp = perf_counter()
                     self.feed.frame_received(frames.size)
                     self.analyze(reader, confirmed, frames, timestamp)
-                    self.stop.wait(0.45)
+                    self.stop.wait(0.2 if self.ring_mode else 0.45)
             else:
                 self.native(reader, confirmed)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
@@ -106,7 +117,36 @@ class CaptureWorker:
             if reader is not None:
                 reader.close()
 
+    def analyze_ring(self, reader: HudReader, image: Image.Image, timestamp: float) -> bool:
+        mode = self.ring_mode
+        if not mode or not self.carousel_reader:
+            return False
+        if image.size != mode.size:
+            return False
+        catalog, _ = self.feed.catalog()
+        if catalog is None:
+            return False
+        if timestamp - mode.last_stage_check >= 1.5:
+            stage = reader.read_stage(HudView(image, mode.layout, reader.ocr)).value
+            mode.last_stage_check = timestamp
+            if stage is not None and stage != mode.stage:
+                return False
+        ring = self.carousel_reader.read(image, mode.layout, catalog, mode.stage, False, timestamp, fast=True)
+        if self.carousel_reader.identified:
+            mode.last_icon = timestamp
+        self.feed.update({}, timestamp, carousel=ring, ring_only=True)
+        # Let the final item disappear immediately, then return to ordinary
+        # capture if the ring has been empty long enough to indicate a transition.
+        if timestamp - mode.last_icon > 1.15:
+            self.ring_mode = None
+        return True
+
     def analyze(self, reader: HudReader, confirmed: ConfirmReadings, image: Image.Image, timestamp: float) -> None:
+        if self.analyze_ring(reader, image, timestamp):
+            return
+        if self.ring_mode:
+            self.ring_mode = None
+            self.carousel_reader.reset()
         observation = reader.observe(image)
         layout_changed = observation.layout != self.last_layout
         if layout_changed:
@@ -159,8 +199,14 @@ class CaptureWorker:
         # A visible chooser covers the shop. Avoid running shop OCR on its cards.
         shop = self.shop_reader.read(image, observation.layout, catalog, timestamp) if self.shop_reader and not chooser_open else None
         own_view = observation.readings["level"].value is not None
-        carousel = self.carousel_reader.read(image, observation.layout, catalog, observation.visible_stage,
-                                              own_view, timestamp) if self.carousel_reader else None
+        ring_stage = observation.visible_stage
+        if ring_stage is None and self.match_stage_at is not None and timestamp - self.match_stage_at < FRESH_SECONDS:
+            ring_stage = self.match_stage
+        carousel = self.carousel_reader.read(image, observation.layout, catalog, ring_stage,
+                                              own_view, timestamp, fast=True) if self.carousel_reader else None
+        if carousel and self.carousel_reader.identified and carousel_round(ring_stage):
+            self.ring_mode = RingMode(ring_stage, observation.layout, image.size, timestamp, timestamp)
+            confirmed.reset()
         held = self.held_reader.observe(image, observation.layout, catalog, observation.visible_stage,
                                         offer, timestamp, own_view) if self.held_reader else ()
         board = None
@@ -260,6 +306,7 @@ class CaptureWorker:
 
             pipe_reader = Thread(target=receive, daemon=True)
             pipe_reader.start()
+            fast_capture = False
             try:
                 while not self.stop.is_set():
                     with ready:
@@ -279,6 +326,13 @@ class CaptureWorker:
                         confirmed.reset()
                     last_timestamp = timestamp
                     self.analyze(reader, confirmed, image, timestamp)
+                    if bool(self.ring_mode) != fast_capture:
+                        fast_capture = bool(self.ring_mode)
+                        try:
+                            child.stdin.write(b"F" if fast_capture else b"N")
+                            child.stdin.flush()
+                        except BrokenPipeError:
+                            break
             finally:
                 if child.poll() is None:
                     child.terminate()
