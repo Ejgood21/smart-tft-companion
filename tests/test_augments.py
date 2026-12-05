@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from PIL import Image, ImageDraw, ImageFont
 
-from companion.augment_advice import MatchContext, evaluate, match_name, name_groups, recommend
+from companion.augment_advice import MatchContext, evaluate, match_name, name_groups, offer_verdict, recommend
 from companion.augment_capture import OfferReader, OfferReading, reroll_button_row
 from companion.capture import CaptureWorker
 from companion.hud import HudReader, Layout, Observation
@@ -114,6 +114,14 @@ class AugmentTests(unittest.TestCase):
         self.assertEqual([r["action"] for r in with_comp], ["skip", "take", "skip"])
         self.assertIn("Moon Reroll", with_comp[1]["reason"])
         self.assertIn({"name": "Briar Reroll", "tier": "X"}, with_comp[1]["comps"])
+
+    def test_published_round_tier_controls_unpinned_fallback(self):
+        catalog = replace(catalog_fixture(), augment_tiers=(("2-1", 3, "gold", "S"), ("All", 3, "gold", "C")))
+        offers = recommend(("gold", "combat", "reserve"), catalog, MatchContext("2-1"),
+                           seen=frozenset({"level", "trade", "alternate"}))
+        self.assertEqual(offers[0]["tier"], "S")
+        self.assertTrue(offers[0]["academyTier"])
+        self.assertEqual(offer_verdict(offers), {"action": "take", "name": "Windfall"})
 
     def test_live_state_and_round_weigh_only_read_fields(self):
         catalog = catalog_fixture()
@@ -246,7 +254,7 @@ class AugmentTests(unittest.TestCase):
         partial = feed.read()["augment"]["popup"]
         self.assertEqual(partial["offers"][0]["name"], "Trade Sector")
         self.assertTrue(partial["offers"][0]["held"])
-        self.assertIsNone(partial["verdict"])
+        self.assertEqual(partial["verdict"], {"action": "hold"})
         replaced = replay(("Workshop", "Windfall", "Epoch+"))
         self.assertEqual((replaced[0]["name"], replaced[0]["action"]), ("Workshop", "take"))
         self.assertEqual(feed.read()["augment"]["popup"]["verdict"], {"action": "take", "name": "Workshop"})

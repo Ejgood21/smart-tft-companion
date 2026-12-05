@@ -12,11 +12,12 @@
 </head>
 <body>
   <div id="app"></div>
-  <aside id="augment-popup" aria-labelledby="capture-augment-title" hidden>
-    <h2 id="capture-augment-title">Augment choices</h2>
+  <dialog id="augment-popup" aria-labelledby="capture-augment-title">
+    <div class="modal-heading"><h2 id="capture-augment-title">Augment choices</h2><button type="button" id="close-captured-augments" aria-label="Close captured augment choices">×</button></div>
     <p id="captured-augment-verdict" role="status"></p>
+    <p id="augment-recommendation-basis" class="decision-note" hidden></p>
     <div id="capture-augments" class="capture-offers"></div>
-  </aside>
+  </dialog>
   <template id="capture-decisions">
     <div class="capture-decisions">
       <p id="tempo" class="capture-tempo"></p>

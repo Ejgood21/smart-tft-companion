@@ -30,10 +30,9 @@
 .capture-decisions { padding: 10px 12px; }
 .capture-decisions h3 { font-size: 13px; margin: 0 0 4px; }
 .capture-decisions section + section { margin-top: 8px; }
-#augment-popup { position: fixed; z-index: 10; right: clamp(8px, 2vw, 26px); bottom: clamp(8px, 2vw, 26px);
-  width: min(720px, calc(100vw - 32px)); max-height: 80vh; overflow: auto; padding: 14px;
-  background: #172328; border: 1px solid #53646b; border-radius: 10px; box-shadow: 0 8px 36px #0009; }
-#augment-popup h2 { margin: 0; font-size: 13px; color: var(--muted); }
+#augment-popup { max-width: 740px; max-height: 86vh; overflow: auto; }
+#augment-popup .modal-heading { align-items: center; }
+#augment-recommendation-basis { margin: -5px 0 10px; }
 #captured-augment-verdict { min-height: 1.45em; margin: 3px 0 10px; font-size: clamp(18px, 3vw, 25px); font-weight: 700; }
 #augment-popup[data-verdict="take"] #captured-augment-verdict { color: var(--green); }
 #augment-popup[data-verdict="reroll"] #captured-augment-verdict { color: var(--gold); }

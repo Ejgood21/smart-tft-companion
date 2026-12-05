@@ -26,6 +26,9 @@ def main():
     implants = CYBERNETIC_IMPLANTS["apiName"]
     data["/api/assets/augments"]["augments"].append(CYBERNETIC_IMPLANTS)
     data["/api/tierlist/comps"]["guides"][0]["augments"] = [{"apiName": implants}]
+    data["/api/tierlist/augments"] = {"augments_tierlists": [
+        {"set": 19, "stage": "2-1", "augmenttier": 3, "tier": {"B": ["gold"], "A": ["combat"], "C": ["reserve"]}},
+    ]}
     live = load_catalog(lambda host, path, **query: data[path])
     source = LiveCatalog(lambda: live)
     source.refresh()
@@ -85,8 +88,17 @@ def main():
             expect(page.locator("#hud-hp")).to_have_text("?")
             expect(page.locator("#hud-xp")).to_have_text("4/6")
             expect(page.locator("#captured-augment-verdict")).to_have_text("Reroll — Level Up! is in the pool")
+            expect(page.locator("#augment-recommendation-basis")).to_have_text("No comp selected — best by Academy tier and general fit")
+            expect(page.locator("#capture-augments .offer-tier")).to_have_text(["B", "A", "C"])
+            dialog = page.locator("#augment-popup:modal")
+            expect(dialog).to_be_visible()
+            box = dialog.bounding_box()
+            assert abs(box["x"] + box["width"] / 2 - 680) < 1 and abs(box["y"] + box["height"] / 2 - 525) < 1, box
+            assert dialog.evaluate("el => getComputedStyle(el).maxWidth") == page.locator("#anvil-dialog").evaluate("el => getComputedStyle(el).maxWidth")
             expect(page.get_by_text("Don’t take this one", exact=True)).to_have_count(0)
             flags.pop("offers")
+            flags["round"] = "2-2"
+            expect(dialog).to_have_count(0)
             expect(page.locator("#comp-select")).to_have_count(0)
             expect(page.locator(".comp-suggestion h3")).to_have_text(["High Tower Fast 9", "Moon Reroll"])
             page.locator(".comp-suggestion h3").first.click()
@@ -138,11 +150,13 @@ def main():
             }""")
 
             selectors = ("#position-board", "#shopping", "#bench", "#queue", "#shop-slots", "#capture-augments")
-            bounds = [page.locator(selector).bounding_box() for selector in selectors]
             stop.set()
             frames.join()
+            flags["round"] = "2-1"
             observe()
             fresh = feed.read()
+            expect(dialog).to_be_visible()
+            bounds = [page.locator(selector).bounding_box() for selector in selectors]
             first_verdict = fresh["augment"]["popup"]["verdict"]
             with patch("companion.service.perf_counter", return_value=perf_counter() + 3):
                 expired = feed.read()
@@ -226,13 +240,15 @@ def main():
             expect(page.locator("#capture-augments [data-call='take']")).to_have_count(0)
             expect(page.locator("#capture-augments .held-offer h4")).to_contain_text("Level Up!")
             expect(page.get_by_text("Don’t take this one", exact=True)).to_have_count(0)
+            expect(page.locator("#captured-augment-verdict")).to_have_text("Hold off until the offers are clear")
+            page.get_by_role("button", name="Close captured augment choices").click()
             page.locator("#utility-menu summary").click()
             page.get_by_role("button", name="Diagnostics", exact=True).click()
             expect(page.locator("summary", has_text="Capture and OCR diagnostics")).to_be_visible()
             assert not errors, errors
 
             feed.clear_plan()
-            flags.update({"overlay": "fast", "rod": 2, "unread": 0})
+            flags.update({"overlay": "fast", "rod": 2, "unread": 0, "round": "2-2"})
             observe()
             observe()
             overlay_page = browser.new_page(viewport={"width": 1360, "height": 1050})

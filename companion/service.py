@@ -393,18 +393,21 @@ class Feed:
                 old_rows = previous["offers"] if same_context else []
                 known_names = {row["name"] for row in offers if row["name"]}
                 previous_call = previous["verdict"] if same_context else None
-                call_confirmed = (previous_call is None or previous_call["action"] == "take"
-                                  and previous_call["name"] in known_names)
+                call_confirmed = (previous_call is None or previous_call["action"] in ("hold", "pass") or
+                                  previous_call["action"] == "take" and previous_call["name"] in known_names)
                 unchanged = bool(old_rows and any(row["name"] is None for row in offers) and all(
                     not row["name"] or row["name"] == old["name"] for row, old in zip(offers, old_rows)) and call_confirmed)
                 if not unchanged:
                     rows = [({**old, "action": "unread", "held": True} if old and old["name"] not in known_names
                              and not row["name"] else row) for row, old in zip(offers, old_rows or [None] * len(offers))]
-                    self._popup_view = {**identity, "offers": rows, "verdict": offer_verdict(offers)}
+                    self._popup_view = {**identity, "offers": rows, "verdict": offer_verdict(offers),
+                                        "generalOffers": active["generalOffers"],
+                                        "generalVerdict": offer_verdict(active["generalOffers"])}
         view = self._popup_view
-        result = {"open": True, "stage": self._chooser_stage, "fresh": phase, "offers": [], "verdict": None, **identity}
+        result = {"open": True, "stage": self._chooser_stage, "fresh": phase, "offers": [], "verdict": {"action": "hold"}, **identity}
         if view and all(view[key] == value for key, value in identity.items()) and active["dataStatus"] == "live":
-            result.update(offers=view["offers"], verdict=view["verdict"])
+            result.update(offers=view["offers"], verdict=view["verdict"], generalOffers=view["generalOffers"],
+                          generalVerdict=view["generalVerdict"])
         elif view:
             result["offers"] = [{**row, "action": "unread", "held": True, "comps": []} for row in view["offers"]]
         return result
@@ -429,6 +432,8 @@ class Feed:
         ctx = MatchContext(offer.stage, self.measured("gold", live), self.measured("hp", live),
                            self.measured("level", live))
         result["offers"] = recommend(offer.ids, catalog, ctx, selected, frozenset(self._seen_offers), plan)
+        result["generalOffers"] = (recommend(offer.ids, catalog, ctx, seen=frozenset(self._seen_offers), plan=plan)
+                                   if selected else result["offers"])
         result["basedOn"] = ["Academy augment fit", *[key for key, value in (
             ("gold", ctx.gold), ("HP", ctx.hp), ("level", ctx.level),
         ) if value is not None]]

@@ -427,16 +427,27 @@ window.smartTftCarousel = (() => {
 
     function renderAugments(data, current, state) {
       const popup = data.augment.popup;
-      el("augment-popup").hidden = !popup?.open;
-      if (!popup?.open) return;
+      if (!popup?.open) {
+        augmentDialog.close();
+        dismissedAugmentRound = null;
+        return;
+      }
+      if (dismissedAugmentRound === popup.stage) return;
+      activeAugmentRound = popup.stage;
       const guide = Academy.currentGuide(state);
       const advice = current && popup.selectedComp === (guide?.id ?? null);
-      const verdict = advice ? popup.verdict : null;
-      el("augment-popup").dataset.verdict = verdict?.action ?? "";
-      show("captured-augment-verdict", verdict?.action === "take" ? "Take " + verdict.name :
-        verdict?.action === "reroll" ? `Reroll — ${verdict.name} is in the pool` : "");
+      const general = current && !guide && Boolean(popup.generalVerdict);
+      const verdict = general ? popup.generalVerdict : advice ? popup.verdict : {action: "hold"};
+      augmentDialog.dataset.verdict = verdict.action;
+      const lines = {pass: "Don’t take these for your comp", hold: "Hold off until the offers are clear"};
+      show("captured-augment-verdict", verdict.action === "take" ? "Take " + verdict.name :
+        verdict.action === "reroll" ? `Reroll — ${verdict.name} is in the pool` : lines[verdict.action]);
+      const basis = el("augment-recommendation-basis");
+      const usingAcademy = (popup.generalOffers ?? []).some(row => row.academyTier);
+      basis.hidden = Boolean(guide) || !current;
+      show(basis.id, usingAcademy ? "No comp selected — best by Academy tier and general fit" : "No comp selected — best by general fit");
       put("capture-augments", Array.from({ length: 3 }, (_, slot) => {
-        const row = popup.offers[slot];
+        const row = general && popup.generalOffers[slot]?.name ? popup.generalOffers[slot] : popup.offers[slot];
         const readable = row?.name && !row.held;
         let action = "";
         let label = "";
@@ -447,18 +458,27 @@ window.smartTftCarousel = (() => {
           action = "reroll";
           label = "Replace this one";
         }
-        const selectedFit = advice && readable && row.fitsSelected;
+        const selectedFit = advice && guide && readable && row.fitsSelected;
         const reason = advice && readable && row.damageMismatch ? row.reason : selectedFit ? `Fits ${guide.title}` : "";
         const fits = row?.comps.filter(comp => !selectedFit || comp.name !== guide.title) ?? [];
         const names = fits.map(comp => `${esc(comp.name)} <span class="academy-tier tier-${esc(comp.tier)}">${esc(comp.tier)}</span>`).join(" · ");
         return `<article class="capture-card${row?.held ? " held-offer" : ""}" data-call="${esc(action)}">
           <h4>${row?.name ? esc(row.name) : "—"}
-            ${row?.tier ? `<span class="academy-tier tier-${esc(row.tier)}">${esc(row.tier)}</span>` : ""}</h4>
+            <span class="academy-tier offer-tier tier-${esc(row?.tier ?? "c")}" title="${row?.academyTier ? "TFTAcademy tier" : row?.tier ? "Companion fit tier" : "Tier unavailable"}">${esc(row?.tier ?? "?")}</span></h4>
           ${label ? `<p class="capture-call">${label}</p>` : ""}
           ${reason ? `<p>${esc(reason)}</p>` : ""}
           ${names ? `<p>${row.damageMismatch || selectedFit ? "Other comps · " : "Fits · "}${names}</p>` : ""}</article>`;
       }).join(""));
+      if (!augmentDialog.open) augmentDialog.showModal();
     }
+
+    const augmentDialog = el("augment-popup");
+    let activeAugmentRound, dismissedAugmentRound;
+    el("close-captured-augments").addEventListener("click", () => {
+      dismissedAugmentRound = activeAugmentRound;
+      augmentDialog.close();
+    });
+    augmentDialog.addEventListener("cancel", () => { dismissedAugmentRound = activeAugmentRound; });
 
     function renderShop(data, current, state) {
       const guide = Academy.currentGuide(state);
