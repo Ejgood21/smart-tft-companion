@@ -76,3 +76,77 @@
   #augment-popup .capture-offers { grid-template-columns: 1fr; }
   #augment-popup .capture-card { min-height: 64px; }
 }
+
+/* Academy comp signals use the same icon in lists, the header, and the pivot. */
+.comp-icon {
+  --comp-size: 36px;
+  display: inline-block;
+  position: relative;
+  flex: 0 0 var(--comp-size);
+  width: var(--comp-size);
+  height: var(--comp-size);
+  vertical-align: middle;
+}
+.comp-hex, .comp-sticker {
+  clip-path: polygon(50% 0, 96% 25%, 96% 75%, 50% 100%, 4% 75%, 4% 25%);
+}
+.comp-hex {
+  display: grid;
+  place-items: center;
+  background: var(--comp-border);
+  padding: 2px;
+}
+.comp-portrait { width: 100%; height: 100%; }
+.comp-hex::before, .comp-icon .comp-hex img {
+  grid-area: 1 / 1;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  clip-path: inherit;
+}
+.comp-hex::before {
+  content: "";
+  width: 100%;
+  height: 100%;
+  background: #18212a;
+  clip-path: inherit;
+}
+.comp-sticker {
+  position: absolute;
+  top: -2px;
+  left: -2px;
+  display: grid;
+  place-items: center;
+  width: 15px;
+  height: 16px;
+  background: var(--sticker);
+  color: var(--sticker-ink);
+  font: 800 10px/1 system-ui, sans-serif;
+}
+.comp-trend { display: grid; gap: 1px; }
+.comp-trend::before, .comp-trend::after {
+  content: "";
+  width: 8px;
+  height: 4px;
+  background: currentColor;
+  clip-path: polygon(50% 1%, 100% 100%, 50% 68%, 0 100%);
+}
+.comp-trend.down { transform: rotate(180deg); }
+.comp-features {
+  position: absolute;
+  bottom: -3px;
+  inset-inline: 0;
+  display: flex;
+  justify-content: center;
+  gap: 2px;
+}
+.comp-feature { width: 15px; height: 16px; padding: 1px; }
+.comp-pivot-button, .emblem-route > div {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.comp-pivot-button .comp-icon, .emblem-route .comp-icon, .academy-reference .comp-icon {
+  --comp-size: 29px;
+}
+.brand .comp-icon { --comp-size: 34px; }
