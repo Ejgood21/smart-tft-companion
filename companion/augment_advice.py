@@ -328,5 +328,15 @@ def recommend(
             reasons.append(f"Reroll for a chance at {rerolls[i]}.")
         result.append({"name": augment.name, "tier": tier, "action": action,
                        "comps": [{"name": comp.name, "tier": comp.tier} for comp in matches],
-                       "reason": " ".join(reasons), "damageMismatch": fit.damage_mismatch})
+                       "reason": " ".join(reasons), "damageMismatch": fit.damage_mismatch,
+                       "fitsSelected": selected is not None and selected in matches and not fit.damage_mismatch,
+                       "rerollTarget": rerolls.get(i)})
     return result
+
+
+def offer_verdict(offers: list[dict]) -> dict | None:
+    taken = next((row for row in offers if row["action"] == "take" and not row.get("damageMismatch")), None)
+    if taken:
+        return {"action": "take", "name": taken["name"]}
+    reroll = next((row for row in offers if row["action"] == "reroll" and row.get("rerollTarget")), None)
+    return {"action": "reroll", "name": reroll["rerollTarget"], "replace": reroll["name"]} if reroll else None

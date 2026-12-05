@@ -3,7 +3,7 @@
 window.smartTftCarousel = (() => {
   const el = id => document.getElementById(id);
   const renderCache = new Map();
-  const calls = { take: "TAKE", reroll: "REROLL", skip: "SKIP", buy: "BUY", ignore: "Ignore", unaffordable: "Unaffordable" };
+  const calls = { buy: "BUY", ignore: "Ignore", unaffordable: "Unaffordable" };
   const badgeFields = {
     gold: ["Gold", '<ellipse cx="8" cy="7" rx="5" ry="3"/><path d="M3 7v3c0 1.7 2.2 3 5 3s5-1.3 5-3V7"/>'],
     hp: ["HP", '<path d="M8 13 3 8a3 3 0 0 1 5-3 3 3 0 0 1 5 3Z"/>'],
@@ -100,9 +100,7 @@ window.smartTftCarousel = (() => {
     let posting = false;
     let pinVersion = 0;
     let pendingSelection = view.getState().activeComp && !view.getState().overlayPin ? "manual" : null;
-    let heldOffers = [];
     let heldShop = [];
-    let heldStage;
     let heldCrafts = [];
     let heldPositions = [];
     let lastSnapshot;
@@ -428,26 +426,37 @@ window.smartTftCarousel = (() => {
     }
 
     function renderAugments(data, current, state) {
-      const offers = data.augment;
-      const selected = Academy.currentGuide(state)?.id ?? null;
-      const shown = current && offers.offers.length > 0 && offers.selectedComp === selected;
-      if (shown) {
-        heldOffers = offers.offers;
-        heldStage = offers.stage;
-      } else if (data.fields.stage.fresh && data.game?.stage !== heldStage) {
-        heldOffers = [];
-      }
+      const popup = data.augment.popup;
+      el("augment-popup").hidden = !popup?.open;
+      if (!popup?.open) return;
+      const guide = Academy.currentGuide(state);
+      const advice = current && popup.selectedComp === (guide?.id ?? null);
+      const verdict = advice ? popup.verdict : null;
+      el("augment-popup").dataset.verdict = verdict?.action ?? "";
+      show("captured-augment-verdict", verdict?.action === "take" ? "Take " + verdict.name :
+        verdict?.action === "reroll" ? `Reroll — ${verdict.name} is in the pool` : "");
       put("capture-augments", Array.from({ length: 3 }, (_, slot) => {
-        const row = heldOffers[slot];
-        const action = shown && row?.name ? row.action : "";
-        const fits = row?.damageMismatch ? row.comps.slice(0, 3) : row?.comps;
-        const names = fits?.map(comp => `${esc(comp.name)} <span class="academy-tier tier-${esc(comp.tier)}">${esc(comp.tier)}</span>`).join(" · ");
-        return `<article class="capture-card" data-call="${esc(action)}">
+        const row = popup.offers[slot];
+        const readable = row?.name && !row.held;
+        let action = "";
+        let label = "";
+        if (readable && verdict?.action === "take") {
+          action = row.name === verdict.name ? "take" : "skip";
+          label = action === "skip" ? "Don’t take this one" : "";
+        } else if (readable && verdict?.action === "reroll" && row.name === verdict.replace) {
+          action = "reroll";
+          label = "Replace this one";
+        }
+        const selectedFit = advice && readable && row.fitsSelected;
+        const reason = advice && readable && row.damageMismatch ? row.reason : selectedFit ? `Fits ${guide.title}` : "";
+        const fits = row?.comps.filter(comp => !selectedFit || comp.name !== guide.title) ?? [];
+        const names = fits.map(comp => `${esc(comp.name)} <span class="academy-tier tier-${esc(comp.tier)}">${esc(comp.tier)}</span>`).join(" · ");
+        return `<article class="capture-card${row?.held ? " held-offer" : ""}" data-call="${esc(action)}">
           <h4>${row?.name ? esc(row.name) : "—"}
-            ${row?.tier ? `<span class="academy-tier tier-${esc(row.tier)} ${shown ? "" : "capture-quiet"}">${esc(row.tier)}</span>` : ""}</h4>
-          <strong class="capture-call">${esc(calls[action] ?? "")}</strong>
-          <p class="${shown ? "" : "capture-quiet"}">${row?.name ? esc(row.reason) : ""}</p>
-          <p class="${shown ? "" : "capture-quiet"}">${row?.damageMismatch && names ? "Other comps · " : ""}${names ?? ""}</p></article>`;
+            ${row?.tier ? `<span class="academy-tier tier-${esc(row.tier)}">${esc(row.tier)}</span>` : ""}</h4>
+          ${label ? `<p class="capture-call">${label}</p>` : ""}
+          ${reason ? `<p>${esc(reason)}</p>` : ""}
+          ${names ? `<p>${row.damageMismatch || selectedFit ? "Other comps · " : "Fits · "}${names}</p>` : ""}</article>`;
       }).join(""));
     }
 
@@ -473,7 +482,7 @@ window.smartTftCarousel = (() => {
     function renderDecisions(data) {
       const state = view.getState();
       const current = Academy.live && data.augment.dataStatus === "live";
-      const payload = [current, data.game, data.fields.stage.fresh, data.inputs.hud, data.augment.selectedComp, data.augment.offers,
+      const payload = [current, data.game, data.fields.stage.fresh, data.inputs.hud, data.augment.popup,
         data.shop.slots, data.inputs.shop, data.compRecommendation.tempo, data.itemBench.fresh];
       const key = JSON.stringify(payload);
       if (key === lastDecisionKey) return;
@@ -551,7 +560,6 @@ window.smartTftCarousel = (() => {
           captured = {};
           bag = {};
           autoAugments = {};
-          heldOffers = [];
           heldShop = [];
           heldCrafts = [];
           heldPositions = [];
@@ -593,10 +601,7 @@ window.smartTftCarousel = (() => {
         renderCarousel(next, true);
       } catch {
         // Keep card layout during a missed poll, but suppress expired calls.
-        if (lastSnapshot) {
-          renderAugments(lastSnapshot, false, view.getState());
-          renderCarousel(lastSnapshot, false);
-        }
+        if (lastSnapshot) renderCarousel(lastSnapshot, false);
         lastDecisionKey = undefined;
       } finally {
         setTimeout(poll, positionStage ? 120 : 400);

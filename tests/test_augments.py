@@ -5,6 +5,7 @@ from pathlib import Path
 from threading import Thread
 from time import perf_counter
 import unittest
+from unittest.mock import patch
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -239,13 +240,48 @@ class AugmentTests(unittest.TestCase):
         elapsed = []
         opened = replay(("Trade Sector", "Windfall", "Epoch+"))
         self.assertEqual((opened[0]["name"], opened[0]["action"]), ("Trade Sector", "take"))
+        self.assertEqual(feed.read()["augment"]["popup"]["verdict"], {"action": "take", "name": "Trade Sector"})
         transition = replay(("Unreadable", "Windfall", "Epoch+"))
         self.assertEqual((transition[0]["name"], transition[0]["action"]), (None, "unread"))
+        partial = feed.read()["augment"]["popup"]
+        self.assertEqual(partial["offers"][0]["name"], "Trade Sector")
+        self.assertTrue(partial["offers"][0]["held"])
+        self.assertIsNone(partial["verdict"])
         replaced = replay(("Workshop", "Windfall", "Epoch+"))
         self.assertEqual((replaced[0]["name"], replaced[0]["action"]), ("Workshop", "take"))
+        self.assertEqual(feed.read()["augment"]["popup"]["verdict"], {"action": "take", "name": "Workshop"})
         exhausted = replay(("Fortune Reserve", "Windfall", "Epoch+"))
         self.assertEqual(exhausted[0]["action"], "skip")
         print("Augment replay analyze times (open, unread, reroll, seen):", [round(t, 3) for t in elapsed])
+
+    def test_popup_holds_card_and_named_verdict_on_expiry_then_closes_on_home_hud(self):
+        catalog = catalog_fixture()
+        source = LiveCatalog(lambda: catalog)
+        source.refresh()
+        feed = Feed(source)
+        feed.set_capture("fixture")
+        feed.set_comp("reroll")
+        stage = "2-1"
+        offer = OfferReading(stage, catalog.patch, ("reserve", "gold", "epochplus"))
+        hud = dict.fromkeys(FIELDS, Reading())
+        with patch("companion.service.perf_counter", return_value=100.2):
+            feed.update(hud, 100, offer=offer)
+            opened = feed.read()["augment"]["popup"]
+        self.assertTrue(opened["open"])
+        self.assertEqual(opened["verdict"], {"action": "reroll", "name": "Trade Sector", "replace": "Fortune Reserve"})
+        target = next(row for row in catalog.augments if row.name == opened["verdict"]["name"])
+        replaced = next(row for row in catalog.augments if row.name == opened["verdict"]["replace"])
+        self.assertEqual(target.rarity, replaced.rarity)
+        with patch("companion.service.perf_counter", return_value=103):
+            expired = feed.read()["augment"]
+            self.assertFalse(expired["offers"])
+            self.assertEqual(expired["popup"], {**opened, "fresh": False})
+        closing = {**hud, "stage": Reading(stage), "level": Reading(4)}
+        with patch("companion.service.perf_counter", return_value=104.1):
+            feed.update(closing, 103.4)
+            self.assertEqual(feed.read()["augment"]["popup"], {**opened, "fresh": False})
+            feed.update(closing, 104)
+            self.assertEqual(feed.read()["augment"]["popup"], {"open": False})
 
     def test_fuzzy_competitor_veto_survives_alternate_ocr_profile(self):
         from companion.hud import Word

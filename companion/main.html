@@ -12,12 +12,14 @@
 </head>
 <body>
   <div id="app"></div>
+  <aside id="augment-popup" aria-labelledby="capture-augment-title" hidden>
+    <h2 id="capture-augment-title">Augment choices</h2>
+    <p id="captured-augment-verdict" role="status"></p>
+    <div id="capture-augments" class="capture-offers"></div>
+  </aside>
   <template id="capture-decisions">
     <div class="capture-decisions">
       <p id="tempo" class="capture-tempo"></p>
-      <section aria-labelledby="capture-augment-title">
-        <h3 id="capture-augment-title">Augment choices</h3><div id="capture-augments" class="capture-offers"></div>
-      </section>
       <section aria-labelledby="capture-shop-title">
         <h3 id="capture-shop-title">Shop</h3><div id="shop-slots" class="capture-shop"></div>
       </section>
