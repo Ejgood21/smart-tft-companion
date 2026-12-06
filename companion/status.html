@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Smart TFT Companion</title>
+  <style>
+    :root { color-scheme: dark; font: 16px/1.5 system-ui, sans-serif; color: #e9eefa; background: #101520; }
+    body { max-width: 44rem; margin: 3rem auto; padding: 0 1rem 2rem; }
+    h1 { margin-bottom: .25rem; }
+    #status, #updated { color: #b8c5dc; }
+    #status[data-state="live"] { color: #8ee5b9; }
+    #status[data-state="stale"], #status[data-state="unavailable"] { color: #f4c477; }
+    dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr)); gap: .75rem; }
+    dl div { padding: .8rem; background: #1a2334; border-radius: .4rem; }
+    dd { margin: .2rem 0 0; font-size: 1.4rem; font-weight: 600; }
+    dd[data-state="stale"] { color: #f4c477; }
+    small { color: #b8c5dc; }
+    a { color: #a6cbfd; }
+    summary { cursor: pointer; }
+    #ocr-attempts { white-space: pre-wrap; overflow-wrap: anywhere; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Smart TFT Companion</h1>
+    <p id="status" role="status">Connecting to the local feed…</p>
+    <dl>
+      <div><dt>Gold</dt><dd id="gold" aria-describedby="gold-detail">—</dd><small id="gold-detail"></small></div>
+      <div><dt>HP</dt><dd id="hp" aria-describedby="hp-detail">—</dd><small id="hp-detail"></small></div>
+      <div><dt>Level</dt><dd id="level" aria-describedby="level-detail">—</dd><small id="level-detail"></small></div>
+      <div><dt>Stage</dt><dd id="stage" aria-describedby="stage-detail">—</dd><small id="stage-detail"></small></div>
+    </dl>
+    <p id="updated" hidden></p>
+    <details id="diagnostics" open>
+      <summary>Capture and OCR diagnostics</summary>
+      <p id="frame-details">Waiting for a capture session.</p>
+      <pre id="ocr-attempts" hidden></pre>
+      <p><a href="/diagnostics">View local diagnostics JSON</a></p>
+    </details>
+    <p><a href="/state">View JSON feed</a></p>
+  </main>
+  <script>
+    const byId = (id) => document.getElementById(id);
+    const fields = ["gold", "hp", "level", "stage"];
+    const messages = {
+      picking: "Choose your TFT game window in the Windows capture picker.",
+      declined: "Screen capture was cancelled. Reopen the companion to choose a window.",
+      ended: "The captured window closed. Reopen the companion to choose another window.",
+      error: "Screen capture could not start or stopped. Reopen the companion to retry.",
+      unsupported: "Windows Graphics Capture is unavailable on this device.",
+      unavailable: "Local feed unavailable.",
+    };
+
+    function recognitionMessage(diagnostics, stale) {
+      const prefix = stale ? "HUD readings are stale. Showing last-known values. " : "";
+      if (!diagnostics) return prefix + "Waiting for capture diagnostics.";
+      if (!diagnostics.framesReceived) return prefix + "Capture started. No frames have reached the companion yet.";
+      if (diagnostics.lastFrameReceivedAgeMs >= 2500) return prefix + "Fresh frames have stopped arriving.";
+      if (!diagnostics.lastAttempt) return prefix + (diagnostics.lastSkip ?? "Waiting for the first OCR result.");
+      const attempt = diagnostics.lastAttempt;
+      if (attempt.frameAgeAtCompletionMs >= 2500) return prefix + "The OCR result expired before it could be published.";
+      if (attempt.missingAnchors.length) {
+        return prefix + "The " + attempt.missingAnchors.join(" and ") +
+          " HUD labels are hidden or unreadable. Readings resume when the HUD returns.";
+      }
+      return prefix + "HUD found. Waiting for values to agree across frames.";
+    }
+
+    function renderDiagnostics(diagnostics) {
+      if (!diagnostics) {
+        byId("frame-details").textContent = "Capture diagnostics unavailable.";
+        byId("ocr-attempts").hidden = true;
+        return;
+      }
+      const size = diagnostics.frameSize?.join(" × ") ?? "unknown size";
+      const receipt = diagnostics.lastFrameReceivedAgeMs == null ? "" :
+        ` Last received ${diagnostics.lastFrameReceivedAgeMs} ms ago.`;
+      const skipped = diagnostics.lastSkip == null ? "" : ` Last skip: ${diagnostics.lastSkip}.`;
+      const error = diagnostics.captureError == null ? "" : ` ${diagnostics.captureError}.`;
+      byId("frame-details").textContent = `Capture ${diagnostics.capture}. ${diagnostics.framesReceived} frames received ` +
+        `(${size}), ${diagnostics.framesAnalyzed} analyzed, ${diagnostics.framesSkipped} skipped.` + receipt + skipped + error;
+      const attempt = diagnostics.lastAttempt;
+      const details = byId("ocr-attempts");
+      details.hidden = attempt == null;
+      if (!attempt) return;
+      const lines = [attempt.layout + ` [${attempt.viewport.join(", ")}] at ${Math.round(attempt.hudScaleTried * 100)}% HUD scale`,
+        `Frame ${attempt.frameSize.join(" × ")}, ${attempt.frameAgeAtCompletionMs} ms old when OCR completed.`, ""];
+      if (attempt.layoutChanged) lines.push("Capture layout changed. Frame agreement restarted.", "");
+      for (const field of fields) {
+        const candidate = attempt.candidates[field];
+        const outcome = candidate == null ? "no accepted value" :
+          `${candidate} (${attempt.confirmed.includes(field) ? "confirmed" : "awaiting another frame"})`;
+        lines.push(`${field.toUpperCase()} · ${outcome}`);
+        if (!attempt.attempts[field].length) lines.push("  Skipped because the level label could not be used to locate gold.");
+        for (const crop of attempt.attempts[field]) {
+          const words = crop.words.map(word => `${JSON.stringify(word.text)} ${Math.round(word.confidence * 100)}%`);
+          const mode = crop.threshold == null ? "automatic contrast" : `threshold ${crop.threshold}`;
+          const method = crop.psm == null ? crop.preprocessing : [crop.preprocessing, mode, `PSM ${crop.psm}`].filter(Boolean).join(", ");
+          lines.push(`  [${crop.region.join(", ")}] (${method}) · ` +
+            (crop.error ?? (words.length ? words.join(", ") : "no OCR text")));
+        }
+      }
+      details.textContent = lines.join("\n");
+    }
+
+    function render(snapshot, diagnostics) {
+      const capture = snapshot?.capture ?? "unavailable";
+      const live = snapshot?.status === "live";
+      const status = byId("status");
+      const message = messages[capture] ?? (
+        live ? (capture === "fixture" ? "Fixture playback" : "Live") :
+        recognitionMessage(diagnostics, snapshot.status === "stale")
+      );
+      if (status.textContent !== message) status.textContent = message;
+      status.dataset.state = live ? "live" : (snapshot?.status ?? "unavailable");
+
+      for (const field of fields) {
+        const reading = snapshot?.fields?.[field];
+        const fresh = live && reading?.fresh;
+        const known = reading?.lastKnown;
+        const value = byId(field);
+        value.textContent = fresh ? snapshot.game[field] : (known?.value ?? "—");
+        value.dataset.state = fresh ? "live" : (known ? "stale" : "unavailable");
+        byId(field + "-detail").textContent = fresh ? Math.round(reading.confidence * 100) + "% OCR confidence" :
+          (known ? "Last confirmed at " + new Date(known.observedAt).toLocaleTimeString() + " · Stale" : "");
+      }
+
+      const updated = byId("updated");
+      updated.hidden = snapshot?.updatedAt == null;
+      if (!updated.hidden) {
+        const time = new Date(snapshot.updatedAt).toLocaleTimeString();
+        updated.textContent = (live ? "Latest HUD frame " : "Last readable HUD frame ") + time;
+      }
+    }
+
+    async function readJson(path) {
+      const response = await fetch(path, { signal: AbortSignal.timeout(1500) });
+      if (!response.ok) throw new Error(response.status);
+      return response.json();
+    }
+
+    async function refresh() {
+      const [snapshot, diagnostics] = await Promise.all([
+        readJson("/state").catch(() => null), readJson("/diagnostics").catch(() => null),
+      ]);
+      render(snapshot, diagnostics);
+      renderDiagnostics(diagnostics);
+      setTimeout(refresh, 400);
+    }
+    refresh();
+  </script>
+</body>
+</html>

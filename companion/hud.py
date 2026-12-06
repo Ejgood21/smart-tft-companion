@@ -1,0 +1,453 @@
+"""Read only the ranked TFT HUD's four fields from a user-selected window."""
+
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from io import BytesIO, StringIO
+import csv
+from itertools import groupby
+from math import cos, sin, tau
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+
+from PIL import Image, ImageChops, ImageOps
+
+from .state import FIELDS, Field, Reading
+
+ROOT = Path(__file__).parent.parent
+REFERENCE_SIZE = (1920, 1080)
+MIN_CONFIDENCE = 0.72
+DIGITS = "0123456789"
+LEVEL_LABEL = re.compile(r"(?:lv[l1i]?|level)\.?\s*([0-9?]{0,2})", re.IGNORECASE)
+STAGE_LABEL = re.compile(r"[1-9]-[1-9]")
+UPSCALE = 3
+PORTRAIT_STRIP = (1798, 130, 1920, 879)
+BADGE_STRIP = (1755, 141, 1859, 866)
+RING_POINTS = {
+    radius: [(round(radius * cos(tau * i / 12)), round(radius * sin(tau * i / 12))) for i in range(12)]
+    for radius in range(18, 49, 2)
+}
+
+type Box = tuple[int, int, int, int]
+type Region = tuple[float, float, float, float]
+
+
+@dataclass(frozen=True)
+class Word:
+    text: str
+    confidence: float
+    x: float
+    y: float
+    width: float
+    height: float
+
+
+@dataclass(frozen=True)
+class Layout:
+    name: str
+    viewport: Box
+    scale: float = 1.0
+
+
+def layouts(frame: Image.Image) -> list[Layout]:
+    width, height = frame.size
+    whole = (0, 0, width, height)
+    candidates = [Layout("Full frame", whole)]
+    ref_width, ref_height = REFERENCE_SIZE
+    # Uniform dark bars can hide the viewport inside a capture of any aspect ratio.
+    content = ImageOps.grayscale(frame).point([0] * 24 + [255] * 232).getbbox()
+    if content is not None:
+        x0, y0, x1, y1 = content
+        if (x1 - x0 >= width * 0.6 and y1 - y0 >= height * 0.6 and
+                max(x0 / width, y0 / height, 1 - x1 / width, 1 - y1 / height) >= 0.03):
+            candidates.insert(0, Layout("Inside dark frame edges", content))
+    if abs(width / height - ref_width / ref_height) > 0.05:
+        fit = min(width / ref_width, height / ref_height)
+        left = round((width - ref_width * fit) / 2)
+        top = round((height - ref_height * fit) / 2)
+        centered = (left, top, width - left, height - top)
+        if all(candidate.viewport != centered for candidate in candidates):
+            candidates.append(Layout("Centered 16:9 viewport", centered))
+    return candidates + [
+        Layout(candidate.name, candidate.viewport, scale)
+        for scale in (0.85, 1.15) for candidate in candidates
+    ]
+
+
+@dataclass
+class Observation:
+    layout: Layout
+    attempts: dict[Field, list[dict]]
+    readings: dict[Field, Reading]
+    missing_anchors: list[Field]
+
+
+class HudView:
+    # These fixed points are where the HUD groups are attached to the viewport.
+    anchors = {"stage": (960, 0), "level": (960, 1080), "gold": (960, 1080), "hp": (1920, 0)}
+
+    def __init__(self, frame: Image.Image, layout: Layout, ocr: "Tesseract") -> None:
+        x0, y0, x1, y1 = layout.viewport
+        resampling = Image.Resampling.BILINEAR
+        if (x1 - x0) * 2 < REFERENCE_SIZE[0] or (y1 - y0) * 2 < REFERENCE_SIZE[1]:
+            # Keep thin strokes when either axis needs more than 2× enlargement.
+            resampling = Image.Resampling.LANCZOS
+        self.im = frame.resize(REFERENCE_SIZE, resampling, box=layout.viewport)
+        self.frame = frame
+        self.layout = layout
+        self.ocr = ocr
+        self.attempts: dict[Field, list[dict]] = {field: [] for field in FIELDS}
+
+    def regions(self, field: Field, box: Box, right_edge: bool = False) -> tuple[Image.Image, Region, Region]:
+        x0, y0, x1, y1 = self.layout.viewport
+        width, height = REFERENCE_SIZE
+        if right_edge:
+            # The portrait stays round and attached to the viewport's right edge on ultrawide displays.
+            unit = (y1 - y0) / height
+            left, top, right, bottom = box
+            source = (x1 + (left - width) * unit, y0 + top * unit,
+                      x1 + (right - width) * unit, y0 + bottom * unit)
+            return self.frame, source, source
+        left, top, right, bottom = box
+        ax, ay = self.anchors[field]
+        scale = self.layout.scale
+        region = (ax + (left - ax) * scale, ay + (top - ay) * scale,
+                  ax + (right - ax) * scale, ay + (bottom - ay) * scale)
+        source = (x0 + region[0] * (x1 - x0) / width, y0 + region[1] * (y1 - y0) / height,
+                  x0 + region[2] * (x1 - x0) / width, y0 + region[3] * (y1 - y0) / height)
+        return self.im, region, source
+
+    def pixels(self, field: Field, box: Box, right_edge: bool = False) -> Image.Image:
+        im, region, _ = self.regions(field, box, right_edge)
+        left, top, right, bottom = box
+        return im.resize((right - left, bottom - top), Image.Resampling.BILINEAR, box=region)
+
+    def words(self, field: Field, box: Box, psm: int = 11, chars: str | None = None,
+              threshold: int | None = None, *, right_edge: bool = False, white_text: bool = False,
+              native_pixels: bool = False) -> list[Word]:
+        left, top, right, bottom = box
+        im, region, source = self.regions(field, box, right_edge)
+        frame_box = tuple(round(pos) for pos in source)
+        attempt = {"region": list(frame_box), "psm": psm, "threshold": threshold, "words": []}
+        if chars is not None:
+            attempt["charWhitelist"] = chars
+        if white_text:
+            attempt["preprocessing"] = "white text"
+        self.attempts[field].append(attempt)
+        x0, y0, x1, y1 = self.layout.viewport
+        if source[0] < x0 or source[1] < y0 or source[2] > x1 or source[3] > y1:
+            attempt["error"] = "Region extends outside the viewport"
+            return []
+        if native_pixels and (frame_box[0] >= frame_box[2] or frame_box[1] >= frame_box[3]):
+            attempt["error"] = "Region is smaller than a captured pixel"
+            return []
+        try:
+            if native_pixels:
+                sx = (right - left) / (frame_box[2] - frame_box[0])
+                sy = (bottom - top) / (frame_box[3] - frame_box[1])
+                words = [Word(word.text, word.confidence, left + (word.x - frame_box[0]) * sx,
+                              top + (word.y - frame_box[1]) * sy, word.width * sx, word.height * sy)
+                         for word in self.ocr.words(self.frame, frame_box, psm, chars, threshold, white_text)]
+            elif not right_edge and self.layout.scale == 1:
+                words = self.ocr.words(im, box, psm, chars, threshold, white_text)
+            else:
+                # Restore canonical crop size so glyph and anchor checks still use reference pixels.
+                resample = Image.Resampling.BICUBIC if right_edge else Image.Resampling.BILINEAR
+                crop = im.resize((right - left, bottom - top), resample, box=region)
+                words = [Word(word.text, word.confidence, word.x + left, word.y + top, word.width, word.height)
+                         for word in self.ocr.words(crop, (0, 0, crop.width, crop.height),
+                                                    psm, chars, threshold, white_text)]
+        except subprocess.TimeoutExpired:
+            attempt["error"] = "OCR timed out"
+            return []
+        except (OSError, ValueError, subprocess.CalledProcessError) as error:
+            attempt["error"] = f"OCR failed ({type(error).__name__})"
+            return []
+        attempt["words"] = [{"text": word.text[:80], "confidence": round(word.confidence, 3)}
+                            for word in words[:24]]
+        return words
+
+
+class Tesseract:
+    def __init__(self) -> None:
+        packaged = ROOT / "ocr" / "tesseract.exe"
+        if not packaged.is_file():
+            packaged = ROOT / "build" / "ocr" / "tesseract.exe"
+        executable = str(packaged) if packaged.is_file() else shutil.which("tesseract")
+        if executable is None:
+            raise OSError("Tesseract is unavailable")
+        self.command = [executable, "stdin", "stdout", "-l", "eng"]
+        if packaged.is_file():
+            self.command += ["--tessdata-dir", str(packaged.parent / "tessdata")]
+
+    def words(self, im: Image.Image, box: Box, psm: int = 11, chars: str | None = None,
+              threshold: int | None = None, white_text: bool = False) -> list[Word]:
+        crop = im.crop(box)
+        if white_text:
+            # Bright digits have signal in all three channels. The gold rim has less blue.
+            red, green, blue = crop.convert("RGB").split()
+            crop = ImageChops.darker(ImageChops.darker(red, green), blue)
+        else:
+            crop = ImageOps.grayscale(crop)
+        if threshold is None:
+            crop = ImageOps.invert(ImageOps.autocontrast(crop, cutoff=1))
+        else:
+            crop = crop.point([0 if intensity >= threshold else 255 for intensity in range(256)])
+        crop = crop.resize((crop.width * UPSCALE, crop.height * UPSCALE), Image.Resampling.BICUBIC)
+        crop = ImageOps.expand(crop, border=12, fill="white")
+        buffer = BytesIO()
+        crop.save(buffer, format="PNG")
+        command = self.command + ["--psm", str(psm), "-c", "tessedit_create_tsv=1"]
+        if chars is not None:
+            command += ["-c", f"tessedit_char_whitelist={chars}"]
+        output = subprocess.run(
+            command, input=buffer.getvalue(), capture_output=True, timeout=1.4, check=True,
+            env={**os.environ, "OMP_THREAD_LIMIT": "1"},
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        rows = csv.DictReader(StringIO(output.stdout.decode("utf-8", "replace")), delimiter="\t")
+        if rows.fieldnames is None or not {"level", "conf", "text", "left", "top", "width", "height"}.issubset(rows.fieldnames):
+            raise ValueError("Tesseract did not return TSV results")
+        result = []
+        for row in rows:
+            if row["level"] != "5" or not row["text"].strip():
+                continue
+            result.append(Word(
+                row["text"].strip(), max(0.0, min(1.0, float(row["conf"]) / 100)),
+                box[0] + (int(row["left"]) - 12) / UPSCALE,
+                box[1] + (int(row["top"]) - 12) / UPSCALE,
+                int(row["width"]) / UPSCALE, int(row["height"]) / UPSCALE,
+            ))
+        return result
+
+
+def unique(candidates: list[Reading]) -> Reading:
+    valid = {reading.value for reading in candidates if reading.confidence >= MIN_CONFIDENCE}
+    if len(valid) == 1:
+        return max((r for r in candidates if r.value in valid), key=lambda r: r.confidence)
+    return Reading(confidence=max((r.confidence for r in candidates), default=0.0))
+
+
+def highlighted_portrait(strip: Image.Image) -> tuple[tuple[int, int, int] | None, bool]:
+    """Locate a unique large gold portrait rim and distinguish ambiguous rows."""
+    width, height = strip.size
+    gold = bytes(red >= 170 and green >= 132 and -6 <= red - green <= 91 and green - blue >= 45
+                 for red, green, blue in strip.convert("RGB").get_flattened_data())
+    matches = []
+    for radius in range(26, 49, 2):
+        offsets = [dy * width + dx for dx, dy in RING_POINTS[radius]]
+        inner = [dy * width + dx for dx, dy in RING_POINTS[radius - 8]]
+        for x in range(max(radius, 48), min(width - radius, 94), 2):
+            for y in range(radius, height - radius, 2):
+                center = y * width + x
+                if not (gold[center + radius] and gold[center + radius * width]):
+                    continue
+                score = sum(gold[center + offset] for offset in offsets)
+                if score >= 10 and sum(gold[center + offset] for offset in inner) <= score - 3:
+                    matches.append((score, x, y, radius))
+    if not matches:
+        return None, False
+    _, x, y, radius = max(matches)
+    if any(abs(y - other_y) > 35 for _, _, other_y, _ in matches):
+        return None, True
+    return (x + PORTRAIT_STRIP[0], y + PORTRAIT_STRIP[1], radius), False
+
+
+def larger_hp_badge(strip: Image.Image) -> Box | None:
+    """Find a single taller, left-aligned badge in a roster without a colored rim."""
+    mask = ImageOps.grayscale(strip).point([0] * 195 + [255] * 61)
+    row_ink = mask.resize((1, mask.height), Image.Resampling.BOX).get_flattened_data()
+    badges = []
+    for present, group in groupby(enumerate(row_ink), key=lambda row: row[1] != 0):
+        rows = list(group)
+        if not present or not 16 <= len(rows) <= 35:
+            continue
+        top, bottom = rows[0][0], rows[-1][0] + 1
+        left, _, right, _ = mask.crop((0, top, mask.width, bottom)).getbbox()
+        if left <= 66 and 8 <= right - left <= 70:
+            x, y = BADGE_STRIP[:2]
+            badges.append((x + left - 5, y + top - 5, x + right + 5, y + bottom + 5))
+    return badges[0] if len(badges) == 1 else None
+
+
+class HudReader:
+    def __init__(self) -> None:
+        self.ocr = Tesseract()
+        self.pool = ThreadPoolExecutor(max_workers=2)
+        self.frame_size = None
+        self.candidates: list[Layout] = []
+        self.candidate_index = 0
+        self.previous_layout: Layout | None = None
+        self.retry_previous = True
+        self.previous_layout_failed = False
+
+    def close(self) -> None:
+        self.pool.shutdown(cancel_futures=True)
+
+    def read(self, frame: Image.Image) -> dict[Field, Reading]:
+        return self.observe(frame).readings
+
+    def observe(self, frame: Image.Image) -> Observation:
+        if self.frame_size != frame.size:
+            self.frame_size = frame.size
+            self.previous_layout = None
+            self.candidates.clear()
+            self.previous_layout_failed = False
+        if self.previous_layout is not None and self.retry_previous:
+            layout = self.previous_layout
+        else:
+            if not self.candidates:
+                self.candidates = [layout for layout in layouts(frame) if layout != self.previous_layout]
+                self.candidate_index = 0
+            layout = self.candidates[self.candidate_index]
+        view = HudView(frame, layout, self.ocr)
+        stage_job = self.pool.submit(self.read_stage, view)
+        hp_job = self.pool.submit(self.read_hp, view)
+        level, anchor, used_wide_level_crop = self.read_level(view)
+        stage = stage_job.result()
+        gold = self.read_gold(view, anchor) if anchor is not None else Reading()
+        result = {"gold": gold, "hp": hp_job.result(), "level": level, "stage": stage}
+        missing = [field for field, reading in (("stage", stage), ("level", level)) if reading.value is None]
+        if missing or (used_wide_level_crop and gold.value is None):
+            if layout == self.previous_layout:
+                # Give a known layout one more frame before probing other crops.
+                self.retry_previous = not self.previous_layout_failed
+                self.previous_layout_failed = True
+            else:
+                self.retry_previous = True
+                self.candidate_index += 1
+                if self.candidate_index == len(self.candidates):
+                    self.candidates.clear()
+        else:
+            if self.previous_layout != layout:
+                self.previous_layout = layout
+                self.candidates.clear()
+            self.retry_previous = True
+            self.previous_layout_failed = False
+        if missing:
+            # Require both anchors before interpreting any result as a match.
+            result = {field: Reading(confidence=result[field].confidence) for field in FIELDS}
+        return Observation(layout, view.attempts, result, missing)
+
+    def read_stage(self, view: HudView) -> Reading:
+        for box, psm, threshold in (
+            ((747, 2, 837, 36), 11, 178), ((762, 5, 832, 37), 7, None), ((710, 0, 875, 57), 11, None),
+        ):
+            words = view.words("stage", box, psm, DIGITS + "-", threshold)
+            reading = unique([
+                Reading(word.text, word.confidence)
+                for word in words if STAGE_LABEL.fullmatch(word.text) and 9 <= word.height <= 32
+            ])
+            if reading.value is not None:
+                return reading
+        return reading
+
+    def read_level(self, view: HudView) -> tuple[Reading, Word | None, bool]:
+        reading = Reading()
+        for box, psm, threshold, wide in (
+            ((240, 863, 538, 916), 7, 172, False),
+            ((240, 872, 538, 908), 7, None, False),
+            ((206, 830, 575, 945), 11, None, True),
+        ):
+            labels = []
+            for word in view.words("level", box, psm=psm, threshold=threshold):
+                match = LEVEL_LABEL.fullmatch(word.text.rstrip(".,:"))
+                if match is not None and word.confidence >= 0.50 and 10 <= word.height <= 32:
+                    labels.append((word, match[1]))
+            if len(labels) != 1:
+                continue
+            anchor, suffix = labels[0]
+            edge = round(anchor.x + anchor.width)
+            if suffix:
+                # OCR sometimes joins the digits to the label. Use the right end of that word.
+                left = round(edge - anchor.height * (0.60 * len(suffix) + 0.18)) - 3
+                right = edge + 4
+            else:
+                left, right = edge, edge + 55
+            digits_box = (left, round(anchor.y) - 6, right, round(anchor.y + anchor.height) + 7)
+            reading = unique([
+                Reading(int(word.text), word.confidence)
+                for word in view.words("level", digits_box, psm=7, chars=DIGITS, threshold=threshold)
+                if word.text in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11")
+                and 9 <= word.height <= 32
+            ])
+            if reading.value is not None:
+                return reading, anchor, wide
+        return reading, None, True
+
+    def read_gold(self, view: HudView, anchor: Word) -> Reading:
+        # Gold and the level label move together with the bottom bar.
+        center_y = round(anchor.y + anchor.height / 2)
+        x0, y0, x1, y1 = view.layout.viewport
+        if (x1 - x0) / (y1 - y0) > 1.9 or (
+            view.layout.name == "Centered 16:9 viewport" and view.frame.width / view.frame.height > 1.9
+        ):
+            return self.read_ultrawide_gold(view, center_y)
+        start = round(anchor.x + 656)
+        box = (start, center_y - 16, start + 99, center_y + 17)
+        tight = (start + 17, center_y - 15, start + 86, center_y + 16)
+        for region, threshold in ((box, 175), (tight, 165), (tight, None)):
+            words = view.words("gold", region, psm=7, chars=DIGITS, threshold=threshold)
+            reading = unique([
+                Reading(int(word.text), word.confidence)
+                for word in words if word.text.isascii() and word.text.isdigit() and
+                len(word.text) <= 3 and 9 <= word.height <= 31 and
+                anchor.x + 670 <= word.x and word.x + word.width < box[2]
+            ])
+            if reading.value is not None:
+                return reading
+        return reading
+
+    def read_ultrawide_gold(self, view: HudView, center_y: int) -> Reading:
+        # Horizontal HUD gaps do not stretch with an ultrawide viewport. Use the screen
+        # center for the gold badge and the level label only for its height.
+        x0, y0, x1, y1 = view.layout.viewport
+        ref_width, ref_height = REFERENCE_SIZE
+        aspect_correction = (y1 - y0) / ref_height * ref_width / (x1 - x0)
+        left, right = (round(ref_width / 2 + offset * aspect_correction) for offset in (16, 108))
+        box = (left, center_y - 20, right, center_y + 21)
+        for threshold in (158, 180):
+            words = view.words("gold", box, 7, DIGITS, threshold, white_text=True, native_pixels=True)
+            reading = unique([
+                Reading(int(word.text), word.confidence)
+                for word in words if word.text.isascii() and word.text.isdigit() and len(word.text) <= 3
+                and 9 <= word.height <= 31 and left + 2 <= word.x and word.x + word.width <= right - 2
+            ])
+            if reading.value is not None:
+                return reading
+        return reading
+
+    def read_hp(self, view: HudView) -> Reading:
+        portrait, ambiguous = highlighted_portrait(view.pixels("hp", PORTRAIT_STRIP, right_edge=True))
+        x0, y0, x1, y1 = view.layout.viewport
+        badge = None
+        if portrait is None and not ambiguous and view.layout.name != "Centered 16:9 viewport" and (x1 - x0) / (y1 - y0) < 1.9:
+            badge = larger_hp_badge(view.pixels("hp", BADGE_STRIP))
+        if portrait is None and badge is None:
+            _, _, region = view.regions("hp", PORTRAIT_STRIP, right_edge=True)
+            view.attempts["hp"].append({
+                "region": [round(pos) for pos in region], "words": [], "preprocessing": "portrait search",
+                "error": "Multiple highlighted rows" if ambiguous else "No unique local-player row",
+            })
+            return Reading()
+        if portrait is None:
+            crops = ((badge, 165, False), (badge, None, False))
+        else:
+            x, y, radius = portrait
+            edge = x - radius
+            # The HP badge is immediately to the left of the highlighted portrait.
+            tight = (edge - 68, y - 18, edge - 1, y + 21)
+            wide = (edge - 79, y - 23, edge + 4, y + 24)
+            crops = ((tight, 198, True), (tight, 155, True), (wide, 194, False))
+        readings = []
+        for box, threshold, white_text in crops:
+            if portrait is not None and not white_text and any(r.confidence >= MIN_CONFIDENCE for r in readings):
+                break
+            for word in view.words("hp", box, psm=7, chars=DIGITS, threshold=threshold,
+                                   right_edge=portrait is not None, white_text=white_text):
+                if (word.text.isascii() and word.text.isdigit() and len(word.text) <= 3
+                        and int(word.text) <= 150 and 9 <= word.height <= 35):
+                    readings.append(Reading(int(word.text), word.confidence))
+        return unique(readings)
