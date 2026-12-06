@@ -31,6 +31,7 @@ def main(command):
         assert state["source"] == "fixture", state
         assert state["augment"]["offers"] == [], state
         assert state["shop"]["status"] == "unavailable", state
+        assert state["itemBench"]["status"] == "unavailable" and state["itemBench"]["suggestions"] == [], state
         slots = state["shop"]["slots"]
         assert len(slots) == 5 and all(not slot["fresh"] and slot["name"] is None for slot in slots), state
         expected = {"gold": 42, "level": 6, "hp": 86, "stage": "3-2"}
@@ -41,6 +42,10 @@ def main(command):
             page = response.read()
             assert b"Capture and OCR diagnostics" in page and b"Augment offers" in page
             assert b'id="shop-slots"' in page
+            assert b'id="item-bench"' in page
+        with urlopen(ADDRESS + "/component-icons/DA_Component_RecurveBow", timeout=2) as response:
+            image = response.read()
+            assert response.headers.get_content_type() == "image/webp" and image[:4] == b"RIFF" and image[8:12] == b"WEBP"
         with urlopen(ADDRESS + "/diagnostics", timeout=2) as response:
             diagnostics = json.load(response)
         assert diagnostics["framesReceived"] >= diagnostics["framesAnalyzed"] >= 2, diagnostics

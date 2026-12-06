@@ -1,0 +1,256 @@
+"""Read the left-side inventory tray and rank craftable items for the selected guide."""
+
+from base64 import b64decode
+from collections import Counter
+from dataclasses import dataclass
+from functools import lru_cache
+from io import BytesIO
+import json
+from math import sqrt
+from pathlib import Path
+
+from PIL import Image, ImageStat
+
+from .hud import REFERENCE_SIZE, Layout
+from .live_data import Catalog, Comp, Item
+from .state import ConfirmReadings, Reading
+
+ICON_FILE = Path(__file__).with_name("item_icons.json")
+STRIP_WIDTH = 140
+ROWS = 10
+MIN_SIMILARITY = .81
+MIN_MARGIN = .085
+OTHER = "other:"
+TILE = 47
+PITCH = 54
+BENCH_SCALES = (1.0, 1.15, .85, .90, 1.05, 1.20, 1.25)
+type SlotOrigin = tuple[int, int, float]
+
+
+@dataclass(frozen=True)
+class BenchReading:
+    patch: str
+    counts: tuple[tuple[str, int], ...]
+    confidence: float
+    unread: int
+
+
+@lru_cache
+def icon_art() -> dict[str, bytes]:
+    return {ident: b64decode(data, validate=True) for ident, data in json.loads(ICON_FILE.read_bytes()).items()}
+
+
+def signature(image: Image.Image) -> tuple[float, ...]:
+    """Normalize brightness while retaining each channel and the art's spatial layout."""
+    image = image.convert("RGB").resize((16, 16), Image.Resampling.LANCZOS)
+    rgb = image.tobytes()
+    mean = sum(rgb) / len(rgb)
+    values = tuple(pixel - mean for pixel in rgb)
+    spread = sqrt(sum(value * value for value in values))
+    return tuple(value / spread for value in values) if spread else values
+
+
+@lru_cache
+def templates() -> dict[str, tuple[float, ...]]:
+    return {ident: signature(Image.open(BytesIO(data))) for ident, data in icon_art().items()}
+
+
+def match_icon(image: Image.Image, bank: dict[str, tuple[float, ...]] | None = None) -> tuple[str | None, float]:
+    observed = signature(image)
+    references = templates() if bank is None else bank
+    ranks = sorted(((sum(a * b for a, b in zip(observed, ref)), ident) for ident, ref in references.items()),
+                   reverse=True)
+    if not ranks:
+        return None, 0.0
+    score, ident = ranks[0]
+    if score < MIN_SIMILARITY or len(ranks) > 1 and score - ranks[1][0] < MIN_MARGIN:
+        return None, 0.0
+    return ident, min(1.0, score)
+
+
+def bench_strip(frame: Image.Image, layout: Layout) -> Image.Image:
+    x0, y0, x1, y1 = layout.viewport
+    height = REFERENCE_SIZE[1]
+    span = min(x1 - x0, STRIP_WIDTH * (y1 - y0) / height)
+    return frame.resize((STRIP_WIDTH, height), Image.Resampling.BILINEAR, box=(x0, y0, x0 + span, y1))
+
+
+def edge_strength(pixels, left: int, top: int, size: int) -> float:
+    """Measure the continuous raised rim inside the dark outer boundary."""
+    inner = round(size * .05)
+    stop = size - 1
+    points = tuple(round(size * fraction) for fraction in (.26, .50, .74))
+    sides = (
+        ((left + k, top + inner, left + k, top) for k in points),
+        ((left + k, top + stop - inner, left + k, top + stop) for k in points),
+        ((left + inner, top + k, left, top + k) for k in points),
+        ((left + stop - inner, top + k, left + stop, top + k) for k in points),
+    )
+    contrasts = [sorted(sum(pixels[x, y]) - sum(pixels[x0, y0]) for x, y, x0, y0 in side)[1] / 3
+                 for side in sides]
+    if sum(value >= 14 for value in contrasts) < 3:
+        return 0.0
+    return sum(min(value, 70) for value in contrasts) / 4
+
+
+@dataclass(frozen=True)
+class Grid:
+    left: int
+    top: int
+    scale: float
+
+    @property
+    def size(self) -> int:
+        return round(TILE * self.scale)
+
+    def column(self, pixels, col: int) -> list[SlotOrigin]:
+        x = self.left + round(PITCH * self.scale * col)
+        slots = []
+        for row in range(ROWS):
+            position = self.top + round(PITCH * self.scale * row)
+            strength, y = max((edge_strength(pixels, x, position + dy, self.size), position + dy)
+                              for dy in (0, -1, 1, -2, 2))
+            slots.append((x, y, strength))
+        return slots
+
+
+def find_grid(stripe: Image.Image, scale_hint: float, previous: Grid | None) -> tuple[Grid | None, list[SlotOrigin]]:
+    pixels = stripe.load()
+    if previous is not None:
+        rows = previous.column(pixels, 0)
+        if sum(bool(score) for _, _, score in rows) >= 9:
+            return previous, rows
+
+    best = None
+    best_rows = []
+    best_quality = (0, 0.0)
+    for scale in dict.fromkeys((scale_hint, *BENCH_SCALES)):
+        size = round(TILE * scale)
+        for x in range(round(9 * scale) - 1, round(9 * scale) + 2):
+            for y in range(165, 390):
+                if not edge_strength(pixels, x, y, size):
+                    continue
+                grid = Grid(x, y, scale)
+                rows = grid.column(pixels, 0)
+                quality = (sum(bool(score) for _, _, score in rows), sum(score for _, _, score in rows))
+                if quality > best_quality:
+                    best, best_rows, best_quality = grid, rows, quality
+        if best_quality[0] == ROWS:
+            break
+    return (best, best_rows) if best_quality[0] >= 8 else (None, [])
+
+
+def read_inventory(frame: Image.Image, layout: Layout, previous: Grid | None, known: frozenset[str]):
+    stripe = bench_strip(frame, layout)
+    grid, slots = find_grid(stripe, layout.scale, previous)
+    if grid is None:
+        return None
+    second = grid.column(stripe.load(), 1)
+    # Trait badges next to the collapsed tray do not have a repeated square rim.
+    open_column = sum(bool(score) for _, _, score in second) >= 5
+    slots += second if open_column else []
+    counts = Counter()
+    lowest = 1.0
+    unread = 0
+    pad = round(5 * grid.scale)
+    pixels = stripe.load()
+    for x, y, rim in slots:
+        if rim == 0:
+            unread += 1
+            continue
+        artwork = stripe.crop((x + pad, y + pad, x + grid.size - pad, y + grid.size - pad))
+        r, g, b = pixels[x + grid.size // 2, y + round(grid.size * .05)]
+        if max(ImageStat.Stat(artwork).mean) < 19 and not (r > b + 13 and g > b + 7):
+            continue
+        ident, score = match_icon(artwork)
+        if ident in known:
+            counts[ident] += 1
+            lowest = min(lowest, score)
+        elif ident is None or not ident.startswith(OTHER):
+            unread += 1
+    return grid, tuple(sorted(counts.items())), lowest, unread, len(slots)
+
+
+class ItemBenchReader:
+    def __init__(self) -> None:
+        self.agreement = ConfirmReadings(("bench",))
+        self._grid: Grid | None = None
+        self._viewport = None
+        self._catalog_key = None
+        self.last_attempt: dict | None = None
+
+    def reset(self) -> None:
+        self.agreement.reset()
+
+    def read(self, frame: Image.Image, layout: Layout, catalog: Catalog | None, captured: float,
+             own_view: bool) -> BenchReading | None:
+        self.last_attempt = None
+        if catalog is None:
+            self.reset()
+            self._catalog_key = None
+            return None
+
+        known = frozenset(item.id for item in catalog.items if item.kind == "components")
+        key = (catalog.patch, known)
+        if self._catalog_key != key or self._viewport != layout.viewport:
+            self.reset()
+            self._grid = None
+            self._catalog_key, self._viewport = key, layout.viewport
+        if not own_view:
+            self.agreement.update({}, captured)
+            return None
+
+        inventory = read_inventory(frame, layout, self._grid, known)
+        if inventory is None:
+            self.agreement.update({}, captured)
+            self.last_attempt = {"visible": False}
+            return None
+        grid, counts, score, unread, total = inventory
+        self._grid = grid
+        self.last_attempt = {"visible": True, "scale": grid.scale, "slots": total, "unread": unread,
+                             "candidates": dict(counts), "confidence": round(score if counts else 0, 3)}
+        vote = self.agreement.update({"bench": Reading(repr((counts, unread)), score)}, captured)["bench"]
+        return BenchReading(catalog.patch, counts, vote.confidence, unread) if vote.value is not None else None
+
+
+def craftable_items(counts: Counter, item_index: dict[str, Item], comp: Comp) -> list[dict]:
+    wants = Counter(comp.item_targets)
+    choices = []
+    for priority, ident in enumerate(dict.fromkeys(comp.item_targets), 1):
+        recipe = Counter(item_index[ident].recipe) if ident in item_index else Counter()
+        possible = min((counts[part] // needed for part, needed in recipe.items()), default=0)
+        if possible:
+            choices.append({
+                "id": ident, "name": item_index[ident].name, "priority": priority, "count": min(possible, wants[ident]),
+                "recipe": [{"id": part, "name": item_index[part].name, "count": needed} for part, needed in recipe.items()],
+            })
+    return choices
+
+
+def item_bench_state(reading: BenchReading | None, catalog: Catalog | None, comp: Comp | None,
+                     data_status: str) -> dict:
+    result = {"status": "unavailable", "dataStatus": data_status, "fresh": False,
+              "confidence": 0.0, "unreadSlots": None, "components": [],
+              "comp": {"id": comp.id, "name": comp.name, "tier": comp.tier} if comp else None,
+              "suggestionStatus": "unavailable", "suggestions": []}
+    if catalog is None:
+        return result
+    result["suggestionStatus"] = "stale" if comp else "read-only"
+    if reading is None or reading.patch != catalog.patch:
+        result["status"] = "stale"
+        return result
+
+    index = {item.id: item for item in catalog.items}
+    counts = Counter({ident: count for ident, count in reading.counts if ident in index and index[ident].kind == "components"})
+    unread = reading.unread + sum(count for ident, count in reading.counts if ident not in counts)
+    if unread and not counts:
+        result.update(status="stale", unreadSlots=unread)
+        return result
+    result.update(status="partial" if unread else "live", fresh=True, confidence=round(reading.confidence, 3),
+                  unreadSlots=unread, components=[
+                      {"id": ident, "name": index[ident].name, "count": count, "icon": f"/component-icons/{ident}"}
+                      for ident, count in counts.items()
+                  ])
+    if comp:
+        result.update(suggestionStatus="ready", suggestions=craftable_items(counts, index, comp))
+    return result

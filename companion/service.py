@@ -10,6 +10,7 @@ from typing import Literal
 
 from .augment_advice import OFFER_STAGES, MatchContext, recommend
 from .augment_capture import OfferReading
+from .item_bench import OTHER, BenchReading, icon_art, item_bench_state
 from .live_data import Catalog, Comp, LiveCatalog
 from .shop import ShopReading, shop_state
 from .state import FIELDS, FRESH_SECONDS, Field, Reading, Value, game_state
@@ -43,6 +44,7 @@ class Feed:
         self._comp: str | None = None
         self._offer: tuple[OfferReading, float] | None = None
         self._shop: tuple[ShopReading, float] | None = None
+        self._bench: tuple[BenchReading, float] | None = None
         self._seen_stage: str | None = None
         self._seen_offers: set[str] = set()
         self._last_stage: str | None = None
@@ -66,6 +68,7 @@ class Feed:
                 self._readable = False
                 self._offer = None
                 self._shop = None
+                self._bench = None
             if status in ("ended", "declined", "error", "unsupported"):
                 self._comp = None
                 self._seen_stage = None
@@ -99,7 +102,8 @@ class Feed:
             }
 
     def update(self, readings: dict[Field, Reading], captured: float, attempt: dict | None = None,
-               offer: OfferReading | None = None, shop: ShopReading | None = None) -> None:
+               offer: OfferReading | None = None, shop: ShopReading | None = None,
+               bench: BenchReading | None = None) -> None:
         with self._lock:
             self._readings = readings
             age = perf_counter() - captured
@@ -113,6 +117,7 @@ class Feed:
                 self._last_stage = stage
             self._offer = (offer, captured) if active and offer is not None else None
             self._shop = (shop, captured) if active and shop is not None else None
+            self._bench = (bench, captured) if active and bench is not None else None
             if self._offer is not None:
                 if self._seen_stage != offer.stage:
                     self._seen_offers.clear()
@@ -184,6 +189,9 @@ class Feed:
             catalog, data_status = self.catalog()
             selected = next((c for c in catalog.comps if c.id == self._comp), None) if catalog else None
             shop = self._shop[0] if self._shop and 0 <= now - self._shop[1] < FRESH_SECONDS else None
+            bench = self._bench[0] if self._bench and 0 <= now - self._bench[1] < FRESH_SECONDS else None
+            if catalog is None:
+                self._bench = None
             return {
                 "status": status,
                 "updatedAt": self._updated_at,
@@ -194,6 +202,7 @@ class Feed:
                 "fields": fields,
                 "augment": self.augment_state(now, live, catalog, data_status, selected),
                 "shop": shop_state(shop, catalog, selected, self.measured("gold", live), data_status),
+                "itemBench": item_bench_state(bench, catalog, selected, data_status),
             }
 
 
@@ -241,6 +250,13 @@ def make_server(feed: Feed, port: int = FEED_PORT) -> ThreadingHTTPServer:
                 self.respond(200, "application/json", data)
             elif self.path == "/":
                 self.respond(200, "text/html; charset=utf-8", status_page)
+            elif self.path.startswith("/component-icons/"):
+                ident = self.path.removeprefix("/component-icons/")
+                icon = icon_art().get(ident) if not ident.startswith(OTHER) else None
+                if icon is not None:
+                    self.respond(200, "image/webp", icon)
+                else:
+                    self.respond(404, "text/plain", b"Not found")
             else:
                 self.respond(404, "text/plain", b"Not found")
 
@@ -277,7 +293,7 @@ def make_server(feed: Feed, port: int = FEED_PORT) -> ThreadingHTTPServer:
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Cross-Origin-Resource-Policy", "same-origin")
             self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; "
-                             "style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+                             "style-src 'unsafe-inline'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
             for name, value in (headers or {}).items():
                 self.send_header(name, value)
             self.end_headers()

@@ -36,6 +36,14 @@ class Champion:
 
 
 @dataclass(frozen=True)
+class Item:
+    id: str
+    name: str
+    kind: str
+    recipe: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class Comp:
     id: str
     slug: str
@@ -45,6 +53,7 @@ class Comp:
     featured: str | None
     listed: tuple[str, ...]
     final_units: frozenset[str] = frozenset()
+    item_targets: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -54,6 +63,7 @@ class Catalog:
     augments: tuple[Augment, ...]
     comps: tuple[Comp, ...]
     champions: tuple[Champion, ...] = ()
+    items: tuple[Item, ...] = ()
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -66,7 +76,7 @@ def get_json(host: str, path: str, **query) -> dict:
         raise ValueError("Unexpected data endpoint")
     url = f"https://{host}{path}" + ("?" + urlencode(query) if query else "")
     request = Request(url, headers={"Accept": "application/json", "Cache-Control": "no-cache",
-                                    "User-Agent": "SmartTFTCompanion/4"}, method="GET")
+                                    "User-Agent": "SmartTFTCompanion/6"}, method="GET")
     with build_opener(NoRedirect()).open(request, timeout=6) as response:
         data = response.read(MAX_RESPONSE + 1)
     if len(data) > MAX_RESPONSE:
@@ -99,6 +109,38 @@ def augment_id(row) -> str | None:
     return None
 
 
+def item_order(guide: dict, items: tuple[Item, ...]) -> tuple[str, ...]:
+    """Apply the guide's Item Priority order to the actual lineup, one copy at a time."""
+    recipes = {item.id: item.recipe for item in items if item.recipe}
+    components = {item.id for item in items if item.kind == "components"}
+    carry = (guide.get("mainChampion") or {}).get("apiName")
+    units = sorted(guide["finalComp"], key=lambda unit: unit.get("apiName") != carry)
+    available = [ident for unit in units for ident in unit.get("items") or () if ident in recipes]
+    priorities = [row.get("apiName") for row in guide.get("carousel") or ()]
+    chosen = {}
+    for index, ident in enumerate(priorities):
+        if ident in available:
+            chosen[index] = ident
+            available.remove(ident)
+
+    ordered = []
+    if not any(ident in recipes for ident in priorities):
+        for unit in guide.get("earlyComp") or ():
+            for ident in unit.get("items") or ():
+                if ident in available:
+                    ordered.append(ident)
+                    available.remove(ident)
+    for index, ident in enumerate(priorities):
+        if index in chosen:
+            ordered.append(chosen[index])
+        elif ident in components:
+            match = next((target for target in available if ident in recipes[target]), None)
+            if match:
+                ordered.append(match)
+                available.remove(match)
+    return tuple(ordered + available)
+
+
 def load_catalog(fetch=get_json) -> Catalog:
     patch = academy_patch(fetch(ACADEMY, "/tierlist/comps/__data.json"))
     game_set = int(patch.split(".", 1)[0])
@@ -110,12 +152,13 @@ def load_catalog(fetch=get_json) -> Catalog:
     if not unit:
         raise ValueError("No Academy guide with a playable champion")
     filters = dict(unit=unit, patch="current", queue=1100, days=3, rank=RANKS, permit_filter_adjustment="true")
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=5) as pool:
         assets = pool.submit(fetch, ACADEMY, "/api/assets/augments", set=game_set)
         champion_assets = pool.submit(fetch, ACADEMY, "/api/assets/champions", set=game_set)
+        item_assets = pool.submit(fetch, ACADEMY, "/api/assets/items", set=game_set)
         meta_overall = pool.submit(fetch, METATFT, "/tft-stat-api/unit_detail_overall", **filters)
         meta_items = pool.submit(fetch, METATFT, "/tft-stat-api/unit_detail_items", **filters, num_items=3)
-        augments_data, champion_data = assets.result(), champion_assets.result()
+        augments_data, champion_data, item_data = assets.result(), champion_assets.result(), item_assets.result()
         overall, items = meta_overall.result(), meta_items.result()
 
     if any(m.get("unit") != unit or m.get("tft_set") != f"TFTSet{game_set}" for m in (overall, items)):
@@ -132,8 +175,17 @@ def load_catalog(fetch=get_json) -> Catalog:
 
     assets = augments_data["augments"]
     unit_assets = champion_data["champions"]
-    if any(a.get("set", game_set) != game_set for a in (*assets, *unit_assets)):
+    item_rows = item_data["items"]
+    if any(a.get("set", game_set) != game_set for a in (*assets, *unit_assets, *item_rows)):
         raise ValueError("Academy returned mixed-set assets")
+    components = {row["apiName"] for row in item_rows if not row.get("disabled") and row.get("type") == "components"}
+    items = tuple(
+        Item(row["apiName"], row["name"], row["type"], tuple(recipe) if len(recipe) == 2 else ())
+        for row in item_rows for recipe in (row.get("composition") or (),)
+        if not row.get("disabled") and row.get("apiName") and row.get("name")
+        and row.get("type") in ("components", "craftables", "emblems")
+        and all(part in components for part in recipe)
+    )
     augments = tuple(
         Augment(a["apiName"], a["name"].strip(), a.get("description") or "",
                 tuple(a.get("stages") or ()), a["tier"])
@@ -144,7 +196,8 @@ def load_catalog(fetch=get_json) -> Catalog:
         Comp(str(g["id"]), g.get("compSlug") or "", g["title"], g["tier"], g.get("style") or "",
              augment_id(g.get("mainAugment")),
              tuple(filter(None, map(augment_id, g.get("augments") or ()))),
-             frozenset(u["apiName"] for u in g.get("finalComp") or () if isinstance(u.get("apiName"), str)))
+             frozenset(u["apiName"] for u in g["finalComp"] if isinstance(u.get("apiName"), str)),
+             item_order(g, items))
         for g in guides if g.get("id") and g.get("title") and g.get("tier") in COMP_TIERS
     )
     champions = tuple(dict.fromkeys(
@@ -153,9 +206,9 @@ def load_catalog(fetch=get_json) -> Catalog:
         and isinstance(c.get("name"), str) and c["name"].strip()
         and type(c.get("cost")) is int and 1 <= c["cost"] <= 5
     ))
-    if not augments or not comps or not champions:
+    if not augments or not comps or not champions or not components or not any(item.recipe for item in items):
         raise ValueError("Empty Academy catalog")
-    return Catalog(patch, game_set, augments, comps, champions)
+    return Catalog(patch, game_set, augments, comps, champions, items)
 
 
 class LiveCatalog:
