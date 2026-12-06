@@ -263,7 +263,7 @@
         lines.push(...(attempt.attempts.homeShop ?? []).map(formatCrop));
         if (board.bars != null) lines.push(`  ${board.bars} anonymous health bars · ${JSON.stringify(board.counts)}`);
         for (const row of board.rows ?? []) if (row.slots.some(Boolean)) lines.push(
-          `  Rail [${row.rail.join(", ")}] · icon sizes ${row.iconSizes.join(", ")} · ${row.slots.map(id => id ?? "—").join(" / ")}`);
+          `  Rail [${row.rail.join(", ")}] · icon sizes ${row.iconSizes.join(", ")}${row.itemOffsetPx ? ` · row offset ${row.itemOffsetPx}px` : ""} · ${row.slots.map(id => id ?? "—").join(" / ")}`);
       }
       if (diagnostics.itemHistory?.length) {
         lines.push("", "RECENT INVENTORY CHANGES");

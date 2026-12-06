@@ -1,4 +1,5 @@
 from collections import Counter
+from dataclasses import replace
 from io import BytesIO
 from time import perf_counter
 from types import SimpleNamespace
@@ -10,11 +11,11 @@ from carousel_fixture import carousel_catalog
 from test_item_bench import bench_frame
 from companion.board_items import BoardItemReader, BoardReading, PlanningWindow
 from companion.carousel_capture import artwork
-from companion.equipped_inventory import craft_count
+from companion.equipped_inventory import craft_count, remaining_targets
 from companion.capture import CaptureWorker
 from companion.hud import HudReader, Layout, Observation, Word
 from companion.item_bench import BenchReading, ItemBenchReader
-from companion.live_data import LiveCatalog
+from companion.live_data import Item, LiveCatalog
 from companion.service import Feed
 from companion.shop import ShopReading, ShopSlot
 from companion.state import ConfirmReadings, Reading
@@ -379,6 +380,42 @@ class BoardItemTests(unittest.TestCase):
         guarded = replay("4-1", 286, [ROD], (ROD,), scout=True)
         self.assertEqual(guarded["itemTotals"], end["itemTotals"])
         self.assertEqual(guarded["entered"], {})
+
+    def test_infinity_edge_combined_during_combat_is_counted_next_home_planning(self):
+        edge = "DA_InfinityEdge"
+        catalog = replace(self.catalog, items=(*self.catalog.items, Item(edge, "Infinity Edge", "craftables")))
+        source = LiveCatalog(lambda: catalog)
+        source.refresh()
+        feed = Feed(source)
+        feed.set_capture("fixture")
+        reader = BoardItemReader()
+        for index, (stage, timer, equipped) in enumerate([
+            ("4-5", 90, ()), ("4-6", 350, (ROD,)), ("4-6", 320, (ROD,)),
+            ("4-6", 300, (ROD,)), ("4-6", None, (edge,)), ("4-6", 180, (edge,)),
+            ("4-7", 350, (edge,)), ("4-7", 325, (edge,)), ("4-7", 300, (edge,)),
+        ]):
+            frame = planning_frame(timer, item_row=equipped)
+            if stage == "4-7":
+                tile = frame.crop((687, 430, 712, 455))
+                ImageDraw.Draw(frame).rectangle((687, 430, 711, 454), fill="#414a54")
+                frame.paste(tile, (682, 430))
+            captured = perf_counter()
+            board = reader.read(frame, STANDARD, catalog, stage, captured, home_shop=True, overlay=False)
+            hud = {field: Reading(value, .98) for field, value in
+                   {"gold": 61, "hp": 59, "level": 6, "stage": stage}.items()}
+            attempt = {"boardItems": {**reader.last_attempt, "window": reader.window.reason}}
+            bench = BenchReading(catalog.patch, (), .99, 0) if reader.home_view else None
+            feed.update(hud, captured, attempt, bench=bench, board=board)
+            if index in (4, 5, 6, 7):
+                self.assertNotIn(edge, feed.read()["inventory"]["observedCompleted"])
+        inventory = feed.read()["inventory"]
+        self.assertEqual(inventory["itemTotals"], [
+            {"id": edge, "count": 1, "loose": 0, "equipped": 1, "unresolved": 0},
+        ])
+        comp = replace(catalog.comps[0], item_targets=(edge, edge, CAP))
+        self.assertEqual(remaining_targets(comp, Counter(inventory["observedCompleted"])).item_targets, (edge, CAP))
+        trace = feed.diagnostics()["lastAttempt"]["boardItems"]
+        self.assertEqual((trace["reason"], trace["rows"][0]["itemOffsetPx"]), ("confirmed", -5))
 
     def test_transfer_keeps_total_through_partial_read_and_stale_board(self):
         live = LiveCatalog(lambda: self.catalog)

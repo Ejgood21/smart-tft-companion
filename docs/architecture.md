@@ -192,3 +192,11 @@ The main view shows captured quantities and equipped counts in Owned items. The 
 The verified guide catalog carries Academy's style, featured champion cost, sticker, and featured item and augment. Comparing the live guide response to the rendered tierlist produced the default outlines for 1-Cost Reroll, 2-Cost Reroll, 3-Cost Reroll, 4-Cost Fast 8, and Fast 9 in grey, green, blue, purple, and gold. With a known style, the live featured champion cost determines the outline when it differs. For example, Academy renders 5-cost carries on some Fast 8 builds in gold. Unknown styles use silver.
 
 Sticker values 1, 2, and 3 are New, Rising, and Falling. Values 9, 10, and 11 display A, B, and C badges. Only the live guide's explicit featured item and enabled featured augment get a secondary icon. Art comes from the companion's local assets. If a portrait is missing, its outline and markers still render. The regression fixture records 36 live cards and their rendered cues. [Academy tierlist](https://tftacademy.com/tierlist/comps) · [Academy guide feed](https://tftacademy.com/api/tierlist/comps)
+
+## Slice 23 ownership and open augment choices
+
+The equipped detector replay reproduced a five-pixel shift between a home health rail and the start of its item row. The reader can recover the row origin from a uniquely matched first icon before scanning later slots. The same home-board, planning, and two-frame checks apply. A combine during combat appears after confirmation in the next home planning round.
+
+The top ownership strip uses held inventory counts and shows where each item was seen. Confirmed completed copies cover the corresponding number of displayed targets without changing the saved plan. The first uncovered target drives the compact badge in Carousel priorities.
+
+The feed retains the last observed offer slots for the duration of the chooser. A changed guide re-scores those slots even between reads. The browser can use the general verdict while the new guide is being acknowledged. A visible selected-comp damage mismatch still vetoes a general take. An unread slot is marked on its own card.
