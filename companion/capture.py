@@ -14,6 +14,7 @@ from .augment_advice import OFFER_STAGES
 from .augment_capture import OfferReader
 from .hud import HudReader, Layout, ROOT
 from .service import CaptureStatus, Feed
+from .shop import ShopReader
 from .state import FRESH_SECONDS, ConfirmReadings
 
 MAX_PIXELS = 16_000_000
@@ -57,6 +58,7 @@ class CaptureWorker:
         self.thread = Thread(target=self.run, daemon=True)
         self.last_layout: Layout | None = None
         self.offer_reader: OfferReader | None = None
+        self.shop_reader: ShopReader | None = None
         self.offer_stage: tuple[str, float] | None = None
 
     def run(self) -> None:
@@ -67,6 +69,7 @@ class CaptureWorker:
                 return
             reader = HudReader()
             self.offer_reader = OfferReader(reader.ocr)
+            self.shop_reader = ShopReader(reader.ocr, reader.pool)
             confirmed = ConfirmReadings()
             if self.fixture is not None:
                 self.feed.set_capture("fixture")
@@ -93,6 +96,7 @@ class CaptureWorker:
             confirmed.reset()
         self.last_layout = observation.layout
         readings = confirmed.update(observation.readings, timestamp)
+        catalog, _ = self.feed.catalog()
         offer = None
         if observation.visible_stage in OFFER_STAGES:
             self.offer_stage = observation.visible_stage, timestamp
@@ -100,11 +104,14 @@ class CaptureWorker:
             self.offer_stage = None
         if self.offer_reader and self.offer_stage and timestamp - self.offer_stage[1] < FRESH_SECONDS:
             stage = self.offer_stage[0]
-            offer = self.offer_reader.read(image, observation.layout, stage, self.feed.catalog()[0])
+            offer = self.offer_reader.read(image, observation.layout, stage, catalog)
             if offer is not None:
                 self.offer_stage = stage, timestamp
+        shop = self.shop_reader.read(image, observation.layout, catalog, timestamp) if self.shop_reader else None
         if perf_counter() - timestamp >= FRESH_SECONDS:
             confirmed.reset()
+            if self.shop_reader:
+                self.shop_reader.agreement.reset()
         self.feed.update(readings, timestamp, {
             "frameSize": image.size,
             "layout": observation.layout.name,
@@ -115,7 +122,7 @@ class CaptureWorker:
             "candidates": {field: reading.value for field, reading in observation.readings.items()},
             "confirmed": [field for field, reading in readings.items() if reading.value is not None],
             "attempts": observation.attempts,
-        }, offer)
+        }, offer, shop)
 
     def native(self, reader: HudReader, confirmed: ConfirmReadings) -> None:
         packaged = ROOT / "capture" / "tft-capture.exe"

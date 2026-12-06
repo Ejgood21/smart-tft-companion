@@ -1,0 +1,19 @@
+{
+  "patch": "19.1",
+  "set": 19,
+  "champions": [
+    {"id": "DA_Annie19", "name": "Annie", "cost": 2},
+    {"id": "DA_Ashe19", "name": "Ashe", "cost": 2},
+    {"id": "DA_Elise19", "name": "Elise", "cost": 1},
+    {"id": "DA_Gnar19", "name": "Gnar", "cost": 1},
+    {"id": "DA_Zeri19", "name": "Zeri", "cost": 5},
+    {"id": "DA_Jinx19", "name": "Jinx", "cost": 4},
+    {"id": "DA_Kaisa19", "name": "Kai'Sa", "cost": 3},
+    {"id": "DA_TwistedFate19", "name": "Twisted Fate", "cost": 5},
+    {"id": "DA_AkaliKDA19", "name": "Akali", "cost": 5},
+    {"id": "DA_Akali_TrueDamage19", "name": "Akali", "cost": 5}
+  ],
+  "comp": {"id": "fixture", "name": "Fixture Line", "tier": "S", "finalUnits": ["DA_Annie19", "DA_Zeri19"]},
+  "offers": ["DA_Annie19", "DA_Ashe19", "DA_Elise19", "DA_Gnar19", "DA_Zeri19"],
+  "reroll": ["DA_Annie19", "DA_Kaisa19", "DA_TwistedFate19", "DA_Jinx19", "DA_Zeri19"]
+}

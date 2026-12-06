@@ -35,6 +35,18 @@
     [data-action="reroll"] .offer-action { color: #f4c477; }
     [data-action="skip"] .offer-action { color: #ebb4ab; }
     .offer-comps { color: #d4def0; }
+    .shop-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .4rem; }
+    .shop-head h2 { margin: 0; }
+    #shop-comp { color: #b8c5dc; }
+    #shop-status { margin: .35rem 0 .65rem; }
+    #shop-slots { display: grid; grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr)); gap: .6rem; }
+    #shop-slots article { padding: .65rem; border-top: 3px solid #526078; border-radius: .4rem; background: #1a2334; }
+    #shop-slots h3 { margin: 0; font-size: 1.02rem; overflow-wrap: anywhere; }
+    #shop-slots article[data-action="buy"] { border-color: #8ee5b9; }
+    #shop-slots article[data-action="unaffordable"], #shop-slots article[data-action="gold-unread"] { border-color: #f4c477; }
+    .shop-cost, .shop-action { display: block; }
+    [data-action="buy"] .shop-action { color: #8ee5b9; }
+    [data-action="unaffordable"] .shop-action, [data-action="gold-unread"] .shop-action { color: #f4c477; }
     @media (max-width: 600px) { #augment-offers { grid-template-columns: 1fr; } }
   </style>
 </head>
@@ -52,6 +64,14 @@
       <p id="augment-status" role="status">Checking live Academy and MetaTFT data…</p>
       <p id="comp-error" role="status" hidden>Could not select that comp. Check the live data status.</p>
       <div id="augment-offers"></div>
+    </section>
+    <section aria-labelledby="shop-title">
+      <div class="shop-head">
+        <h2 id="shop-title">Shop</h2>
+        <small id="shop-comp"></small>
+      </div>
+      <p id="shop-status" role="status">Waiting for shop readings…</p>
+      <div id="shop-slots"></div>
     </section>
     <dl>
       <div><dt>Gold</dt><dd id="gold" aria-describedby="gold-detail">—</dd><small id="gold-detail"></small></div>
@@ -74,6 +94,7 @@
     const compSelect = byId("comp-select");
     let compOptions = "";
     let offerCards = "";
+    let shopCards = "";
     let savingComp = false;
     const messages = {
       picking: "Choose your TFT game window in the Windows capture picker.",
@@ -210,6 +231,45 @@
       byId("augment-offers").replaceChildren(...cards);
     }
 
+    function renderShop(shop) {
+      const message = !shop ? "Local feed unavailable." :
+        shop.dataStatus === "loading" ? "Checking live Academy and MetaTFT data…" :
+        shop.status === "unavailable" ? "Shop unread. Buy flags unavailable until live data is verified." :
+        shop.status === "stale" ? "Shop stale. Waiting for readable slots." :
+        shop.status === "partial" ? "Some shop slots are unread." : "";
+      const status = byId("shop-status");
+      status.hidden = !message;
+      if (status.textContent !== message) status.textContent = message;
+      byId("shop-comp").textContent = shop?.comp ? `${shop.comp.name} · ${shop.comp.tier}` : "";
+      const key = JSON.stringify(shop);
+      if (shopCards === key) return;
+      shopCards = key;
+
+      const labels = { buy: "BUY", ignore: "Ignore", unaffordable: "Unaffordable", "gold-unread": "Gold unread" };
+      const cards = (shop?.slots ?? []).map(slot => {
+        const card = document.createElement("article");
+        if (slot.action) card.dataset.action = slot.action;
+        card.setAttribute("aria-label", `Shop slot ${slot.slot}`);
+        const title = document.createElement("h3");
+        title.textContent = slot.name ?? "Unread";
+        card.append(title);
+        if (slot.cost !== null) {
+          const price = document.createElement("small");
+          price.className = "shop-cost";
+          price.textContent = `${slot.cost} gold`;
+          card.append(price);
+        }
+        if (labels[slot.action]) {
+          const flag = document.createElement("strong");
+          flag.className = "shop-action";
+          flag.textContent = `${labels[slot.action]} · ${shop.comp.tier}`;
+          card.append(flag);
+        }
+        return card;
+      });
+      byId("shop-slots").replaceChildren(...cards);
+    }
+
     compSelect.addEventListener("change", async () => {
       const id = compSelect.value || null;
       savingComp = true;
@@ -239,6 +299,7 @@
         readJson("/state").catch(() => null), readJson("/diagnostics").catch(() => null),
       ]);
       renderOffers(snapshot?.augment);
+      renderShop(snapshot?.shop);
       render(snapshot, diagnostics);
       renderDiagnostics(diagnostics);
       setTimeout(refresh, 400);
