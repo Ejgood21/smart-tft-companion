@@ -205,6 +205,27 @@ def slot_border(pixels: np.ndarray, dark: np.ndarray, x: int, y: int, size: int)
     return "counter" if np.count_nonzero((r >= 185) & (g >= 145) & (b <= 100)) >= 5 else None
 
 
+def read_slot(image: Image.Image, pixels: np.ndarray, dark: np.ndarray, left: int, top: int,
+              sizes: list[int], slot: int, strict: bool) -> tuple[bool, dict[str, float]]:
+    bordered = False
+    scores = {}
+    for side in sizes:
+        expected_x = left + slot * side
+        for x in range(expected_x - 2, expected_x + 3):
+            for y in range(top - 2, top + 3):
+                border = slot_border(pixels, dark, x, y, side)
+                if border is None:
+                    continue
+                bordered = True
+                upper = border == "counter"
+                bottom = y + (round(side * .75) if upper else side - 1)
+                ident, score = (upper_matcher() if upper else matcher()).identify(
+                    image.crop((x + 1, y + 1, x + side - 1, bottom)))
+                if ident is not None and score >= (.94 if strict else .91 if upper else .88):
+                    scores[ident] = max(score, scores.get(ident, 0))
+    return bordered, scores
+
+
 def scan_items(image: Image.Image, pixels: np.ndarray, bars: tuple[Bar, ...],
                allowed: frozenset[str], rows: list[dict] | None = None) -> tuple[tuple[tuple[str, int], ...], float, int]:
     counts = Counter()
@@ -218,25 +239,22 @@ def scan_items(image: Image.Image, pixels: np.ndarray, bars: tuple[Bar, ...],
         # The health rail and the equipped-item overlay can scale separately.
         # Test the reference icon pitch as well as the rail-scaled pitch.
         sizes = sorted(set(range(scaled_side - 2, scaled_side + 3)) | set(range(ITEM_SIDE - 2, ITEM_SIDE + 3)))
+        origin = left
         slots = []
         gap = False
         for slot in range(3):
-            bordered = False
-            scores = {}
-            for side in sizes:
-                expected_x = left + slot * side
-                for x in range(expected_x - 2, expected_x + 3):
-                    for y in range(top - 2, top + 3):
-                        border = slot_border(pixels, dark, x, y, side)
-                        if border is None:
-                            continue
-                        bordered = True
-                        upper = border == "counter"
-                        bottom = y + (round(side * .75) if upper else side - 1)
-                        ident, score = (upper_matcher() if upper else matcher()).identify(
-                            image.crop((x + 1, y + 1, x + side - 1, bottom)))
-                        if ident is not None and score >= (.94 if gap else .91 if upper else .88):
-                            scores[ident] = max(score, scores.get(ident, 0))
+            bordered, scores = read_slot(image, pixels, dark, origin, top, sizes, slot, gap)
+            if slot == 0 and not bordered:
+                # Some rails start several pixels to the right or left of the
+                # icon strip. A strong, unambiguous first icon anchors the row.
+                displaced = []
+                for offset in (-5, 5):
+                    _, shifted = read_slot(image, pixels, dark, left + offset, top, sizes, 0, True)
+                    if shifted:
+                        displaced.append((left + offset, shifted))
+                if len(displaced) == 1 and len(displaced[0][1]) == 1 and displaced[0][1].keys() <= allowed:
+                    origin, scores = displaced[0]
+                    bordered = True
             if not bordered:
                 gap = True
                 slots.append(None)
@@ -258,7 +276,7 @@ def scan_items(image: Image.Image, pixels: np.ndarray, bars: tuple[Bar, ...],
                 slots[i] = "unread"
                 unread += 1
         if rows is not None:
-            rows.append({"rail": [bar.x, bar.y, bar.width], "iconSizes": sizes, "slots": slots})
+            rows.append({"rail": [bar.x, bar.y, bar.width], "iconSizes": sizes, "slots": slots, "itemOffsetPx": origin - left})
     return tuple(sorted(counts.items())), lowest, unread
 
 

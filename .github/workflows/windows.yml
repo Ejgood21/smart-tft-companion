@@ -61,6 +61,13 @@ jobs:
         with:
           path: build/vcpkg-cache
           key: tesseract-static-${{ runner.os }}-v1
+      - name: Run browser regressions
+        env:
+          PYTHONPATH: .
+        run: |
+          python -m pip install playwright==1.62.0
+          python -m playwright install chromium
+          python tests/check_main_browser.py
       - run: node tests/check_ring.cjs
       - run: node tests/check_comp_icons.cjs
       - name: Run tests and the labeled screenshot benchmark

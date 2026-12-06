@@ -222,13 +222,6 @@
 .topbar{padding-inline:max(24px,calc((100% - 1168px)/2))}
 #comp-fit{display:flex;align-items:center;flex-wrap:wrap;gap:5px 9px;margin-top:5px;color:var(--muted);font-size:12px;font-weight:500;letter-spacing:0}
 #comp-fit:not([hidden])+small{display:none}
-#next-build{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:5px 14px;margin-bottom:12px;padding:14px 18px 16px;border:1px solid #655637;border-radius:12px;background:linear-gradient(110deg,#30271d,#1b2225 72%);box-shadow:inset 3px 0 var(--gold)}
-.next-build-label{grid-column:1/-1;color:var(--gold);font-size:11px;font-weight:750;letter-spacing:.1em;text-transform:uppercase}
-#next-build>.icon{width:48px;height:48px;border-color:#a88d59}
-#next-build strong{display:block;color:#fff3d9;font-size:clamp(20px,3.2vw,31px);line-height:1.18;overflow-wrap:anywhere}
-.next-build-target span,.next-build-status{display:block;color:#c9bdab;font-size:12px}
-.next-build-target span{margin-top:3px}
-.next-build-status{padding:4px 8px;border:1px solid #665638;border-radius:5px;text-align:center}
 
 .shopping{position:static;width:100%;margin-bottom:10px}
 .shopping .panelhead{padding:10px 12px 7px}
@@ -301,14 +294,10 @@
 @media(max-width:680px){
   .topbar{min-height:0;padding:10px 12px;gap:8px}
   .topright .actions>button{min-height:34px;font-size:11px;padding:5px 8px}
-  #next-build{padding:10px 12px 12px;gap:5px 9px}
-  #next-build>.icon{width:42px;height:42px}
-  .next-build-status{max-width:80px;font-size:11px;padding:3px 5px}
   .shoppinglist:has(.decision-need){grid-auto-columns:124px}
   .shoppingfoot{display:none}
   .opener-banner,.augment-priority{padding-inline:9px}
   #opener-guidance{font-size:12px}
-  main:not(:has(#next-build:not([hidden]))) #opener-guidance{font-size:11px;font-weight:600;letter-spacing:-.32px}
 }
 
 .explore-owned>.owned-emblem{
