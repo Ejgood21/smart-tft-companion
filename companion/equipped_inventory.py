@@ -8,26 +8,39 @@ from .live_data import Comp
 
 @dataclass
 class ItemLocations:
-    """Keep ownership through an incomplete tray-to-board transfer."""
+    """Keep the last confirmed tray and board until their next reads."""
 
     patch: str | None = None
     loose: Counter = field(default_factory=Counter)
     equipped: Counter = field(default_factory=Counter)
-    unresolved: Counter = field(default_factory=Counter)
+    tray_at_board_read: Counter = field(default_factory=Counter)
 
-    def record(self, patch: str | None, loose: Counter | None, equipped: Counter | None, complete: bool) -> None:
+    def record(self, patch: str | None, loose: Counter | None, equipped: Counter | None,
+               recipes: dict[str, tuple[str, ...]]) -> None:
         if loose is None and equipped is None:
             return
         if patch != self.patch:
             self.patch = patch
-            self.loose, self.equipped, self.unresolved = Counter(), Counter(), Counter()
-        previous = self.loose + self.equipped + self.unresolved
+            self.loose, self.equipped, self.tray_at_board_read = Counter(), Counter(), Counter()
+        previous = self.loose + self.equipped
+        saw_board = equipped is not None
         if loose is None:
             loose = self.loose & (previous - equipped)
+            # The new board can confirm a craft before the tray agrees. Spend
+            # only the remaining ingredients, after observed tray/board losses.
+            spent = (self.tray_at_board_read - loose) + (self.equipped - equipped)
+            for item, copies in (equipped - previous).items():
+                parts = Counter(recipes.get(item, ()))
+                for _ in range(copies):
+                    missing = parts - spent
+                    if missing <= loose:
+                        loose -= missing
+                        spent -= parts
         if equipped is None:
             equipped = self.equipped & (previous - loose)
         self.loose, self.equipped = loose, equipped
-        self.unresolved = Counter() if complete else previous - loose - equipped
+        if saw_board:
+            self.tray_at_board_read = loose.copy()
 
 
 def remaining_targets(comp: Comp | None, completed: Counter) -> Comp | None:

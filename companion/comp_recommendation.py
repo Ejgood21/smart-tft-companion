@@ -296,7 +296,8 @@ def swing_component(catalog: Catalog, evidence: MatchEvidence, pinned: Comp, alt
     return None
 
 
-def comp_state(catalog: Catalog | None, evidence: MatchEvidence, selected: Comp | None) -> tuple[dict, Comp | None]:
+def comp_state(catalog: Catalog | None, evidence: MatchEvidence, selected: Comp | None,
+               *, locked: bool = False) -> tuple[dict, Comp | None]:
     result = {"status": "unavailable", "top": [], "pinned": None, "alternative": None,
               "tempo": {"action": "unavailable", "text": "Waiting for verified live data."}}
     if catalog is None:
@@ -330,7 +331,7 @@ def comp_state(catalog: Catalog | None, evidence: MatchEvidence, selected: Comp 
         pinned = next((row for row in rows if row.comp.id == selected.id), None)
         if pinned:
             result["pinned"] = view(pinned)
-        alternative = next((row for row in candidates if row.comp.id != selected.id), None) if any_evidence else None
+        alternative = next((row for row in candidates if row.comp.id != selected.id), None) if any_evidence and not locked else None
         if alternative:
             result["alternative"] = view(alternative)
             outlook = alternative.driver

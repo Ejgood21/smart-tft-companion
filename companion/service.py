@@ -118,6 +118,7 @@ class Feed:
         self._carousel: tuple[CarouselReading, float] | None = None
         self._ring_only = False
         self._held: tuple[str, tuple[tuple[str, str], ...]] | None = None
+        self._hero_lock: tuple[str, str] | None = None
         self._loot = OpenerLoot()
         self._loot_patch: str | None = None
         self._seen_stage: tuple[str, str | None] | None = None
@@ -135,9 +136,30 @@ class Feed:
     def catalog(self):
         return self._catalog.read() if self._catalog is not None else (None, "unavailable")
 
+    def lock_hero_goal(self, catalog: Catalog | None) -> None:
+        if self._hero_lock or catalog is None:
+            return
+        taken = dict(self._held[1]) if self._held and self._held[0] == catalog.patch else {}
+        taken.update((stage, ident) for stage, ident in zip(OFFER_STAGES, self._entered_augments) if ident)
+        hero_ids = {ident for ident in taken.values() if ident.endswith("_HeroAugment")}
+        if not hero_ids:
+            return
+        heroes = {a.id: a.name for a in catalog.augments if a.id in hero_ids}
+        choices = [comp for comp in catalog.comps if comp.featured in heroes]
+        if choices:
+            chosen = next((comp for comp in choices if comp.id == self._comp), choices[0])
+            self._hero_lock = chosen.id, heroes[chosen.featured]
+            if self._comp != chosen.id:
+                self._comp, self._queue = chosen.id, None
+            self._pin_source = "hero"
+            self._overlay_votes.reset()
+
     def set_comp(self, ident: str | None) -> bool:
         with self._lock:
             catalog, _ = self.catalog()
+            self.lock_hero_goal(catalog)
+            if self._hero_lock:
+                return ident == self._hero_lock[0]
             if ident is not None and (catalog is None or not any(c.id == ident for c in catalog.comps)):
                 return False
             self._comp = ident
@@ -152,6 +174,9 @@ class Feed:
                 return False
             catalog, _ = self.catalog()
             ident = entry["id"]
+            self.lock_hero_goal(catalog)
+            if self._hero_lock and ident != self._hero_lock[0]:
+                return False
             selection = entry.get("selection", "manual")
             if selection == "sync" and ident != self._comp:
                 return False
@@ -165,7 +190,7 @@ class Feed:
             if any(item not in items for item in (*entry["completed"], *overrides)):
                 return False
             self._comp = ident
-            if selection != "sync":
+            if selection != "sync" and not self._hero_lock:
                 self._pin_source = "manual" if selection == "manual" else None
                 self._overlay_votes.reset()
             if selection == "reset":
@@ -176,6 +201,7 @@ class Feed:
             self._completed = tuple(entry["completed"])
             self._completed_overrides = frozenset((*entry["completed"], *overrides))
             self._entered_augments = tuple(entry.get("enteredAugments", ()))
+            self.lock_hero_goal(catalog)
             self._urgent = entry.get("urgent", False)
             return True
 
@@ -191,6 +217,7 @@ class Feed:
         self._completed = ()
         self._completed_overrides = frozenset()
         self._entered_augments = ()
+        self._hero_lock = None
         self._urgent = False
         self._board, self._board_current = None, False
         self._bench_known = None
@@ -315,7 +342,7 @@ class Feed:
                     self._readings = readings
                     self._analysis_finished = completed
                 self._last_stage = stage
-            if active and academy_pin and self._pin_source != "manual" and self.catalog()[0] is academy_pin[0]:
+            if active and academy_pin and self._pin_source not in ("manual", "hero") and self.catalog()[0] is academy_pin[0]:
                 candidate = academy_pin[1]
                 pin = self._overlay_votes.update({"comp": Reading(candidate.id)}, captured)["comp"].value
                 if pin is not None and pin != self._comp:
@@ -353,12 +380,16 @@ class Feed:
             if self._bench or self._board_current:
                 patch = bench.patch if self._bench else board.patch
                 matching_board = self._board_current and board.patch == patch
+                catalog, _ = self.catalog()
+                recipes = ({item.id: item.recipe for item in catalog.items if item.recipe}
+                           if catalog and catalog.patch == patch else {})
                 self._locations.record(patch, Counter(dict(bench.counts)) if self._bench else None,
                                        Counter(dict(board.counts)) if matching_board else None,
-                                       bool(self._bench and matching_board and not (bench.unread or board.unread)))
+                                       recipes)
             self._carousel = (carousel, captured) if active and carousel is not None else None
             if active and held:
                 self._held = held
+                self.lock_hero_goal(self.catalog()[0])
             if active and isinstance(stage, str):
                 loot_sample = opener_bench or bench
                 components = None
@@ -513,6 +544,7 @@ class Feed:
                 }
             status = "live" if live else "stale" if self._game is not None else "idle"
             catalog, data_status = self.catalog()
+            self.lock_hero_goal(catalog)
             selected = next((c for c in catalog.comps if c.id == self._comp), None) if catalog else None
             shop = self._shop[0] if self._shop and self.observation_current(self._shop[1], now) else None
             bench = self._bench[0] if self._bench and self.observation_current(self._bench[1], now) else None
@@ -527,18 +559,19 @@ class Feed:
             shown_loose = {i: n for i, n in locations.loose.items() if i in kinds and i not in self._completed_overrides}
             shown_equipped = {i: n for i, n in locations.equipped.items()
                               if i in kinds and i not in self._entered and i not in self._completed_overrides}
-            unresolved = {i: n for i, n in locations.unresolved.items()
-                          if i in kinds and i not in self._entered and i not in self._completed_overrides}
-            owned_ids = shown_loose.keys() | shown_equipped.keys() | unresolved.keys() | self._entered.keys() | set(self._completed)
+            owned_ids = shown_loose.keys() | shown_equipped.keys() | self._entered.keys() | set(self._completed)
             owned_totals = []
             manual_completed = Counter(self._completed)
             for ident in sorted(owned_ids):
                 loose = self._entered.get(ident, shown_loose.get(ident, 0))
                 equipped = shown_equipped.get(ident, 0)
-                pending = unresolved.get(ident, 0)
-                total = loose + equipped + pending + manual_completed[ident]
+                total = loose + equipped + manual_completed[ident]
                 if total and ident in kinds:
-                    owned_totals.append({"id": ident, "count": total, "loose": loose, "equipped": equipped, "unresolved": pending})
+                    owned_totals.append({"id": ident, "count": total, "loose": loose, "equipped": equipped})
+            strip = {
+                "loose": dict(sorted((i, n) for i, n in locations.loose.items() if kinds.get(i) == "components")),
+                "equipped": dict(sorted((i, n) for i, n in locations.equipped.items() if i in kinds and kinds[i] != "components")),
+            }
             captured_components = tuple((ident, count) for ident, count in board_counts.items()
                                         if kinds.get(ident) == "components" and ident not in self._entered)
             captured_completed = Counter({ident: count for ident, count in board_counts.items()
@@ -590,7 +623,9 @@ class Feed:
             current_plan = remaining_targets(plan, automatic if self._queue is not None else Counter(completed))
             augment_plan = AugmentPlan(components, current_plan.item_targets if current_plan else None, completed,
                                        tuple(augment_held.values()), self._urgent)
-            decisions, _ = comp_state(catalog, evidence, selected)
+            decisions, _ = comp_state(catalog, evidence, selected, locked=self._hero_lock is not None)
+            if self._hero_lock:
+                decisions["lock"] = {"comp": self._hero_lock[0], "augment": self._hero_lock[1]}
             if selected is None:
                 decisions["tempo"] = {"action": "unavailable", "text": "Choose a goal comp."}
             decisions["heldAugments"] = [item.name for _, ident in held for item in catalog.augments if item.id == ident] if catalog else []
@@ -641,6 +676,7 @@ class Feed:
                 "inventory": {**inventory, "entered": self._entered.copy(), "completed": list(completed),
                               "equippedComponents": dict(attached),
                               "itemTotals": owned_totals,
+                              "ownedStrip": strip,
                               "observedCompleted": dict(automatic),
                               "displayBoardItems": shown_equipped,
                               "displayBenchItems": {i: n for i, n in shown_loose.items() if kinds[i] != "components"}},

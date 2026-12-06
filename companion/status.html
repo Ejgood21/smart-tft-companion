@@ -474,7 +474,11 @@
                    ` ${state.pinned.name} · ${state.pinned.rank ? "rank #" + state.pinned.rank : state.pinned.driver}`);
         standings.push(pin);
       }
-      if (state?.alternative) {
+      if (state?.lock) {
+        const lock = document.createElement("p");
+        lock.textContent = `Locked in by ${state.lock.augment}`;
+        standings.push(lock);
+      } else if (state?.alternative) {
         const other = document.createElement("p");
         other.append("Best alternative ", tierBadge(state.alternative.tier),
                      ` ${state.alternative.name} · ${state.alternative.change}`);

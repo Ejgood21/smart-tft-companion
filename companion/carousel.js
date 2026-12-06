@@ -771,7 +771,7 @@ module.exports = function createCompFinder(model) {
     },
     alternative(plan){
       const activeId=plan.activeComp?.id||plan.activeComp?.guide?.id;
-      if(!activeId)return;
+      if(!activeId||this.goalLock?.comp===activeId)return;
       const rows=this.ranked(plan);
       const active=rows.find(row=>row.guide.id===activeId);
       return rows.find(row=>row.guide.id!==activeId&&!row.blocked&&(row.unlocked||row.fitScore>0)&&
@@ -818,6 +818,7 @@ module.exports = function createCompFinder(model) {
       }return beam[0];
     },
     choose(plan,id,{alreadyPinned=false}={}){
+      if(this.goalLock&&this.goalLock.comp!==id)throw new Error('Locked in by '+this.goalLock.augment);
       if(!Academy.isCurrent())throw new Error('Refresh live data to choose a current comp.');
       const guide=Academy.snapshot.guides.find(g=>g.id===id);if(!guide)throw new Error('This comp is no longer available.');
       const fit=this.evaluate(plan,guide);if(!fit.selectable)throw new Error('This guide’s items are not available yet.');
@@ -2209,7 +2210,7 @@ LootTracker.ensure(state);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const icon=(id,cls='')=>`<img class="icon ${cls}" src="${byId[id].icon}" alt="" width="38" height="38">`;
 const btn=(action,id,label,text,cls='',disabled=false)=>`<button data-action="${action}" data-id="${id}" data-focus="${action}-${id}" aria-label="${esc(label)}" title="${esc(label)}" class="${cls}" ${disabled?'disabled':''}>${text}</button>`;
-document.getElementById('app').innerHTML=`<header class="topbar"><div class="brand"><span id="pinned-comp-icon" hidden></span><svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M16 2 29 9v14l-13 7L3 23V9Z" stroke="currentColor" stroke-width="1.8"/><path d="m16 8 7 4v8l-7 4-7-4v-8Z" stroke="currentColor" stroke-width="1.8"/></svg><div><h1 id="app-title">Carousel</h1><div id="comp-fit" hidden></div><small>Ctrl + V anywhere to import</small></div></div><div class="topright"></div></header><main class="wrap"><div class="pagehead"><div class="actions"><button data-action="undo" id="undo" class="quiet" disabled>↶ Undo</button><button data-action="reset" class="quiet">New game</button></div></div><div id="storage-warning"></div><div class="climb-layout"><div class="climb-plan"><section id="owned-items-strip" aria-labelledby="owned-items-title"><h2 id="owned-items-title">Owned items</h2><div id="owned-items"></div></section><div class="workspace"><section class="centercol" aria-labelledby="queue-title"><div class="queuehead"><div><h2 id="queue-title">Build Queue</h2></div></div><div id="queue"></div><div id="completed"></div></section><aside class="rightcol panel shopping" aria-labelledby="shopping-title"><div class="panelhead"><h2 id="shopping-title">Carousel priorities</h2><div id="next-item-badge" hidden></div></div><p class="shoppingintro">The components your builds still need.</p><div id="shopping" class="shoppinglist"></div><div class="shoppingfoot">★ Pins break ties in the queue.</div></aside></div></div></div><section class="bench panel" aria-labelledby="game-decisions-title"><div class="panelhead"><h2 id="game-decisions-title">Game decisions</h2></div></section><footer class="footer"><span id="saved">Saved in this browser</span><span>Bundled recipes · Patch ${esc(DATA.patch)} · verified ${esc(DATA.curatedAt)} · <a href="https://tftacademy.com/api/assets/items?set=${DATA.set}" target="_blank" rel="noopener">${esc(DATA.source)}</a><span id="recipe-freshness"> · may be stale</span></span></footer></main><div class="toast" id="toast" role="status" aria-live="polite"></div>`;
+document.getElementById('app').innerHTML=`<header class="topbar"><div class="brand"><span id="pinned-comp-icon" hidden></span><svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M16 2 29 9v14l-13 7L3 23V9Z" stroke="currentColor" stroke-width="1.8"/><path d="m16 8 7 4v8l-7 4-7-4v-8Z" stroke="currentColor" stroke-width="1.8"/></svg><div><h1 id="app-title">Carousel</h1><div id="comp-fit" hidden></div><small>Ctrl + V anywhere to import</small></div></div><div class="topright"></div></header><main class="wrap"><div class="pagehead"><div class="actions"><button data-action="undo" id="undo" class="quiet" disabled>↶ Undo</button><button data-action="reset" class="quiet">New game</button></div></div><div id="storage-warning"></div><div class="climb-layout"><div class="climb-plan"><section id="owned-items-strip" aria-label="Owned items"><div id="owned-items"></div></section><div class="workspace"><section class="centercol" aria-labelledby="queue-title"><div class="queuehead"><div><h2 id="queue-title">Build Queue</h2></div></div><div id="queue"></div><div id="completed"></div></section><aside class="rightcol panel shopping" aria-labelledby="shopping-title"><div class="panelhead"><h2 id="shopping-title">Carousel priorities</h2><div id="next-item-badge" hidden></div></div><p class="shoppingintro">The components your builds still need.</p><div id="shopping" class="shoppinglist"></div><div class="shoppingfoot">★ Pins break ties in the queue.</div></aside></div></div></div><section class="bench panel" aria-labelledby="game-decisions-title"><div class="panelhead"><h2 id="game-decisions-title">Game decisions</h2></div></section><footer class="footer"><span id="saved">Saved in this browser</span><span>Bundled recipes · Patch ${esc(DATA.patch)} · verified ${esc(DATA.curatedAt)} · <a href="https://tftacademy.com/api/assets/items?set=${DATA.set}" target="_blank" rel="noopener">${esc(DATA.source)}</a><span id="recipe-freshness"> · may be stale</span></span></footer></main><div class="toast" id="toast" role="status" aria-live="polite"></div>`;
 let displayPlan=plan=>plan;
 function render(){
  const focus=document.activeElement?.dataset.focus;
@@ -2281,7 +2282,12 @@ function applyItemPivot(apply,message,onApplied){
 }
 document.addEventListener('click',e=>{const b=e.target.closest('[data-action]');if(!b||b.disabled)return;const {action,id}=b.dataset,q=state.queue.find(q=>q.uid===id);
  if(action==='reset'){document.dispatchEvent(new Event('carousel-new-game'));return;}
- if(action==='undo'){if(history.length){state=JSON.parse(history.pop());save();render();toast('Last change undone.');}return;}
+ if(action==='undo'){
+   if(!history.length)return;
+   const previous=JSON.parse(history.at(-1));
+   if(CompFinder.goalLock&&previous.activeComp?.id!==CompFinder.goalLock.comp){toast('Locked in by '+CompFinder.goalLock.augment);return;}
+   history.pop();state=previous;save();render();toast('Last change undone.');return;
+ }
  if(action==='pin')mutate(()=>state.pins=state.pins.includes(id)?state.pins.filter(x=>x!==id):[...state.pins,id],`${byId[id].name} priority changed.`);
  if(action==='remove'&&q)mutate(()=>state.queue=state.queue.filter(x=>x.uid!==id),`${byId[q.item].name} removed. Undo to bring it back.`);
  if(action==='restore'&&q&&q.done)mutate(()=>Tracker.restore(state,q),`${byId[q.item].name} returned to queue${Object.values(q.used||{}).some(Boolean)?'; recorded ingredients returned to bench':''}.`);
@@ -2453,6 +2459,9 @@ const AcademyUI=(() => {
     }
     let choice;
     try{choice=QuickImport.choose(code,state);}catch(e){feedback.textContent=e.message;feedback.classList.add('error');return;}
+    if(CompFinder.goalLock&&choice.guide.id!==CompFinder.goalLock.comp){
+      feedback.textContent='Locked in by '+CompFinder.goalLock.augment;feedback.classList.add('error');return;
+    }
     let counts;
     mutate(()=>{
       counts=QuickImport.replace(state,choice,code);
@@ -2903,9 +2912,10 @@ const DialogDismiss = {
     compFit.hidden=!state.activeComp;
     const tier=fit?.unlocked?'X · Unlocked':guide?.tier==='X'&&fit?'X · Situational':guide?.tier;
     compFit.innerHTML=`${tier?academyTierBadges(guide,tier):''}<span>${fit?.selectable?'Fit score '+Number(fit.fitScore.toFixed(2)):'Fit score unavailable'}</span>`;
-    const alternative=CompFinder.alternative(state)?.guide;
-    alternativeTitle.textContent=alternative?'A better fit for your board':'No better fit yet';
-    alternativeStatus.textContent=alternative?'Better fit for your current board and items.':Academy.isCurrent()
+    const lock=CompFinder.goalLock?.comp===state.activeComp?.id?CompFinder.goalLock:null;
+    const alternative=lock?null:CompFinder.alternative(state)?.guide;
+    alternativeTitle.textContent=lock?'Locked in by '+lock.augment:alternative?'A better fit for your board':'No better fit yet';
+    alternativeStatus.textContent=lock?'':alternative?'Better fit for your current board and items.':Academy.isCurrent()
       ?'No better-fitting pivot available for your board and items.'
       :'Refresh live data to compare your plan with other comps.';
     alternativeButton.hidden=!alternative;

@@ -25,6 +25,10 @@ UNUSED_EMBLEM = "DA_KDA19_Emblem"
 ARTIFACT = "DA_Artifact_InfinityForce"
 CROSS_ITEM = "DA_Artifact_DeathfireGrasp"
 UNUSED_ITEM = "DA_Artifact_ForbiddenIdol"
+HERO = "DA_Renekton19_HeroAugment"
+VEST = "DA_Component_ChainVest"
+CLOAK = "DA_Component_NegatronCloak"
+STONEPLATE = "DA_GargoyleStoneplate"
 
 
 def main():
@@ -34,8 +38,11 @@ def main():
     transform = {**CYBERNETIC_IMPLANTS, "apiName": "transform", "name": "Board Swap",
                  "description": "Replace all your champions with random champions. Gain 10 free rerolls."}
     data["/api/assets/augments"]["augments"].append(transform)
+    data["/api/assets/augments"]["augments"].append({**transform, "apiName": HERO, "name": "Lifeguard on Duty", "stages": ["4-2"],
+        "description": "Gain a Renekton. Your strongest Renekton becomes an Attack Fighter."})
     fast, reroll = data["/api/tierlist/comps"]["guides"]
-    fast.update(sticker=2, mainItem={"apiName": "DA_KDA19_Emblem"}, augments=[{"apiName": implants}])
+    fast.update(sticker=2, mainItem={"apiName": "DA_KDA19_Emblem"}, mainAugment={"apiName": HERO},
+                augments=[{"apiName": implants}, {"apiName": "level"}])
     reroll.update(sticker=10, mainAugment={"apiName": implants}, augments=[{"apiName": "trade"}], style="1-Cost Reroll")
     reroll["mainChampion"]["cost"] = 1
     data["/api/tierlist/augments"] = {"augments_tierlists": [
@@ -45,8 +52,11 @@ def main():
         (EMBLEM, "Arcanist Emblem", "emblems"), (UNUSED_EMBLEM, "K/DA Emblem", "emblems"),
         (ARTIFACT, "Infinity Force", "ornns"), (CROSS_ITEM, "Deathfire Grasp", "ornns"),
         (UNUSED_ITEM, "Forbidden Idol", "ornns"),
+        (VEST, "Chain Vest", "components"), (CLOAK, "Negatron Cloak", "components"),
     ):
         data["/api/assets/items"]["items"].append({"apiName": api_name, "name": name, "type": kind, "set": 19})
+    data["/api/assets/items"]["items"].append({"apiName": STONEPLATE, "name": "Gargoyle Stoneplate",
+        "type": "craftables", "set": 19, "composition": [VEST, CLOAK]})
     live = load_catalog(lambda host, path, **query: data[path])
     source = LiveCatalog(lambda: live)
     source.refresh()
@@ -65,15 +75,18 @@ def main():
         tray.extend((api, 1) for api in flags.get("advisorItems", ()))
         if flags.get("benchCompleted"):
             tray.append(("DA_JeweledGauntlet", 1))
+        tray = flags.get("tray", tray)
         bench = BenchReading(live.patch, tuple(tray), .98, flags.get("unread", 0)) if not flags.get("hiddenBench") else None
         draft = CarouselReading(live.patch, stage, (Candidate(GLOVES, None, .58, .43),)) if stage == "2-4" else None
         equipped = [("DA_JeweledGauntlet", 2), (ROD, 1)]
         if flags.get("crafted"):
             equipped.append(("DA_RabadonsDeathcap", 1))
+        equipped = flags.get("equipped", equipped)
         board = BoardReading(live.patch, tuple(equipped), .98, 1) if flags.get("board") else None
         overlay = next((comp for comp in live.comps if comp.id == flags.get("overlay")), None)
         feed.update(hud, perf_counter(), offer=offer, shop=shop, bench=bench, carousel=draft, board=board,
-                    academy_pin=(live, overlay) if overlay else None)
+                    academy_pin=(live, overlay) if overlay else None,
+                    held=(live.patch, (("4-2", HERO),)) if flags.get("heroTaken") else None)
 
     def replay_frames():
         while not stop.wait(.12):
@@ -176,7 +189,7 @@ def main():
             expect(page.locator("#app-title")).to_have_text("Goal: High Tower Fast 9")
 
             rod = page.locator('#owned-items [data-item="DA_Component_NeedlesslyLargeRod"]')
-            expect(rod).to_contain_text("×2 · 2 loose")
+            expect(rod).to_have_text("×2")
             strip = page.locator("#owned-items-strip")
             expect(strip).to_be_visible()
             assert strip.bounding_box()["y"] < page.locator("#shopping-title").bounding_box()["y"]
@@ -295,12 +308,13 @@ def main():
             expect(board_count).to_be_visible()
             expect(bench_count).to_be_visible()
             expect(page.locator("#completed-total")).to_have_text("3")
-            expect(rod).to_contain_text("×2 · 1 equipped")
+            expect(rod).to_have_count(0)
+            expect(page.locator('#owned-items [data-item="DA_JeweledGauntlet"]')).to_have_text("×2")
             expect(page.locator("#queue .qcard", has_text="Jeweled Gauntlet")).to_have_count(0)
             flags["crafted"] = True
             observe()
             selected[0] = feed.read()
-            expect(page.locator("#owned-items [data-item='DA_RabadonsDeathcap']")).to_contain_text("×1 · 1 equipped")
+            expect(page.locator("#owned-items [data-item='DA_RabadonsDeathcap']")).to_have_text("×1")
             expect(badge).to_have_text("Queue complete")
             expect(page.locator("#queue .qcard")).to_have_count(0)
             flags["board"] = False
@@ -437,6 +451,28 @@ def main():
               const {goal} = await (await fetch('/state')).json();
               return goal?.id === 'fast' && goal?.source === 'manual';
             }""")
+
+            assert feed.set_comp("loop")
+            flags.update(round="4-6", board=True, equipped=(), tray=[(VEST, 1), (CLOAK, 1)])
+            observe()
+            expect(title).to_have_text("Goal: Moon Reroll")
+            strips = overlay_page.locator("#owned-items .owned-column")
+            expect(strips).to_have_count(2)
+            expect(strips.first.locator(".owned-item")).to_have_text(["×1", "×1"])
+            expect(strips.first.locator("img")).to_have_count(2)
+            assert strips.first.bounding_box()["x"] < strips.last.bounding_box()["x"]
+            assert strips.first.bounding_box()["y"] == strips.last.bounding_box()["y"]
+            flags.update(heroTaken=True, hiddenBench=True, equipped=[(STONEPLATE, 1)])
+            observe()
+            expect(title).to_have_text("Goal: High Tower Fast 9")
+            expect(overlay_page.locator("#comp-alternative-title")).to_have_text("Locked in by Lifeguard on Duty")
+            expect(overlay_page.locator(".comp-pivot-button")).to_be_hidden()
+            expect(strips.first).to_be_empty()
+            expect(strips.last.locator(f'[data-item="{STONEPLATE}"]')).to_have_text("×1")
+            expect(strips.last.locator("img")).to_have_count(1)
+            expect(overlay_page.get_by_text("location unknown", exact=False)).to_have_count(0)
+            overlay_page.evaluate(paste, PARITY["codes"]["loop01"].replace("TFTSet18", "TFTSet19"))
+            expect(title).to_have_text("Goal: High Tower Fast 9")
             assert not errors, errors
             print("Goal-scoped decisions, item holder cards, and explicit emblem pivot passed")
         finally:

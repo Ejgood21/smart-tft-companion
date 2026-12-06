@@ -365,18 +365,18 @@ class BoardItemTests(unittest.TestCase):
         replay(stage, 170, [], ())
         for width in (350, 331, 310):
             opener = replay("1-4", width, [ROD, ROD], (), hide_rim=True)
-        self.assertEqual(opener["itemTotals"], [{"id": ROD, "count": 2, "loose": 2, "equipped": 0, "unresolved": 0}])
+        self.assertEqual(opener["itemTotals"], [{"id": ROD, "count": 2, "loose": 2, "equipped": 0}])
         for width in (350, 331, 310):
             middle = replay("2-1", width, [ROD], (ROD,))
         self.assertEqual(middle["itemTotals"][0]["equipped"], 1)
         self.assertEqual(middle["itemTotals"][0]["count"], 2)
         for width in (350, 331, 310):
             crafted = replay("3-1", width, [], (CAP,))
-        self.assertEqual(crafted["itemTotals"], [{"id": CAP, "count": 1, "loose": 0, "equipped": 1, "unresolved": 0}])
+        self.assertEqual(crafted["itemTotals"], [{"id": CAP, "count": 1, "loose": 0, "equipped": 1}])
         for width in (350, 331, 310):
             end = replay("4-1", width, [], (CAP, GAUNTLET), gap=True)
         self.assertEqual(end["displayBoardItems"], {GAUNTLET: 1})
-        self.assertEqual({row["id"] for row in end["itemTotals"]}, {CAP, GAUNTLET})
+        self.assertEqual({row["id"] for row in end["itemTotals"]}, {GAUNTLET})
         guarded = replay("4-1", 286, [ROD], (ROD,), scout=True)
         self.assertEqual(guarded["itemTotals"], end["itemTotals"])
         self.assertEqual(guarded["entered"], {})
@@ -440,14 +440,14 @@ class BoardItemTests(unittest.TestCase):
                 self.assertNotIn(edge, feed.read()["inventory"]["observedCompleted"])
         inventory = feed.read()["inventory"]
         self.assertEqual(inventory["itemTotals"], [
-            {"id": edge, "count": 1, "loose": 0, "equipped": 1, "unresolved": 0},
+            {"id": edge, "count": 1, "loose": 0, "equipped": 1},
         ])
         comp = replace(catalog.comps[0], item_targets=(edge, edge, CAP))
         self.assertEqual(remaining_targets(comp, Counter(inventory["observedCompleted"])).item_targets, (edge, CAP))
         trace = feed.diagnostics()["lastAttempt"]["boardItems"]
         self.assertEqual((trace["reason"], trace["rows"][0]["itemOffsetPx"]), ("confirmed", -5))
 
-    def test_transfer_keeps_total_through_partial_read_and_stale_board(self):
+    def test_transfer_drops_unseen_items_until_confirmed_in_their_new_location(self):
         live = LiveCatalog(lambda: self.catalog)
         live.refresh()
         feed = Feed(live)
@@ -458,20 +458,45 @@ class BoardItemTests(unittest.TestCase):
                     board=BoardReading(self.catalog.patch, ((CAP, 1),), .99))
         feed.update(hud, perf_counter(), bench=empty_tray,
                     board=BoardReading(self.catalog.patch, ((CAP, 1),), .99, unread=1))
-        row = next(row for row in feed.read()["inventory"]["itemTotals"] if row["id"] == ROD)
-        self.assertEqual(row, {"id": ROD, "count": 1, "equipped": 0, "loose": 0, "unresolved": 1})
+        self.assertNotIn(ROD, {row["id"] for row in feed.read()["inventory"]["itemTotals"]})
         feed.update(hud, perf_counter(), bench=empty_tray,
                     board=BoardReading(self.catalog.patch, ((ROD, 1), (CAP, 1)), .99, unread=1))
         feed.update(hud, perf_counter())
         inventory = feed.read()["inventory"]
         self.assertEqual(inventory["displayBoardItems"], {ROD: 1, CAP: 1})
         self.assertEqual(next(row for row in inventory["itemTotals"] if row["id"] == ROD),
-                         {"id": ROD, "count": 1, "equipped": 1, "loose": 0, "unresolved": 0})
+                         {"id": ROD, "count": 1, "equipped": 1, "loose": 0})
         self.assertEqual(inventory["equippedComponents"], {})
         plan = {"id": "fast", "match": 0, "components": {ROD: 2}, "queue": [], "completed": []}
         self.assertTrue(feed.set_plan(plan))
         row = next(row for row in feed.read()["inventory"]["itemTotals"] if row["id"] == ROD)
         self.assertEqual((row["count"], row["equipped"]), (2, 0))
+
+    def test_owned_strip_reconciles_stoneplate_and_reforged_components(self):
+        vest, cloak, stoneplate = "DA_Component_ChainVest", "DA_Component_NegatronCloak", "DA_GargoyleStoneplate"
+        catalog = replace(self.catalog, items=(*self.catalog.items, Item(vest, "Chain Vest", "components"),
+                          Item(cloak, "Negatron Cloak", "components"), Item(stoneplate, "Gargoyle Stoneplate", "craftables", (vest, cloak))))
+        source = LiveCatalog(lambda: catalog)
+        source.refresh()
+        hud = {"gold": Reading(42), "hp": Reading(86), "level": Reading(6), "stage": Reading("4-6")}
+        built = BoardReading(catalog.patch, ((stoneplate, 1),), .99, unread=1)
+        for earlier_tray in (False, True):
+            with self.subTest(earlier_tray=earlier_tray):
+                feed = Feed(source)
+                feed.set_capture("fixture")
+                feed.update(hud, perf_counter(), bench=BenchReading(catalog.patch, ((vest, 2), (cloak, 1)), .99, 0),
+                            board=BoardReading(catalog.patch, (), .99))
+                if earlier_tray:
+                    feed.update(hud, perf_counter(), bench=BenchReading(catalog.patch, ((vest, 1),), .99, 0))
+                feed.update(hud, perf_counter(), board=built)
+                expected = {"loose": {vest: 1}, "equipped": {stoneplate: 1}}
+                self.assertEqual(feed.read()["inventory"]["ownedStrip"], expected)
+                feed.update({}, perf_counter())
+                self.assertEqual(feed.read()["inventory"]["ownedStrip"], expected)
+                feed.update(hud, perf_counter(), bench=BenchReading(catalog.patch, ((ROD, 1),), .99, 0), board=built)
+                self.assertEqual(feed.read()["inventory"]["ownedStrip"], {"loose": {ROD: 1}, "equipped": {stoneplate: 1}})
+                feed.update(hud, perf_counter(), board=BoardReading(catalog.patch, (), .99))
+                self.assertEqual(feed.read()["inventory"]["ownedStrip"], {"loose": {ROD: 1}, "equipped": {}})
 
     def test_completed_bench_item_covers_target_and_manual_override_wins(self):
         source = LiveCatalog(lambda: self.catalog)
