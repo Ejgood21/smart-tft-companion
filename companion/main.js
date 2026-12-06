@@ -92,6 +92,8 @@ window.smartTftCarousel = (() => {
     ring.hidden = true;
     ring.innerHTML = '<div id="carousel-pick" aria-live="polite"></div><div id="carousel-map" aria-label="Carousel positions"></div><div id="carousel-alternatives"></div>';
     document.querySelector(".shoppinglist").after(ring);
+    const ringMap = el("carousel-map");
+    const markers = new Map();
 
     let match;
     let captured = {};
@@ -373,9 +375,8 @@ window.smartTftCarousel = (() => {
       autoAugments = {};
       heldShop = [];
       heldCrafts = [];
-      heldRing = undefined;
-      motion.reset();
-      positionStage = lastDecisionKey = craftKey = boardKey = lastSnapshot = boardInventory = undefined;
+      resetRing();
+      lastDecisionKey = craftKey = boardKey = lastSnapshot = boardInventory = undefined;
       boardPriority = [];
       selectPin(null);
       view.setState({ queue: [], owned: {}, pins: [], enteredComponents: {} });
@@ -384,7 +385,7 @@ window.smartTftCarousel = (() => {
       dismissedAugmentRound = activeAugmentRound = null;
       document.querySelectorAll("dialog[open]").forEach(dialog => dialog.close());
       Object.keys(badgeFields).forEach(field => show("hud-" + field, "?"));
-      for (const id of ["shop-slots", "capture-craftable", "carousel-map", "carousel-pick", "carousel-alternatives"]) put(id, "");
+      for (const id of ["shop-slots", "capture-craftable", "carousel-pick", "carousel-alternatives"]) put(id, "");
       ring.hidden = true;
       show("tempo", "");
       draw();
@@ -578,11 +579,47 @@ window.smartTftCarousel = (() => {
         ${esc(byId[item.id]?.name)}${item.onBoard ? " · Finish on board" : ""}</span>`).join(""));
     }
 
+    function ringArt(row) {
+      const item = row.itemId.startsWith("DA_Component_") ? short(row.itemId) : Academy.itemMap.get(row.itemId);
+      return icon(item);
+    }
+
+    function syncRingMarkers(rows, pick) {
+      const present = new Set(rows.map(row => row.id));
+      for (const [id, marker] of markers) {
+        if (!present.has(id)) {
+          marker.remove();
+          markers.delete(id);
+        }
+      }
+      for (const row of rows) {
+        let marker = markers.get(row.id);
+        if (!marker) {
+          marker = document.createElement("span");
+          marker.className = "ring-marker";
+          marker.dataset.ringId = row.id;
+          marker.innerHTML = `${ringArt(row)}<span>${esc(row.item)}</span>`;
+          ringMap.append(marker);
+          markers.set(row.id, marker);
+        }
+        const selected = pick?.id === row.id;
+        marker.classList.toggle("pick", selected);
+        const label = row.item + (selected ? " · take" : "");
+        if (marker.getAttribute("aria-label") !== label) marker.setAttribute("aria-label", label);
+      }
+    }
+
+    function resetRing() {
+      heldRing = positionStage = undefined;
+      motion.reset();
+      syncRingMarkers([]);
+    }
+
     function renderCarousel(data, fresh) {
       const carousel = data.carousel;
       const active = fresh && Academy.live && carousel.fresh;
       if (active) {
-        if (positionStage !== carousel.stage) motion.reset();
+        if (positionStage !== carousel.stage) resetRing();
         positionStage = carousel.stage;
         const rows = motion.read(carousel.candidates, carousel.sample, performance.now(), carousel.sampleAgeMs);
         const order = new Map(carousel.priority.map((row, index) => [row.id, index]));
@@ -590,26 +627,19 @@ window.smartTftCarousel = (() => {
         const pick = ranked[0];
         heldRing = {rows, pick, alternatives: ranked.slice(1), missing: pick && carousel.priority[0]?.id !== pick.itemId ? carousel.priority[0]?.name : null};
       } else if (fresh && data.fields.stage.fresh && data.game?.stage !== positionStage) {
-        heldRing = undefined;
-        motion.reset();
-        positionStage = undefined;
+        resetRing();
       }
       const pick = heldRing?.pick;
-      const art = row => icon(row.itemId.startsWith("DA_Component_") ? short(row.itemId) : Academy.itemMap.get(row.itemId));
       ring.hidden = !positionStage;
       ring.dataset.stale = !active;
-      put("carousel-pick", pick ? `${art(pick)}<div>${heldRing.missing ? `<span>${esc(heldRing.missing)} is gone</span>` : ""}
+      put("carousel-pick", pick ? `${ringArt(pick)}<div>${heldRing.missing ? `<span>${esc(heldRing.missing)} is gone</span>` : ""}
         <strong>Take ${esc(pick.item)}</strong></div>` : "");
       const alternatives = heldRing?.alternatives ?? [];
       put("carousel-alternatives", alternatives.length ? `<span>Next best</span>${alternatives.map(row =>
-        `<span class="ring-option">${art(row)}${esc(row.item)}</span>`).join("")}` : "");
-      const orderedMarkers = [...(heldRing?.rows ?? [])].sort((a, b) => a.id - b.id);
-      put("carousel-map", orderedMarkers.map(row => {
-        const selected = pick?.id === row.id;
-        return `<span class="ring-marker${selected ? " pick" : ""}" data-ring-id="${row.id}" aria-label="${esc(row.item)}${selected ? " · take" : ""}">
-          ${art(row)}<span>${esc(row.item)}</span></span>`;
-      }).join(""));
-      paintRing(performance.now(), orderedMarkers);
+        `<span class="ring-option">${ringArt(row)}${esc(row.item)}</span>`).join("")}` : "");
+      const rows = heldRing?.rows ?? [];
+      syncRingMarkers(rows, pick);
+      paintRing(performance.now(), rows);
       if (heldRing?.rows.length && !animatingRing) {
         animatingRing = true;
         animateRing(performance.now());
@@ -627,12 +657,13 @@ window.smartTftCarousel = (() => {
     }
 
     function paintRing(now, rows) {
+      const width = ringMap.clientWidth, height = ringMap.clientHeight;
       for (const row of rows) {
-        const marker = ring.querySelector(`[data-ring-id="${row.id}"]`);
-        if (!marker) continue;
+        const marker = markers.get(row.id);
         const {x, y} = motion.position(row, now);
-        marker.style.left = `${Math.min(95, Math.max(5, 100 * (x - .21) / .58))}%`;
-        marker.style.top = `${Math.min(92, Math.max(8, 100 * (y - .15) / .70))}%`;
+        const left = (x - .21) / .58 * width;
+        const top = (y - .15) / .70 * height;
+        marker.style.transform = `translate3d(${left}px, ${top}px, 0) translate(-50%, -50%)`;
       }
     }
 

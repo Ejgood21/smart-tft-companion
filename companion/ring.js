@@ -8,8 +8,23 @@ const CarouselMotion = (() => {
   const angle = row => Math.atan2((row.y - center[1]) / axes[1], (row.x - center[0]) / axes[0]);
   const radius = row => Math.hypot((row.x - center[0]) / axes[0], (row.y - center[1]) / axes[1]);
   const delta = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
-  const rotate = (row, radians) => ({ x: center[0] + radius(row) * axes[0] * Math.cos(angle(row) + radians),
-    y: center[1] + radius(row) * axes[1] * Math.sin(angle(row) + radians) });
+  const project = (phase, scale) => ({
+    x: center[0] + scale * axes[0] * Math.cos(phase),
+    y: center[1] + scale * axes[1] * Math.sin(phase),
+  });
+  const rotate = (row, radians) => project(angle(row) + radians, radius(row));
+
+  // A cubic correction starts at the last rendered position and velocity,
+  // and ends at the new trajectory with zero correction velocity.
+  function ease(offset, rate, elapsed, duration) {
+    if (elapsed >= duration) return {offset: 0, rate: 0};
+    const progress = elapsed / duration;
+    const remaining = 1 - progress;
+    return {
+      offset: remaining ** 2 * ((1 + 2 * progress) * offset + elapsed * rate),
+      rate: remaining * ((1 - 3 * progress) * rate - 6 * progress * offset / duration),
+    };
+  }
 
   class Tracker {
     constructor() { this.reset(); }
@@ -22,11 +37,21 @@ const CarouselMotion = (() => {
       this.nextId = 0;
     }
 
+    pose(row, now) {
+      const elapsed = Math.max(0, (now - row.localTime) / 1000);
+      const phase = ease(row.phaseOffset, row.angularOffset, elapsed, row.duration);
+      const scale = ease(row.scaleOffset, row.radialOffset, elapsed, row.duration);
+      return {
+        phase: row.phase + elapsed * row.speed + phase.offset,
+        speed: row.speed + phase.rate,
+        scale: row.scale + scale.offset,
+        radialSpeed: scale.rate,
+      };
+    }
+
     position(row, now) {
-      const elapsed = Math.min(.65, Math.max(0, (now - row.localTime) / 1000));
-      const predicted = rotate(row, elapsed * this.speed);
-      const correction = Math.max(0, 1 - elapsed / .15);
-      return {x: predicted.x + correction * row.dx, y: predicted.y + correction * row.dy};
+      const {phase, scale} = this.pose(row, now);
+      return project(phase, scale);
     }
 
     read(candidates, sample, now, ageMs = 0) {
@@ -40,7 +65,7 @@ const CarouselMotion = (() => {
       const pairs = [];
       const claimed = new Set();
       for (const old of this.rows) {
-        const predicted = rotate(old.observation, this.speed * Math.min(elapsed, .65));
+        const predicted = rotate(old.observation, this.speed * elapsed);
         const matches = available.filter(row => row.itemId === old.itemId && !claimed.has(row));
         matches.sort((a, b) => distance(predicted, a) - distance(predicted, b));
         if (!matches.length) continue;
@@ -53,9 +78,9 @@ const CarouselMotion = (() => {
       const middle = moving[Math.floor(moving.length / 2)];
       const inFormation = moving.filter(speed => Math.abs(speed - middle) < .4).length >= 2;
       const departing = new Set();
-      const previousPositions = new Map();
+      const previousPoses = new Map();
       for (const pair of pairs) {
-        previousPositions.set(pair.row, this.position(pair.old, now));
+        previousPoses.set(pair.row, this.pose(pair.old, now));
         if (inFormation && (distance(pair.old.observation, pair.row) < .009 || Math.abs(radius(pair.old.observation) - radius(pair.row)) > .22)) {
           departing.add(pair.row);
           this.taken.push(pair.row);
@@ -64,10 +89,18 @@ const CarouselMotion = (() => {
       if (inFormation) this.speed = middle;
       const existing = new Map(pairs.map(({old, row}) => [row, old.id]));
       this.rows = available.filter(row => !departing.has(row)).map(row => {
-        const adjusted = rotate(row, this.speed * Math.min(.45, ageMs / 1000));
-        const previous = previousPositions.get(row) ?? adjusted;
-        return {...row, ...adjusted, observation: row, id: existing.has(row) ? existing.get(row) : ++this.nextId, localTime: now,
-          dx: previous.x - adjusted.x, dy: previous.y - adjusted.y};
+        const previous = previousPoses.get(row);
+        const phase = angle(row) + this.speed * Math.min(.85, Math.max(0, ageMs / 1000));
+        const scale = radius(row);
+        const phaseOffset = previous ? delta(previous.phase, phase) : 0;
+        // Stretch larger corrections so they cannot overpower normal rotation.
+        const duration = Math.max(.42, 3 * Math.abs(phaseOffset) / Math.max(.16, Math.abs(this.speed)));
+        return {
+          ...row, observation: row, id: existing.get(row) ?? ++this.nextId, localTime: now,
+          phase: previous ? previous.phase - phaseOffset : phase, speed: this.speed, scale, duration,
+          phaseOffset, angularOffset: previous ? previous.speed - this.speed : 0,
+          scaleOffset: previous ? previous.scale - scale : 0, radialOffset: previous?.radialSpeed ?? 0,
+        };
       });
       return this.rows;
     }

@@ -87,8 +87,8 @@
 #carousel-pick div span { font-size: 12px; color: var(--muted); }
 #carousel-map { height: 160px; position: relative; margin: 0 22px; }
 #carousel-map::before { content: ""; position: absolute; inset: 7% 11%; border: 1px solid #587368; border-radius: 50%; }
-.ring-marker { position: absolute; display: flex; flex-direction: column; align-items: center; gap: 2px;
-  transform: translate(-50%, -50%); font-size: 10px; line-height: 1; color: var(--text); text-align: center;
+.ring-marker { position: absolute; inset: 0 auto auto 0; display: flex; flex-direction: column; align-items: center; gap: 2px;
+  font-size: 10px; line-height: 1; color: var(--text); text-align: center;
   text-shadow: 0 1px 3px #000; max-width: 84px; }
 .ring-marker .icon { width: 24px; height: 24px; }
 .ring-marker.pick { z-index: 1; color: var(--green); font-weight: 700; }
