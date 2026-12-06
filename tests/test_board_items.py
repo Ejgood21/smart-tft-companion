@@ -381,6 +381,36 @@ class BoardItemTests(unittest.TestCase):
         self.assertEqual(guarded["itemTotals"], end["itemTotals"])
         self.assertEqual(guarded["entered"], {})
 
+    def test_capture_tracks_opener_loot_without_bypassing_home_planning(self):
+        live = LiveCatalog(lambda: self.catalog)
+        live.refresh()
+        for scout in (False, True):
+            with self.subTest(scout=scout):
+                feed = Feed(live)
+                feed.set_capture("fixture")
+                worker = CaptureWorker(feed)
+                worker.board_reader, worker.item_reader = BoardItemReader(), ItemBenchReader()
+                shop = ShopReading(self.catalog.patch, (ShopSlot(self.catalog.champions[0], .99),))
+                worker.shop_reader = SimpleNamespace(read=lambda *_: shop)
+                votes = ConfirmReadings()
+                sequence = (("1-1", []), ("1-2", []), ("1-2", [ROD]), ("1-3", [ROD]),
+                            ("1-4", [ROD]), ("2-1", [ROD]))
+                for stage, tray in sequence:
+                    readings = {field: Reading(value, .99) for field, value in
+                                {"gold": 0, "hp": 100, "level": 1, "stage": stage}.items()}
+                    observation = Observation(STANDARD, {}, readings, [], stage)
+                    frame = planning_frame(None, scout=scout, item_row=())
+                    frame.paste(bench_frame(tray).crop((0, 0, 140, 1080)), (0, 0))
+                    for _ in range(2):
+                        worker.analyze(SimpleNamespace(observe=lambda _: observation), votes, frame, perf_counter())
+                    state = feed.read()
+                    self.assertFalse(worker.board_reader.home_view)
+                    self.assertFalse(state["boardItems"]["fresh"])
+                    self.assertFalse(state["itemBench"]["fresh"])
+                    if stage != "2-1":
+                        self.assertIsNone(state["carousel"]["bagSource"])
+                self.assertEqual(state["carousel"]["bagSource"], None if scout else "observed opener PvE")
+
     def test_infinity_edge_combined_during_combat_is_counted_next_home_planning(self):
         edge = "DA_InfinityEdge"
         catalog = replace(self.catalog, items=(*self.catalog.items, Item(edge, "Infinity Edge", "craftables")))

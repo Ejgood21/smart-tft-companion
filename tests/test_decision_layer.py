@@ -186,11 +186,19 @@ class DecisionTests(unittest.TestCase):
         ready = component_priority(live, fast, ((TEAR, 1),), ((TEAR, 2),), "2-4")
         self.assertEqual((ready[0]["id"], ready[0]["finishes"]), (SWORD, ["Spear of Shojin"]))
         history = OpenerLoot()
-        for time, stage, owned in [(0, "1-1", ()), (1, "1-2", ()), (2, "1-2", ((TEAR, 1),)),
-                                    (3, "1-3", ((TEAR, 1),)), (4, "1-4", ((TEAR, 1),)),
-                                    (5, "1-4", ((TEAR, 2),)), (6, "2-4", ((TEAR, 3),))]:
+        opener = [(0, "1-1", ()), (1, "1-2", ()), (2, "1-2", ((TEAR, 1),)),
+                  (3, "1-3", ((TEAR, 1),)), (4, "1-4", ((TEAR, 1),)), (5, "1-4", ((TEAR, 2),))]
+        for time, stage, owned in opener:
             history.record(stage, time, owned)
+        self.assertEqual(history.snapshot(), ())
+        history.record("2-1", 6, None)
+        history.record("2-4", 15, ((TEAR, 3),))
         self.assertEqual(history.snapshot(), ((TEAR, 2),))
+        interrupted = OpenerLoot()
+        for time, stage, owned in opener:
+            interrupted.record(stage, time, owned)
+        interrupted.record("2-1", 11, None)
+        self.assertEqual(interrupted.snapshot(), ())
         missing = OpenerLoot()
         missing.record("1-3", 1, ((TEAR, 3),))
         self.assertEqual(missing.snapshot(), ())

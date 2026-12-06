@@ -9,13 +9,15 @@ from threading import Condition, Event, Lock, Thread
 from time import perf_counter
 from typing import BinaryIO
 
+import numpy as np
 from PIL import Image
 
 from .academy_overlay import AcademyOverlayReader
 from .augment_advice import OFFER_STAGES
 from .augment_capture import OfferReader, reroll_button_row
-from .board_items import BoardItemReader
-from .carousel_capture import CarouselReader, HeldAugmentReader, carousel_round
+from .board_items import BoardItemReader, return_home
+from .carousel_advice import PVE_OPENER
+from .carousel_capture import CarouselReader, HeldAugmentReader, carousel_round, viewport_frame
 from .hud import HudReader, HudView, Layout, ROOT
 from .item_bench import ItemBenchReader
 from .service import CaptureStatus, Feed
@@ -241,6 +243,7 @@ class CaptureWorker:
                                         offer, timestamp, own_view) if self.held_reader else ()
         board = None
         board_attempt = None
+        opener_home = False
         if self.board_reader:
             local_hud = own_view and observation.readings["gold"].value is not None
             named_shop = bool(local_hud and shop and any(slot.champion for slot in shop.slots))
@@ -248,19 +251,28 @@ class CaptureWorker:
 
             def verify_shop() -> bool:
                 nonlocal shop_evidence
-                if reader.buy_xp_visible(image, observation):
+                if shop_evidence is None and observation.level_anchor is not None and reader.buy_xp_visible(image, observation):
                     shop_evidence = "Buy XP label with local level and gold"
                 return shop_evidence is not None
 
             board = self.board_reader.read(image, observation.layout, catalog, observation.visible_stage, timestamp,
                                            home_shop=named_shop, overlay=chooser_open or carousel is not None,
                                            verify_shop=verify_shop if local_hud and observation.level_anchor is not None else None)
+            if (not self.board_reader.home_view and self.item_reader and catalog is not None and local_hud
+                    and observation.visible_stage in ("1-1", *PVE_OPENER) and not chooser_open and carousel is None):
+                # The empty tray at 1-1 predates the first planning transition.
+                # Read it for loot provenance only. The equipped-item guard stays in force.
+                pixels = np.asarray(viewport_frame(image, observation.layout), dtype=np.int16)
+                opener_home = not return_home(pixels) and verify_shop()
             board_attempt = {**(self.board_reader.last_attempt or {}), "homeShop": shop_evidence is not None,
                              "homeView": self.board_reader.home_view, "shopEvidence": shop_evidence, "stage": observation.visible_stage,
                              "viewport": observation.layout.viewport, "window": self.board_reader.window.reason,
                              "overlay": chooser_open or carousel is not None}
-        bench = self.item_reader.read(image, observation.layout, catalog, timestamp,
-                                      bool(self.board_reader and self.board_reader.home_view)) if self.item_reader else None
+        home_planning = bool(self.board_reader and self.board_reader.home_view)
+        tray = self.item_reader.read(image, observation.layout, catalog, timestamp,
+                                     home_planning or opener_home) if self.item_reader else None
+        if opener_home:
+            self.item_reader.last_attempt["openerLootOnly"] = True
         overlay_comp = self.academy_overlay.read(image, catalog) if self.academy_overlay else None
         if perf_counter() - timestamp >= FRESH_SECONDS:
             confirmed.reset()
@@ -288,8 +300,9 @@ class CaptureWorker:
             "boardItems": board_attempt,
             "academyOverlay": self.academy_overlay.last_attempt if self.academy_overlay else None,
             "carouselCandidates": len(carousel.candidates) if carousel else None,
-        }, offer, shop, bench, carousel, (catalog.patch, held) if catalog and held else None, board,
-            academy_pin=(catalog, overlay_comp) if catalog and overlay_comp else None)
+        }, offer, shop, tray if home_planning else None, carousel, (catalog.patch, held) if catalog and held else None,
+            board, academy_pin=(catalog, overlay_comp) if catalog and overlay_comp else None,
+            opener_bench=tray if opener_home else None)
 
     def native(self, reader: HudReader, confirmed: ConfirmReadings) -> None:
         packaged = ROOT / "capture" / "tft-capture.exe"

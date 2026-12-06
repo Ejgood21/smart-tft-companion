@@ -26,10 +26,19 @@ class OpenerLoot:
         self.counts = Counter()
         self._previous: tuple[str, float, Counter] | None = None
         self._eligible = False
+        self._complete = False
         self._observed_rounds: set[str] = set()
 
     def record(self, stage: str | None, timestamp: float, inventory: tuple[tuple[str, int], ...] | None) -> None:
-        if stage is None or inventory is None or stage not in ("1-1", *PVE_OPENER):
+        if self._complete or stage is None:
+            return
+        if stage not in ("1-1", *PVE_OPENER):
+            if self._eligible and self._previous is not None:
+                self._complete = (stage == "2-1" and set(PVE_OPENER) <= self._observed_rounds
+                                  and 0 < timestamp - self._previous[1] < 2 * FRESH_SECONDS)
+                self._eligible = self._complete
+            return
+        if inventory is None:
             return
         current = Counter(dict(inventory))
         if self._previous is None:
@@ -50,7 +59,7 @@ class OpenerLoot:
         self._previous = (stage, timestamp, current)
 
     def snapshot(self) -> tuple[tuple[str, int], ...]:
-        return tuple(sorted(self.counts.items())) if self._eligible and set(PVE_OPENER) <= self._observed_rounds else ()
+        return tuple(sorted(self.counts.items())) if self._complete else ()
 
 
 @dataclass(frozen=True)

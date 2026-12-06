@@ -296,7 +296,7 @@ class Feed:
                bench: BenchReading | None = None, carousel: CarouselReading | None = None,
                held: tuple[str, tuple[tuple[str, str], ...]] | None = None,
                board: BoardReading | None = None, academy_pin: tuple[Catalog, Comp] | None = None,
-               *, ring_only: bool = False) -> None:
+               *, ring_only: bool = False, opener_bench: BenchReading | None = None) -> None:
         with self._lock:
             if self._reset_at is not None and captured < self._reset_at:
                 return
@@ -359,11 +359,15 @@ class Feed:
             self._carousel = (carousel, captured) if active and carousel is not None else None
             if active and held:
                 self._held = held
-            if self._bench and bench.patch is not None and isinstance(stage, str) and not bench.unread:
-                if self._loot_patch != bench.patch:
-                    self._loot = OpenerLoot()
-                    self._loot_patch = bench.patch
-                self._loot.record(stage, captured, tuple((ident, count) for ident, count in bench.counts if ident in labels()[0]))
+            if active and isinstance(stage, str):
+                loot_sample = opener_bench or bench
+                components = None
+                if loot_sample and loot_sample.patch is not None and not loot_sample.unread:
+                    if self._loot_patch != loot_sample.patch:
+                        self._loot = OpenerLoot()
+                        self._loot_patch = loot_sample.patch
+                    components = tuple((ident, count) for ident, count in loot_sample.counts if ident in labels()[0])
+                self._loot.record(stage, captured, components)
             if self._offer is not None:
                 source_round = offer.stage, offer.patch
                 if self._seen_stage != source_round:
