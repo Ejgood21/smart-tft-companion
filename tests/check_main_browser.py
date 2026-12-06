@@ -1,5 +1,5 @@
 """Verify the vendored Carousel view and its local capture bridge in Chromium."""
-from math import cos, sin
+import json
 from pathlib import Path
 from threading import Event, Thread
 from time import perf_counter
@@ -207,28 +207,50 @@ def main():
             expect(page.locator("#carousel-map .pick")).to_contain_text("Sparring Gloves")
 
             carousel = selected[0]["carousel"]
-            bow = "DA_Component_RecurveBow"
-            components = [(GLOVES, "Sparring Gloves"), (ROD, "Needlessly Large Rod"), (bow, "Recurve Bow")]
-            priority = [{"id": api_name, "name": name} for api_name, name in components]
+            trace = json.loads(Path(__file__).with_name("fixtures").joinpath("carousel_motion.json").read_text())
+            samples = trace["samples"]
+            priority = [{"id": item["itemId"], "name": item["item"]} for item in reversed(samples[0]["candidates"])]
+            priority.sort(key=lambda item: 0 if item["id"] == "DA_Component_TearOfTheGoddess" else 1)
 
-            def ring_frame(sample, offset, stopped=False):
-                candidates = []
-                for index, (api_name, name) in enumerate(components):
-                    angle = index * 2 + (.18 if stopped and index == 0 else offset)
-                    candidates.append({"itemId": api_name, "item": name, "x": .5 + .26 * cos(angle), "y": .48 + .29 * sin(angle)})
-                selected[0] = {**selected[0], "carousel": {**carousel, "sample": sample, "sampleAgeMs": 40,
-                                                            "priority": priority, "candidates": candidates}}
+            def ring_frame(index):
+                captured = samples[index]
+                selected[0] = {**selected[0], "carousel": {
+                    **carousel, "sample": carousel["sample"] + captured["sampleMs"] / 1000,
+                    "sampleAgeMs": captured["ageMs"], "priority": priority, "candidates": captured["candidates"],
+                }}
                 with page.expect_response("**/state"):
                     pass
 
-            sample = carousel["sample"]
-            ring_frame(sample + .3, 0)
-            ring_frame(sample + .6, .18)
-            expect(page.locator("#carousel-map .ring-marker")).to_have_count(3)
-            ring_frame(sample + .9, .36, stopped=True)
+            ring_frame(0)
+            expect(page.locator("#carousel-map .ring-marker")).to_have_count(4)
+            expect(page.locator("#carousel-pick strong")).to_have_text("Take Tear of the Goddess")
+            page.evaluate("""() => {
+              const map = document.querySelector('#carousel-map');
+              window.originalRing = [...map.children];
+              window.ringChanges = [];
+              new MutationObserver(events => {
+                for (const event of events) window.ringChanges.push([event.addedNodes.length, event.removedNodes.length]);
+              }).observe(map, {childList: true});
+            }""")
+            ring_frame(1)
+            ring_frame(2)
+            page.wait_for_timeout(820)
+            selected[0] = {**selected[0], "carousel": {**selected[0]["carousel"], "fresh": False}}
+            expect(page.locator("#carousel-ring")).to_have_attribute("data-stale", "true")
+            assert page.evaluate("ringChanges.length === 0"), page.evaluate("ringChanges")
+            page.evaluate("window.lateRingPosition = originalRing[0].style.transform")
+            page.wait_for_function("() => originalRing[0].style.transform !== lateRingPosition", timeout=500)
+            ring_frame(3)
+            ring_frame(4)
             expect(page.locator("#carousel-pick strong")).to_have_text("Take Needlessly Large Rod")
-            expect(page.locator("#carousel-pick")).to_contain_text("Sparring Gloves is gone")
-            expect(page.locator("#carousel-map .ring-marker")).to_have_count(2)
+            expect(page.locator("#carousel-pick")).to_contain_text("Tear of the Goddess is gone")
+            expect(page.locator("#carousel-map .ring-marker")).to_have_count(3)
+            assert page.evaluate("""() => {
+              const map = document.querySelector('#carousel-map');
+              return [...map.children].every(marker => originalRing.includes(marker))
+                && originalRing.find(marker => marker.textContent === 'Needlessly Large Rod').classList.contains('pick')
+                && ringChanges.length === 1 && ringChanges[0][0] === 0 && ringChanges[0][1] === 1;
+            }"""), page.evaluate("ringChanges")
             flags.update({"round": "2-5", "board": True, "benchCompleted": True, "rod": 0})
             observe()
             selected[0] = feed.read()

@@ -31,7 +31,7 @@ Open **Explore builds** and compare the same guides with [the live Academy tierl
 
 ### Check the carousel and equipped counts
 
-1. Pin a comp before **2-4**. At carousel, check that the named item icons rotate smoothly and the large **Take** call follows the highlighted position. Watch another player take the top item. It should leave the map as soon as the next ring read detects it, and the next available choice should become the call.
+1. Pin a comp before **2-4**. At carousel, check that the named item icons keep rotating smoothly between reads and the large **Take** call follows the highlighted position. Watch another player take the top item. It should leave the map as soon as the next ring read detects it, and the next available choice should become the call.
 2. During home planning, equip a loose component. Its loose count should drop and its **Owned** total should stay steady. A confirmed board match adds the **equipped** count. Check that equipped completed items stay in **Completed** during combat and scouting.
 
 ### If the page shows no readings
