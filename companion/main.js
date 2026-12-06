@@ -122,6 +122,7 @@ window.smartTftCarousel = (() => {
     let boardInventory;
     let boardPriority = [];
     let boardPriorityGoal;
+    let boardPriorityQueue;
     let boardKey;
     let choosingComp = false;
 
@@ -201,19 +202,23 @@ window.smartTftCarousel = (() => {
       finally { choosingComp = false; }
     };
 
+    function queueKey(state) {
+      const items = idMap();
+      return JSON.stringify(state.queue.filter(row => !row.done && items.has(row.item)).map(row => items.get(row.item)));
+    }
+
     const carouselOrder = DecisionPlanner.carousel;
     DecisionPlanner.carousel = function (state, ...args) {
       const goal = Academy.currentGuide(state);
       if (!goal) return [];
       const rows = carouselOrder.call(this, state, ...args);
-      if (!boardPriority.length || boardPriorityGoal !== goal.id) return rows;
-      const priority = new Map(boardPriority.map((row, index) => [short(row.id), { ...row, index }]));
-      return rows.map(row => {
-        const observed = priority.get(row.id);
-        if (!observed) return row;
-        return { ...row, count: observed.needed ?? row.count };
-      }).sort((left, right) => Number((state.pins ?? []).includes(right.id)) - Number((state.pins ?? []).includes(left.id))
-        || (priority.get(left.id)?.index ?? 99) - (priority.get(right.id)?.index ?? 99));
+      if (!boardPriority.length || boardPriorityGoal !== goal.id || boardPriorityQueue !== queueKey(state)) return rows;
+      const byComponent = new Map(rows.map(row => [row.id, row]));
+      return boardPriority.flatMap(observed => {
+        const id = short(observed.id);
+        const row = byComponent.get(id) ?? {id, count: 0};
+        return byId[id] ? [{...row, count: observed.needed ?? row.count, oddsReason: observed.oddsReason}] : [];
+      });
     };
 
     async function syncPlan() {
@@ -292,7 +297,7 @@ window.smartTftCarousel = (() => {
       put("owned-items", rows.join("") || "<small>No items yet</small>");
     }
 
-    view.setDisplayPlan(state => {
+    function displayPlan(state) {
       const counts = new Map();
       for (const {item} of observedCompleted(state)) counts.set(item, (counts.get(item) ?? 0) + 1);
       if (!counts.size) return state;
@@ -303,7 +308,8 @@ window.smartTftCarousel = (() => {
         return false;
       });
       return {...state, queue};
-    });
+    }
+    view.setDisplayPlan(displayPlan);
 
     function drawBoardItems(state) {
       const completed = el("completed");
@@ -472,7 +478,7 @@ window.smartTftCarousel = (() => {
       resetRing();
       lastDecisionKey = craftKey = boardKey = lastSnapshot = boardInventory = undefined;
       boardPriority = [];
-      boardPriorityGoal = undefined;
+      boardPriorityGoal = boardPriorityQueue = undefined;
       selectPin(null);
       view.setState({ queue: [], owned: {}, pins: [], enteredComponents: {} });
       view.getHistory().length = 0;
@@ -713,19 +719,28 @@ window.smartTftCarousel = (() => {
       if (active) {
         if (positionStage !== carousel.stage) resetRing();
         positionStage = carousel.stage;
-        const rows = motion.read(carousel.candidates, carousel.sample, performance.now(), carousel.sampleAgeMs);
-        const order = new Map(carousel.priority.map((row, index) => [row.id, index]));
-        const ranked = rows.filter(row => order.has(row.itemId)).sort((a, b) => order.get(a.itemId) - order.get(b.itemId));
-        const pick = ranked[0];
-        heldRing = {rows, pick, alternatives: ranked.slice(1), missing: pick && carousel.priority[0]?.id !== pick.itemId ? carousel.priority[0]?.name : null};
+        heldRing = {rows: motion.read(carousel.candidates, carousel.sample, performance.now(), carousel.sampleAgeMs)};
       } else if (fresh && data.fields.stage.fresh && data.game?.stage !== positionStage) {
         resetRing();
+      }
+      if (fresh && heldRing) {
+        const plan = displayPlan(view.getState());
+        const current = Academy.currentGuide(plan);
+        const priority = current && current.id === carousel.comp?.id && queueKey(plan) === JSON.stringify(carousel.queue)
+          ? carousel.priority
+          : DecisionPlanner.carousel(plan).map(row => ({id: componentId(row.id), name: byId[row.id].name, oddsReason: row.oddsReason}));
+        const order = new Map(priority.map((row, index) => [row.id, {...row, index}]));
+        const ranked = heldRing.rows.filter(row => order.has(row.itemId))
+          .sort((a, b) => order.get(a.itemId).index - order.get(b.itemId).index);
+        const pick = ranked[0];
+        Object.assign(heldRing, {pick, alternatives: ranked.slice(1), reason: pick && order.get(pick.itemId).oddsReason,
+          missing: pick && priority[0]?.id !== pick.itemId ? priority[0]?.name : null});
       }
       const pick = heldRing?.pick;
       ring.hidden = !positionStage;
       ring.dataset.stale = !active;
-      put("carousel-pick", pick ? `${ringArt(pick)}<div>${heldRing.missing ? `<span>${esc(heldRing.missing)} is gone</span>` : ""}
-        <strong>Take ${esc(pick.item)}</strong></div>` : "");
+      put("carousel-pick", pick ? `${ringArt(pick)}<div>${!heldRing.reason && heldRing.missing ? `<span>${esc(heldRing.missing)} is gone</span>` : ""}
+        <strong>Take ${esc(pick.item)}</strong>${heldRing.reason ? `<span>${esc(heldRing.reason)}</span>` : ""}</div>` : "");
       const alternatives = heldRing?.alternatives ?? [];
       put("carousel-alternatives", alternatives.length ? `<span>Next best</span>${alternatives.map(row =>
         `<span class="ring-option">${ringArt(row)}${esc(row.item)}</span>`).join("")}` : "");
@@ -789,17 +804,17 @@ window.smartTftCarousel = (() => {
             else if (!row.id.startsWith("DA_Component_")) completed[row.id] = row.count;
           }
           boardInventory = {...next.inventory, equippedComponents: observed, observedCompleted: completed};
-          if (next.inventory.fresh || next.carousel.fresh || boardPriorityGoal !== next.goal?.id || !boardPriority.length) {
-            boardPriority = next.carousel.priority;
-            boardPriorityGoal = next.goal?.id;
-          }
+          boardPriority = next.carousel.priority;
+          boardPriorityGoal = next.goal?.id;
+          boardPriorityQueue = JSON.stringify(next.carousel.queue);
         }
         const nextBoardKey = JSON.stringify([boardInventory?.itemTotals, boardInventory?.equippedComponents,
-          boardInventory?.observedCompleted, boardPriority, next.inventory.suggestions]);
+          boardInventory?.observedCompleted, boardPriority, boardPriorityGoal, boardPriorityQueue, next.inventory.suggestions]);
         if (boardKey !== nextBoardKey) {
           redraw = true;
           craftKey = undefined;
           boardKey = nextBoardKey;
+          DecisionPlanner.carouselRevision = (DecisionPlanner.carouselRevision ?? 0) + 1;
         }
         redraw = applyReadings(next) || redraw;
         if (next.pin && Academy.live && next.inputs.catalogRevision === revision && !pendingSelection && version === pinVersion) {

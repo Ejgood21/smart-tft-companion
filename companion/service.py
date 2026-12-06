@@ -590,20 +590,18 @@ class Feed:
                 decisions["tempo"] = {"action": "unavailable", "text": "Choose a goal comp."}
             decisions["heldAugments"] = [item.name for _, ident in held for item in catalog.augments if item.id == ident] if catalog else []
             bag = self._loot.snapshot() if self._loot_patch == patch else ()
-            ring_plan = current_plan
-            ring_evidence, ring_inventory = evidence, inventory_known
-            if carousel:
-                # The tray is hidden during a draft. Use its last known locations
-                # for planning without treating the held inventory as a fresh read.
-                loose = {i: n for i, n in shown_loose.items() if kinds[i] == "components"}
-                loose.update(self._entered)
-                ring_completed = Counter({i: n for i, n in shown_loose.items() if kinds[i] != "components"})
-                ring_completed.update({i: n for i, n in shown_equipped.items() if kinds[i] != "components"})
-                ring_plan = remaining_targets(plan, ring_completed if self._queue is not None
-                                              else ring_completed + manual_completed)
-                ring_evidence = replace(evidence, components=tuple(sorted((i, n) for i, n in loose.items() if n)),
-                                        equipped=tuple(sorted((i, n) for i, n in shown_equipped.items() if kinds[i] == "components")))
-                ring_inventory = inventory_known or self._bench_known is not None or bool(locations.equipped)
+            # The carousel and displayed queue share held ownership through
+            # capture gaps. Unknown locations never supply recipe components.
+            loose = {i: n for i, n in shown_loose.items() if kinds[i] == "components"}
+            loose.update(self._entered)
+            ring_completed = Counter({row["id"]: row["count"] - manual_completed[row["id"]]
+                                      for row in owned_totals if kinds[row["id"]] != "components"})
+            ring_plan = remaining_targets(plan, ring_completed if self._queue is not None
+                                          else ring_completed + manual_completed)
+            ring_evidence = replace(evidence, components=tuple(sorted((i, n) for i, n in loose.items() if n)),
+                                    equipped=tuple(sorted((i, n) for i, n in shown_equipped.items() if kinds[i] == "components")))
+            ring_inventory = (inventory_known or bool(locations.equipped)
+                              or self._bench_known is not None and self._bench_known.patch == patch)
             augment_names = {a.id: a.name for a in catalog.augments} if catalog and (offered or held) else {}
             item_names = {i.id: i.name for i in catalog.items} if catalog and (evidence.components or completed or board_counts) else {}
             shop_inputs = [{"id": slot.champion.id, "name": slot.champion.name, "cost": slot.champion.cost}
@@ -615,6 +613,7 @@ class Feed:
             augment = self.augment_state(now, live, catalog, data_status, selected, augment_plan)
             augment["popup"] = self.augment_popup(augment, catalog, selected, augment_plan, live)
             ring = carousel_state(catalog, ring_plan, carousel, ring_evidence, ring_inventory, bag, self._component_pins)
+            ring["queue"] = list(ring_plan.item_targets) if ring_plan else []
             if carousel:
                 ring.update(sample=self._carousel[1], sampleAgeMs=round((now - self._carousel[1]) * 1000))
             return {

@@ -503,7 +503,7 @@
       const pick = state?.pick;
       const choice = byId("carousel-pick");
       choice.hidden = !pick;
-      choice.textContent = pick ? `Take option ${pick.slot} · ${pick.item}${pick.champion ? " on " + pick.champion : ""}` : "";
+      choice.textContent = pick ? `Take option ${pick.slot} · ${pick.item}${pick.champion ? " on " + pick.champion : ""}${state.pickReason ? " — " + state.pickReason : ""}` : "";
       const candidates = state?.candidates ?? [];
       const map = byId("carousel-map");
       map.hidden = !candidates.length;
