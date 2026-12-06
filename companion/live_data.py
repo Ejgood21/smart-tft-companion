@@ -1,0 +1,177 @@
+"""Load patch-matched recommendation data from Academy and MetaTFT."""
+
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from http.client import HTTPException
+import json
+import re
+from threading import Event, Lock, Thread
+from time import perf_counter
+from urllib.parse import urlencode
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+ACADEMY = "tftacademy.com"
+METATFT = "api-hc.metatft.com"
+MAX_RESPONSE = 8 * 1024 * 1024
+REFRESH_SECONDS = 120
+DATA_TTL_SECONDS = 300
+RANKS = "CHALLENGER,DIAMOND,EMERALD,GRANDMASTER,MASTER,PLATINUM"
+COMP_TIERS = ("S", "A", "B", "X", "C", "D")
+
+
+@dataclass(frozen=True)
+class Augment:
+    id: str
+    name: str
+    description: str
+    stages: tuple[str, ...]
+    rarity: int
+
+
+@dataclass(frozen=True)
+class Comp:
+    id: str
+    slug: str
+    name: str
+    tier: str
+    style: str
+    featured: str | None
+    listed: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Catalog:
+    patch: str
+    game_set: int
+    augments: tuple[Augment, ...]
+    comps: tuple[Comp, ...]
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def get_json(host: str, path: str, **query) -> dict:
+    if host not in (ACADEMY, METATFT) or not path.startswith("/") or path.startswith("//"):
+        raise ValueError("Unexpected data endpoint")
+    url = f"https://{host}{path}" + ("?" + urlencode(query) if query else "")
+    request = Request(url, headers={"Accept": "application/json", "Cache-Control": "no-cache",
+                                    "User-Agent": "SmartTFTCompanion/3"}, method="GET")
+    with build_opener(NoRedirect()).open(request, timeout=6) as response:
+        data = response.read(MAX_RESPONSE + 1)
+    if len(data) > MAX_RESPONSE:
+        raise ValueError("Oversized response")
+    result = json.loads(data)
+    if not isinstance(result, dict):
+        raise ValueError("Unexpected data response")
+    return result
+
+
+def patch_id(patch, revision="") -> str:
+    value = f"{patch}{revision or ''}"
+    return value.lower() if re.fullmatch(r"[0-9]+\.[0-9]+[a-z]?", value, re.I) else ""
+
+
+def academy_patch(payload: dict) -> str:
+    # The Svelte endpoint puts patch metadata in an indexed data node.
+    for node in payload["nodes"]:
+        values = node.get("data") if isinstance(node, dict) else None
+        if values and isinstance(values[0], dict) and "patch" in values[0]:
+            index = values[0]["patch"]
+            if type(index) is int and 0 < index < len(values) and (patch := patch_id(values[index])):
+                return patch
+    raise ValueError("Academy did not identify the current patch")
+
+
+def augment_id(row) -> str | None:
+    if isinstance(row, dict) and not row.get("disabled") and isinstance(row.get("apiName"), str):
+        return row["apiName"]
+    return None
+
+
+def load_catalog(fetch=get_json) -> Catalog:
+    patch = academy_patch(fetch(ACADEMY, "/tierlist/comps/__data.json"))
+    game_set = int(patch.split(".", 1)[0])
+    guide_data = fetch(ACADEMY, "/api/tierlist/comps", set=game_set)
+    guides = [g for g in guide_data["guides"] if g.get("isPublic") and g.get("set") == game_set
+              and isinstance(g.get("finalComp"), list)]
+    unit = next((g["mainChampion"]["apiName"] for g in guides
+                 if g.get("mainChampion", {}).get("apiName") and g["mainChampion"].get("cost", 0) > 0), None)
+    if not unit:
+        raise ValueError("No Academy guide with a playable champion")
+    filters = dict(unit=unit, patch="current", queue=1100, days=3, rank=RANKS, permit_filter_adjustment="true")
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        assets = pool.submit(fetch, ACADEMY, "/api/assets/augments", set=game_set)
+        meta_overall = pool.submit(fetch, METATFT, "/tft-stat-api/unit_detail_overall", **filters)
+        meta_items = pool.submit(fetch, METATFT, "/tft-stat-api/unit_detail_items", **filters, num_items=3)
+        augments_data, overall, items = assets.result(), meta_overall.result(), meta_items.result()
+
+    if any(m.get("unit") != unit or m.get("tft_set") != f"TFTSet{game_set}" for m in (overall, items)):
+        raise ValueError("Academy and MetaTFT sets differ")
+    days = [row for row in overall["games"] if row.get("count", 0) > 0 and row.get("day", 0) > 0]
+    current_day = min((row["day"] for row in days), default=None)
+    def game_patch(row: dict) -> str:
+        value = row["patch"]
+        return patch_id(*value) if isinstance(value, list) else patch_id(value)
+    current_patches = {game_patch(row) for row in days if row["day"] == current_day}
+    build_patches = {patch_id(row["patch"], row.get("b_patch_version")) for row in items["build_games"]}
+    if current_patches != {patch} or build_patches != {patch}:
+        raise ValueError("Academy and MetaTFT patches differ")
+
+    assets = augments_data["augments"]
+    if any(a.get("set", game_set) != game_set for a in assets):
+        raise ValueError("Academy returned mixed-set augments")
+    augments = tuple(
+        Augment(a["apiName"], a["name"].strip(), a.get("description") or "",
+                tuple(a.get("stages") or ()), a["tier"])
+        for a in assets if augment_id(a) and isinstance(a.get("name"), str) and a["name"].strip()
+        and a.get("tier") in (1, 2, 3)
+    )
+    comps = tuple(
+        Comp(str(g["id"]), g.get("compSlug") or "", g["title"], g["tier"], g.get("style") or "",
+             augment_id(g.get("mainAugment")),
+             tuple(filter(None, map(augment_id, g.get("augments") or ()))))
+        for g in guides if g.get("id") and g.get("title") and g.get("tier") in COMP_TIERS
+    )
+    if not augments or not comps:
+        raise ValueError("Empty Academy catalog")
+    return Catalog(patch, game_set, augments, comps)
+
+
+class LiveCatalog:
+    """Publish successful in-memory refreshes and discard them on any failure."""
+
+    def __init__(self, load=load_catalog, clock=perf_counter) -> None:
+        self._load = load
+        self._clock = clock
+        self._lock = Lock()
+        self._catalog = None
+        self._loaded_at = None
+        self._status = "loading"
+        self.stop = Event()
+        self.thread = Thread(target=self._run, daemon=True)
+
+    def read(self) -> tuple[Catalog | None, str]:
+        with self._lock:
+            if self._loaded_at is None:
+                return None, self._status
+            if self._clock() - self._loaded_at >= DATA_TTL_SECONDS:
+                return None, "unavailable"
+            return self._catalog, self._status
+
+    def refresh(self) -> None:
+        try:
+            catalog = self._load()
+        except (OSError, HTTPException, ValueError, KeyError, TypeError, AttributeError, IndexError):
+            with self._lock:
+                self._catalog, self._loaded_at, self._status = None, None, "unavailable"
+            return
+        with self._lock:
+            self._catalog, self._loaded_at, self._status = catalog, self._clock(), "live"
+
+    def _run(self) -> None:
+        while not self.stop.is_set():
+            self.refresh()
+            if self.stop.wait(REFRESH_SECONDS):
+                break

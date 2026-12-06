@@ -8,18 +8,20 @@ from threading import Lock
 from time import perf_counter
 from typing import Literal
 
+from .augment_advice import OFFER_STAGES, MatchContext, recommend
+from .augment_capture import OfferReading
+from .live_data import LiveCatalog
 from .state import FIELDS, FRESH_SECONDS, Field, Reading, Value, game_state
 
 LOOPBACK = "127.0.0.1"
 FEED_PORT = 8765
-WEB_COMPANION_ORIGIN = "https://ejgood21.github.io"
 STATUS_PAGE = Path(__file__).with_name("status.html")
 
 type CaptureStatus = Literal["picking", "capturing", "declined", "ended", "error", "unsupported", "fixture"]
 
 
 class Feed:
-    def __init__(self) -> None:
+    def __init__(self, catalog: LiveCatalog | None = None) -> None:
         self._lock = Lock()
         self._capture: CaptureStatus = "picking"
         self._captured: float | None = None
@@ -36,6 +38,23 @@ class Feed:
         self._last_attempt: dict | None = None
         self._last_skip: str | None = None
         self._capture_error: str | None = None
+        self._catalog = catalog
+        self._comp: str | None = None
+        self._offer: tuple[OfferReading, float] | None = None
+        self._seen_stage: str | None = None
+        self._seen_offers: set[str] = set()
+        self._last_stage: str | None = None
+
+    def catalog(self):
+        return self._catalog.read() if self._catalog is not None else (None, "unavailable")
+
+    def set_comp(self, ident: str | None) -> bool:
+        with self._lock:
+            catalog, _ = self.catalog()
+            if ident is not None and (catalog is None or not any(c.id == ident for c in catalog.comps)):
+                return False
+            self._comp = ident
+            return True
 
     def set_capture(self, status: CaptureStatus, error: str | None = None) -> None:
         with self._lock:
@@ -43,6 +62,12 @@ class Feed:
             self._capture_error = error
             if status not in ("capturing", "fixture"):
                 self._readable = False
+                self._offer = None
+            if status in ("ended", "declined", "error", "unsupported"):
+                self._comp = None
+                self._seen_stage = None
+                self._seen_offers.clear()
+                self._last_stage = None
 
     def frame_received(self, size: tuple[int, int]) -> None:
         with self._lock:
@@ -70,15 +95,30 @@ class Feed:
                 "lastAttempt": self._last_attempt,
             }
 
-    def update(self, readings: dict[Field, Reading], captured: float, attempt: dict | None = None) -> None:
+    def update(self, readings: dict[Field, Reading], captured: float, attempt: dict | None = None,
+               offer: OfferReading | None = None) -> None:
         with self._lock:
             self._readings = readings
             age = perf_counter() - captured
+            active = self._capture in ("capturing", "fixture") and 0 <= age < FRESH_SECONDS
+            stage = readings.get("stage", Reading()).value
+            if active and isinstance(stage, str):
+                if stage.startswith("1-") and self._last_stage is not None and not self._last_stage.startswith("1-"):
+                    self._comp = None
+                    self._seen_stage = None
+                    self._seen_offers.clear()
+                self._last_stage = stage
+            self._offer = (offer, captured) if active and offer is not None else None
+            if self._offer is not None:
+                if self._seen_stage != offer.stage:
+                    self._seen_offers.clear()
+                    self._seen_stage = offer.stage
+                self._seen_offers.update(ident for ident in offer.ids if ident is not None)
             if attempt is not None:
                 self._analyzed += 1
                 self._last_attempt = {**attempt, "frameAgeAtCompletionMs": round(age * 1000)}
             self._readable = (
-                self._capture in ("capturing", "fixture") and 0 <= age < FRESH_SECONDS
+                active
                 and any(row.value is not None for row in readings.values())
             )
             if self._readable:
@@ -90,9 +130,37 @@ class Feed:
                     if reading.value is not None:
                         self._last_known[field] = (reading.value, self._updated_at)
 
+    def augment_state(self, now: float, live: bool) -> dict:
+        catalog, data_status = self.catalog()
+        comps = [] if catalog is None else [
+            {"id": c.id, "name": c.name, "tier": c.tier} for c in sorted(catalog.comps, key=lambda c: c.name.casefold())
+        ]
+        selected = next((c for c in catalog.comps if c.id == self._comp), None) if catalog else None
+        result = {"status": "idle", "dataStatus": data_status, "patch": catalog.patch if catalog else None,
+                  "stage": None, "selectedComp": selected.id if selected else None, "comps": comps, "offers": []}
+        if self._offer is None or not 0 <= now - self._offer[1] < FRESH_SECONDS:
+            return result
+        offer, _ = self._offer
+        if offer.stage not in OFFER_STAGES:
+            return result
+        result["stage"] = offer.stage
+        if catalog is None or catalog.patch != offer.patch:
+            result["status"] = "unavailable"
+            return result
+
+        def measured(field: Field) -> int | None:
+            value = self._readings.get(field, Reading()).value if live else None
+            return value if isinstance(value, int) else None
+
+        ctx = MatchContext(offer.stage, measured("gold"), measured("hp"), measured("level"))
+        result["offers"] = recommend(offer.ids, catalog, ctx, selected, frozenset(self._seen_offers))
+        result["status"] = "ready" if all(row["action"] != "unread" for row in result["offers"]) else "partial"
+        return result
+
     def read(self) -> dict:
         with self._lock:
-            age = None if self._captured is None else perf_counter() - self._captured
+            now = perf_counter()
+            age = None if self._captured is None else now - self._captured
             live = (
                 self._capture in ("capturing", "fixture")
                 and self._readable and age is not None and 0 <= age < FRESH_SECONDS
@@ -117,6 +185,7 @@ class Feed:
                 "capture": self._capture,
                 "ageMs": None if age is None else max(0, round(age * 1000)),
                 "fields": fields,
+                "augment": self.augment_state(now, live),
             }
 
 
@@ -133,6 +202,9 @@ def make_server(feed: Feed, port: int = FEED_PORT) -> ThreadingHTTPServer:
         def do_OPTIONS(self) -> None:
             self.serve_route()
 
+        def do_POST(self) -> None:
+            self.serve_route()
+
         def serve_route(self) -> None:
             actual_port = self.server.server_port
             if self.headers.get("Host") not in (
@@ -140,40 +212,51 @@ def make_server(feed: Feed, port: int = FEED_PORT) -> ThreadingHTTPServer:
             ):
                 self.respond(403, "text/plain", b"Forbidden")
                 return
+            origin = self.headers.get("Origin")
+            location = f"http://{self.headers['Host']}"
+            if (origin is not None and origin != location) or self.headers.get("Sec-Fetch-Site") in (
+                "cross-site", "same-site"
+            ) or self.command == "OPTIONS":
+                self.respond(403, "text/plain", b"Forbidden")
+                return
+            if self.path == "/comp" and self.command == "POST":
+                self.select_comp(origin == location)
+                return
+            if self.command not in ("GET", "HEAD"):
+                self.respond(405, "text/plain", b"Method not allowed")
+                return
             if self.path == "/state":
-                self.serve_state()
-            elif self.path == "/diagnostics" and self.command != "OPTIONS":
-                origin = self.headers.get("Origin")
-                if (origin is not None and origin != f"http://{self.headers['Host']}") or self.headers.get(
-                    "Sec-Fetch-Site"
-                ) in ("cross-site", "same-site"):
-                    self.respond(403, "text/plain", b"Forbidden")
-                    return
+                data = json.dumps(feed.read(), allow_nan=False, separators=(",", ":")).encode()
+                self.respond(200, "application/json", data)
+            elif self.path == "/diagnostics":
                 data = json.dumps(feed.diagnostics(), allow_nan=False, indent=2).encode()
-                self.respond(200, "application/json", data, {"Cross-Origin-Resource-Policy": "same-origin"})
-            elif self.path == "/" and self.command != "OPTIONS":
+                self.respond(200, "application/json", data)
+            elif self.path == "/":
                 self.respond(200, "text/html; charset=utf-8", status_page)
             else:
                 self.respond(404, "text/plain", b"Not found")
 
-        def serve_state(self) -> None:
-            origin = self.headers.get("Origin")
-            allowed_origin = origin == WEB_COMPANION_ORIGIN
-            headers = {"Vary": "Origin"}
-            if allowed_origin:
-                headers["Access-Control-Allow-Origin"] = WEB_COMPANION_ORIGIN
-            if self.command == "OPTIONS":
-                requested_method = self.headers.get("Access-Control-Request-Method")
-                if not allowed_origin or requested_method not in ("GET", "HEAD"):
-                    self.respond(403, "text/plain", b"Forbidden", headers)
-                    return
-                headers["Access-Control-Allow-Methods"] = "GET, HEAD"
-                if self.headers.get("Access-Control-Request-Private-Network") == "true":
-                    headers["Access-Control-Allow-Private-Network"] = "true"
-                self.respond(204, "text/plain", b"", headers)
+        def select_comp(self, same_origin: bool) -> None:
+            if not same_origin or self.headers.get_content_type() != "application/json":
+                self.respond(403, "text/plain", b"Forbidden")
                 return
-            data = json.dumps(feed.read(), allow_nan=False, separators=(",", ":")).encode()
-            self.respond(200, "application/json", data, headers)
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 1024:
+                    raise ValueError
+                entry = json.loads(self.rfile.read(length))
+                if not isinstance(entry, dict) or set(entry) != {"id"}:
+                    raise ValueError
+                ident = entry["id"]
+                if ident is not None and (not isinstance(ident, str) or len(ident) > 120):
+                    raise ValueError
+            except (ValueError, UnicodeError):
+                self.respond(400, "text/plain", b"Invalid selection")
+                return
+            if feed.set_comp(ident):
+                self.respond(204, "text/plain", b"")
+            else:
+                self.respond(409, "text/plain", b"Comp unavailable")
 
         def respond(
             self, status: int, content_type: str, body: bytes, headers: dict | None = None
@@ -184,6 +267,9 @@ def make_server(feed: Feed, port: int = FEED_PORT) -> ThreadingHTTPServer:
                 self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+            self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; "
+                             "style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
             for name, value in (headers or {}).items():
                 self.send_header(name, value)
             self.end_headers()

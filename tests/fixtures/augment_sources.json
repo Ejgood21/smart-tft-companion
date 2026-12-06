@@ -1,0 +1,38 @@
+{
+  "/tierlist/comps/__data.json": {"nodes": [{"data": [{"patch": 1}, "18.7"]}]},
+  "/api/tierlist/comps": {
+    "guides": [
+      {"id": "fast", "compSlug": "fast", "title": "High Tower Fast 9", "set": 18, "tier": "S", "style": "Fast 9",
+       "isPublic": true, "finalComp": [], "mainChampion": {"apiName": "DA_FixtureChampion", "cost": 4},
+       "mainAugment": {"apiName": "level"}, "augments": [{"apiName": "reserve"}]},
+      {"id": "reroll", "title": "Moon Reroll", "set": 18, "tier": "A", "style": "Reroll",
+       "isPublic": true, "finalComp": [], "mainChampion": {"apiName": "DA_FixtureChampion", "cost": 4},
+       "mainAugment": {"apiName": "trade"}, "augments": [{"apiName": "alternate"}]},
+      {"id": "conditional", "title": "Briar Reroll", "set": 18, "tier": "X", "style": "Reroll",
+       "isPublic": true, "finalComp": [], "augments": [{"apiName": "trade"}]}
+    ]
+  },
+  "/api/assets/augments": {
+    "augments": [
+      {"apiName": "level", "name": "Level Up!", "description": "Gain 8 XP immediately. When you buy XP, gain an additional 2.", "stages": ["2-1"], "set": 18, "tier": 3},
+      {"apiName": "trade", "name": "Trade Sector", "description": "Gain a free shop refresh each round.", "stages": ["2-1"], "set": 18, "tier": 3},
+      {"apiName": "gold", "name": "Windfall", "description": "Gain 20 gold immediately.", "stages": ["2-1"], "set": 18, "tier": 3},
+      {"apiName": "reserve", "name": "Fortune Reserve", "description": "Gain 14 gold after 4 rounds.", "stages": ["2-1"], "set": 18, "tier": 3},
+      {"apiName": "combat", "name": "Frontline Resolve", "description": "Your team gains 20 Armor and Magic Resist.", "stages": ["2-1"], "set": 18, "tier": 3},
+      {"apiName": "alternate", "name": "Workshop", "description": "Gain a free shop refresh each round.", "stages": ["2-1"], "set": 18, "tier": 3},
+      {"apiName": "epoch", "name": "Epoch", "description": "Gain 6 XP.", "stages": ["2-1"], "set": 18, "tier": 2},
+      {"apiName": "epochplus", "name": "Epoch+", "description": "Gain 10 XP.", "stages": ["2-1"], "set": 18, "tier": 2},
+      {"apiName": "spell1", "name": "Spellcraft", "description": "Gain 5 gold.", "stages": ["2-1"], "set": 18, "tier": 2},
+      {"apiName": "spell2", "name": "Spellcraft", "description": "Gain 10 gold.", "stages": ["2-1"], "set": 18, "tier": 2},
+      {"apiName": "late", "name": "Final Stand", "description": "Gain 12 Armor.", "stages": ["4-2"], "set": 18, "tier": 3}
+    ]
+  },
+  "/tft-stat-api/unit_detail_overall": {
+    "unit": "DA_FixtureChampion", "tft_set": "TFTSet18",
+    "games": [{"day": 1, "count": 250, "patch": ["18.7", ""]}, {"day": 2, "count": 252, "patch": ["18.6", ""]}]
+  },
+  "/tft-stat-api/unit_detail_items": {
+    "unit": "DA_FixtureChampion", "tft_set": "TFTSet18",
+    "build_games": [{"patch": "18.7", "b_patch_version": ""}]
+  }
+}

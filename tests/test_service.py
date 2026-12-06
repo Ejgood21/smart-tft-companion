@@ -4,10 +4,11 @@ from threading import Thread
 from time import perf_counter
 import unittest
 
-from companion.service import Feed, WEB_COMPANION_ORIGIN, make_server
+from companion.service import Feed, make_server
 from companion.state import FIELDS, Reading
 
 READINGS = {field: Reading(value, 0.95) for field, value in zip(FIELDS, (42, 86, 6, "3-2"))}
+CAROUSEL_ORIGIN = "https://ejgood21.github.io"
 
 
 class FeedServerTests(unittest.TestCase):
@@ -74,29 +75,32 @@ class FeedServerTests(unittest.TestCase):
         self.assertFalse(state["fields"]["gold"]["fresh"])
         self.assertEqual(state["ageMs"], 3000)
 
-    def test_status_page_and_cors_preflight(self):
+    def test_status_page_and_same_origin_feed(self):
         status, headers, body = self.request(path="/")
         self.assertEqual(status, 200)
         self.assertEqual(headers["Content-Type"], "text/html; charset=utf-8")
         self.assertIn(b"Windows capture picker", body)
 
-        origin = {"Origin": WEB_COMPANION_ORIGIN}
-        status, headers, body = self.request("HEAD", headers=origin)
+        origin = {"Origin": CAROUSEL_ORIGIN}
+        status, headers, body = self.request("HEAD")
         self.assertEqual(status, 200)
         self.assertEqual(body, b"")
-        self.assertEqual(headers["Access-Control-Allow-Origin"], WEB_COMPANION_ORIGIN)
+        self.assertIsNone(headers["Access-Control-Allow-Origin"])
+        self.assertEqual(headers["Cross-Origin-Resource-Policy"], "same-origin")
         self.assertEqual(headers["Cache-Control"], "no-store")
+        self.assertEqual(self.request(headers=origin)[0], 403)
 
         status, headers, _ = self.request("OPTIONS", headers={
             **origin, "Access-Control-Request-Method": "GET",
             "Access-Control-Request-Private-Network": "true",
         })
-        self.assertEqual(status, 204)
-        self.assertEqual(headers["Access-Control-Allow-Private-Network"], "true")
+        self.assertEqual(status, 403)
+        self.assertIsNone(headers["Access-Control-Allow-Private-Network"])
 
     def test_other_origins_cannot_read_the_feed_in_a_browser(self):
         origin = {"Origin": "https://example.org"}
         self.assertIsNone(self.request(headers=origin)[1]["Access-Control-Allow-Origin"])
+        self.assertEqual(self.request(headers={"Sec-Fetch-Site": "cross-site"})[0], 403)
         status, _, _ = self.request("OPTIONS", headers={
             **origin, "Access-Control-Request-Method": "GET"
         })
@@ -124,6 +128,6 @@ class FeedServerTests(unittest.TestCase):
         self.assertEqual(diagnostics["lastAttempt"]["attempts"], attempt["attempts"])
         self.assertEqual(headers["Cache-Control"], "no-store")
         self.assertIsNone(headers["Access-Control-Allow-Origin"])
-        self.assertEqual(self.request(path="/diagnostics", headers={"Origin": WEB_COMPANION_ORIGIN})[0], 403)
+        self.assertEqual(self.request(path="/diagnostics", headers={"Origin": CAROUSEL_ORIGIN})[0], 403)
         self.assertEqual(self.request(path="/diagnostics", headers={"Sec-Fetch-Site": "cross-site"})[0], 403)
         self.assertNotIn(b"read locally", self.request()[2])
