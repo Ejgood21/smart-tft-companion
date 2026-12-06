@@ -464,7 +464,8 @@ class Feed:
         offers = recommend(offer.ids, catalog, context, selected, seen, plan)
         if selected is None:
             offers = [{**row, "action": "unavailable" if row["name"] else "unread", "rerollTarget": None,
-                       "comps": [], "fallbackPick": False, "reason": ""} for row in offers]
+                       "comps": [], "fallbackPick": False, "reason": row["reason"] if row.get("boardTransform") else ""}
+                      for row in offers]
         return offers, context
 
     def augment_state(self, now: float, live: bool, catalog: Catalog | None, data_status: str,
