@@ -43,7 +43,7 @@ def main(command):
         with urlopen(ADDRESS, timeout=2) as response:
             page = response.read()
             assert b'src="/carousel.js"' in page and b'href="/carousel.css"' in page
-        for path in ("/main.js", "/main.css", "/carousel.css", "/ring.js", "/comp_icons.js"):
+        for path in ("/main.js", "/main.css", "/carousel.css", "/ring.js", "/comp_icons.js", "/item_advisor.js"):
             with urlopen(ADDRESS + path, timeout=2) as response:
                 assert response.read()
         with urlopen(ADDRESS + "/carousel.js", timeout=2) as response:

@@ -1950,8 +1950,8 @@ function metaPatch(overall, items) {
   return patch;
 }
 
-async function fetchMetaTFT(unit, {fetchJSON, signal = AbortSignal.timeout(liveTimeout)}) {
-  const params = '?unit=' + encodeURIComponent(unit) + '&patch=current' + metaRankedFilters + '&permit_filter_adjustment=true';
+async function fetchMetaTFT(unit, {fetchJSON, strict = false, signal = AbortSignal.timeout(liveTimeout)}) {
+  const params = '?unit=' + encodeURIComponent(unit) + '&patch=current' + metaRankedFilters + '&permit_filter_adjustment=' + !strict;
   const unitDetail = metaHost + '/tft-stat-api/unit_detail_';
   const [overall, items] = await Promise.all([
     getJSON(fetchJSON, unitDetail + 'overall' + params, signal),
@@ -1959,6 +1959,9 @@ async function fetchMetaTFT(unit, {fetchJSON, signal = AbortSignal.timeout(liveT
   ]);
   if (overall?.unit !== unit || items?.unit !== unit || overall.tft_set !== items.tft_set) {
     throw new Error('MetaTFT returned a different champion or set');
+  }
+  if (strict && [overall, items].some(payload => Object.keys(payload.filter_adjustment || {}).length)) {
+    throw new Error('MetaTFT adjusted the requested filters');
   }
   return {overall, items, patch: metaPatch(overall, items)};
 }
@@ -2197,7 +2200,7 @@ const KEY='smart-tft-carousel-v1';
 const components=componentOrder.map(id=>byId[id]);
 const shortNames={BFSword:'B.F. Sword',RecurveBow:'Bow',NeedlesslyLargeRod:'Rod',TearOfTheGoddess:'Tear',ChainVest:'Vest',NegatronCloak:'Cloak',GiantsBelt:'Belt',SparringGloves:'Gloves',Spatula:'Spatula',FryingPan:'Pan'};
 let state={queue:[],owned:{},pins:[]},history=[],storageOK=true;
-try {const saved=JSON.parse(localStorage.getItem(KEY));if(saved){state=OfflineTracker.cleanState(saved); state.enteredComponents=live.cleanOverrides(saved.enteredComponents); state.enteredCompleted=live.cleanCompleted(saved.enteredCompleted); state.overlayPin=saved.overlayPin===true;}} catch(e){storageOK=false;}
+try {const saved=JSON.parse(localStorage.getItem(KEY));if(saved){state=OfflineTracker.cleanState(saved); state.enteredComponents=live.cleanOverrides(saved.enteredComponents); state.enteredCompleted=live.cleanCompleted(saved.enteredCompleted); state.overlayPin=saved.overlayPin===true; state.goalSource=['auto','overlay','manual'].includes(saved.goalSource)?saved.goalSource:state.overlayPin?'overlay':'manual';}} catch(e){storageOK=false;}
 LootTracker.ensure(state);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const icon=(id,cls='')=>`<img class="icon ${cls}" src="${byId[id].icon}" alt="" width="38" height="38">`;
@@ -2400,7 +2403,9 @@ const AcademyUI=(() => {
   const oldRender=render;
   render=function(){
     oldRender();
-    document.getElementById('app-title').textContent=state.activeComp?.title||'Carousel';
+    document.getElementById('app-title').textContent=state.activeComp
+      ? 'Goal: '+state.activeComp.title+(state.goalSource==='auto'?' — best fit on your items':'')
+      : 'Choose a goal comp';
     const pinned=document.getElementById('pinned-comp-icon');
     const guide=Academy.currentGuide(state)||Academy.guide(state);
     const picture=guide?IconUI.comp(guide):'';
@@ -3083,7 +3088,9 @@ const AugmentUI=(()=>{
   }
   function draw(){
     drawSelected();if(!modal.open)return;
-    const o=offers(),comparison=getResult(),logged=AugmentAdvisor.slots(state)[o.round];
+    const o=offers(),goal=Academy.currentGuide(state),logged=AugmentAdvisor.slots(state)[o.round];
+    const comparison=goal?getResult():{rows:[],rerolls:[],action:'hold',message:'Choose a goal comp to compare augments.'};
+    document.getElementById('augment-title').textContent=goal?'Choose your augment for '+goal.title:'Choose your augment';
     modal.querySelector('.augment-stage').innerHTML=AugmentAdvisor.stages.map((s,n)=>`<button data-augment-round="${n}" aria-pressed="${o.round===n}">${n+1}${['st','nd','rd'][n]} · ${s}${AugmentAdvisor.slots(state)[n]?' ✓':''}</button>`).join('');
     const verdict=document.getElementById('augment-verdict');verdict.dataset.action=comparison.action;verdict.textContent=comparison.message;
     if(comparison.academyNotice){const hint=document.createElement('small');hint.textContent=comparison.academyNotice;verdict.append(hint);}
@@ -3170,7 +3177,9 @@ const AnvilUI=(()=>{
     searchList.innerHTML=matches.map((r,n)=>`<button class="${n===searchIndex?'search-active':''}" data-anvil-offer-add="${esc(r.item.id)}">${icon(r.item.id)}<span>${esc(r.item.name)}</span><small>Add offer ↵</small></button>`).join('')||'<p>No new match in this category.</p>';
   }
   function draw(recalculate=false){
-    if(recalculate)rows=DecisionPlanner.anvil(state,type);
+    const goal=Academy.currentGuide(state);
+    document.getElementById('anvil-dialog-title').textContent=goal?'Anvil choices for '+goal.title:'Anvil choices';
+    if(recalculate)rows=goal?DecisionPlanner.anvil(displayPlan(state),type):[];
     // A refresh can remove items from a set; never record a stale offer.
     offers[type]=picked().filter(id=>rows.some(r=>r.item.id===id));
     document.getElementById('anvil-tabs').innerHTML=types.map(([id,name])=>`<button data-anvil-type="${id}" aria-pressed="${type===id}">${name}</button>`).join('');
@@ -3185,8 +3194,8 @@ const AnvilUI=(()=>{
     const best=ranked[0],second=ranked[1];
     const supported=best&&(best.component?best.score>0||state.pins.includes(best.item.id):best.score>0);
     const tied=second&&best.score===second.score&&(!best.component||(!!best.count===!!second.count&&(!best.count||best.carrierRank===second.carrierRank)&&state.pins.includes(best.item.id)===state.pins.includes(second.item.id)));
-    let verdict='';
-    if(mode==='compare')verdict=!ranked.length?'Add your offers to compare.':ranked.length===1?'1 offer entered — add the others to compare.':!supported?'No supported preference among these offers.':tied?'Top options are similarly supported.':'';
+    let verdict=goal?'':'Choose a goal comp to rank anvil items.';
+    if(goal&&mode==='compare')verdict=!ranked.length?'Add your offers to compare.':ranked.length===1?'1 offer entered — add the others to compare.':!supported?'No supported preference among these offers.':tied?'Top options are similarly supported.':'';
     document.getElementById('anvil-verdict').textContent=verdict;
     document.getElementById('anvil-verdict').hidden=!verdict;
     document.getElementById('anvil-results').innerHTML=ranked.map((r,n)=>{
@@ -3483,6 +3492,11 @@ const AnvilUI=(()=>{
 
   live.attach({
     Academy, DATA, byId, CompFinder, DecisionPlanner, AugmentAdvisor, Tracker, LootTracker, componentOrder,
+    fetchStrictBuilds: async (unit, snapshot) => {
+      const result = await fetchMetaTFT(unit,{strict:true});
+      if(result.patch!==snapshot.patch||result.overall.tft_set!=='TFTSet'+snapshot.set)throw Error('MetaTFT patch or set changed');
+      return MetaBuilds.compact(result.overall,result.items,result.patch).builds;
+    },
     getState: () => state, setState: value => { state = value; },
     render: () => render(), getRender: () => render, setRender: method => { render = method; },
     setDisplayPlan: method => { displayPlan=method; },

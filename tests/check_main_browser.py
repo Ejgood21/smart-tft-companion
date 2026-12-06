@@ -20,6 +20,11 @@ from companion.state import Reading
 
 ROD = "DA_Component_NeedlesslyLargeRod"
 GLOVES = "DA_Component_SparringGloves"
+EMBLEM = "DA_Arcanist19_Emblem"
+UNUSED_EMBLEM = "DA_KDA19_Emblem"
+ARTIFACT = "DA_Artifact_InfinityForce"
+CROSS_ITEM = "DA_Artifact_DeathfireGrasp"
+UNUSED_ITEM = "DA_Artifact_ForbiddenIdol"
 
 
 def main():
@@ -33,6 +38,12 @@ def main():
     data["/api/tierlist/augments"] = {"augments_tierlists": [
         {"set": 19, "stage": "2-1", "augmenttier": 3, "tier": {"B": ["gold"], "A": ["combat"], "C": ["reserve"]}},
     ]}
+    for api_name, name, kind in (
+        (EMBLEM, "Arcanist Emblem", "emblems"), (UNUSED_EMBLEM, "K/DA Emblem", "emblems"),
+        (ARTIFACT, "Infinity Force", "ornns"), (CROSS_ITEM, "Deathfire Grasp", "ornns"),
+        (UNUSED_ITEM, "Forbidden Idol", "ornns"),
+    ):
+        data["/api/assets/items"]["items"].append({"apiName": api_name, "name": name, "type": kind, "set": 19})
     live = load_catalog(lambda host, path, **query: data[path])
     source = LiveCatalog(lambda: live)
     source.refresh()
@@ -48,6 +59,7 @@ def main():
                "stage": Reading(stage, .98), "xp": Reading("4/6", .98)}
         offer = OfferReading(stage, live.patch, flags.get("offers", ("level", "trade", "gold"))) if stage == "2-1" else None
         tray = [(ROD, flags["rod"])] if flags["rod"] else []
+        tray.extend((api, 1) for api in flags.get("advisorItems", ()))
         if flags.get("benchCompleted"):
             tray.append(("DA_JeweledGauntlet", 1))
         bench = BenchReading(live.patch, tuple(tray), .98, flags.get("unread", 0)) if not flags.get("hiddenBench") else None
@@ -86,8 +98,17 @@ def main():
                 if endpoint not in ("overall", "items"):
                     route.fulfill(status=404)
                     return
-                unit = parse_qs(url.query)["id"][0]
-                route.fulfill(json={**data[f"/tft-stat-api/unit_detail_{endpoint}"], "unit": unit})
+                params = parse_qs(url.query)
+                unit = params["id"][0]
+                response = {**data[f"/tft-stat-api/unit_detail_{endpoint}"], "unit": unit}
+                if endpoint == "items" and params.get("strict") == ["1"]:
+                    owned = {"DA_19_Ahri": [EMBLEM, CROSS_ITEM], "DA_Zeri19": [ARTIFACT]}.get(unit, [])
+                    response["builds"] = [
+                        {"places": [70, 30, 0, 0, 0, 0, 0, 0],
+                         "buildNames": f"{item}|DA_RabadonsDeathcap|DA_SpearOfShojin"}
+                        for item in [*owned, "TFT_Emblem_CHANGEME"]
+                    ]
+                route.fulfill(json=response)
 
             page.route("**/meta/**", serve_meta)
             base = f"http://127.0.0.1:{server.server_port}"
@@ -96,7 +117,8 @@ def main():
             expect(page.locator("#hud-hp")).to_have_text("?")
             expect(page.locator("#hud-xp")).to_have_text("4/6")
             expect(page.locator("#captured-augment-verdict")).to_have_text("Reroll — Level Up! is in the pool")
-            expect(page.locator("#augment-recommendation-basis")).to_have_text("No comp selected — best by Academy tier and general fit")
+            expect(page.locator("#augment-recommendation-basis")).to_have_text("Goal: High Tower Fast 9")
+            expect(page.locator("#app-title")).to_have_text("Goal: High Tower Fast 9 — best fit on your items")
             expect(page.locator("#capture-augments .offer-tier")).to_have_text(["B", "A", "C"])
             dialog = page.locator("#augment-popup:modal")
             expect(dialog).to_be_visible()
@@ -108,6 +130,7 @@ def main():
             flags["round"] = "2-2"
             expect(dialog).to_have_count(0)
             expect(page.locator("#comp-select")).to_have_count(0)
+            page.get_by_role("button", name="Explore builds", exact=True).click()
             expect(page.locator(".comp-suggestion h3")).to_have_text(["High Tower Fast 9", "Moon Reroll"])
             icons = page.locator(".comp-suggestion .comp-icon")
             expect(icons).to_have_count(2)
@@ -118,7 +141,7 @@ def main():
             expect(icons.last.get_by_role("img", name="B Tier")).to_be_visible()
             expect(icons.last.locator(".comp-feature img")).to_have_attribute("src", "/augment-icons/" + implants)
             page.locator(".comp-suggestion h3").first.click()
-            expect(page.locator("#app-title")).to_have_text("High Tower Fast 9")
+            expect(page.locator("#app-title")).to_have_text("Goal: High Tower Fast 9")
             expect(page.locator("#pinned-comp-icon .comp-sticker")).to_have_attribute("aria-label", "Rising")
             expect(page.locator(".brand > svg")).to_be_hidden()
             expect(page.locator("#position-board .hex-row")).to_have_count(4)
@@ -144,10 +167,10 @@ def main():
               document.body.dispatchEvent(new ClipboardEvent('paste', {clipboardData:data, bubbles:true, cancelable:true}));
             }"""
             page.evaluate(paste, PARITY["codes"]["loop01"].replace("TFTSet18", "TFTSet19"))
-            expect(page.locator("#app-title")).to_have_text("Moon Reroll")
+            expect(page.locator("#app-title")).to_have_text("Goal: Moon Reroll")
             expect(page.locator("#position-board .board-stars").last).to_have_text("★★★")
             page.evaluate(paste, PARITY["codes"]["fast02"].replace("TFTSet18", "TFTSet19"))
-            expect(page.locator("#app-title")).to_have_text("High Tower Fast 9")
+            expect(page.locator("#app-title")).to_have_text("Goal: High Tower Fast 9")
 
             rod = page.locator('#owned-items [data-item="DA_Component_NeedlesslyLargeRod"]')
             expect(rod).to_contain_text("×2 · 2 loose")
@@ -300,7 +323,7 @@ def main():
             expect(page.locator("#capture-augments .held-offer h4")).to_contain_text("Level Up!")
             expect(page.locator("#capture-augments article").first).to_contain_text("Couldn’t read this one")
             expect(page.locator("#captured-augment-verdict")).not_to_be_empty()
-            expect(page.locator("#augment-recommendation-basis")).to_contain_text("No comp selected")
+            expect(page.locator("#augment-recommendation-basis")).to_have_text("Goal: High Tower Fast 9")
 
             flags["offers"] = ("level", "trade", "gold")
             observe()
@@ -310,14 +333,12 @@ def main():
             assert feed.set_comp("loop")
             new_plan = feed.read()
             selected[0] = {**new_plan, "augment": {**new_plan["augment"], "popup": old_popup}}
-            expect(page.locator("#app-title")).to_have_text("Moon Reroll")
+            expect(page.locator("#app-title")).to_have_text("Goal: Moon Reroll")
             expect(dialog).to_be_visible()
             expect(page.locator("#augment-recommendation-basis")).to_be_visible()
-            general = old_popup["generalVerdict"]
-            assert general["action"] == "take", general
-            expect(page.locator("#captured-augment-verdict")).to_have_text("Take " + general["name"])
+            expect(page.locator("#captured-augment-verdict")).to_have_text("Waiting for advice for Moon Reroll")
             selected[0] = new_plan
-            expect(page.locator("#augment-recommendation-basis")).to_be_hidden()
+            expect(page.locator("#augment-recommendation-basis")).to_have_text("Goal: Moon Reroll")
             expect(page.locator("#captured-augment-verdict")).to_have_text("Take Trade Sector")
             page.get_by_role("button", name="Close captured augment choices").click()
             page.goto(base + "/status")
@@ -333,20 +354,20 @@ def main():
             overlay_page.route("**/meta/**", serve_meta)
             overlay_page.goto(base)
             title = overlay_page.locator("#app-title")
-            expect(title).to_have_text("High Tower Fast 9")
+            expect(title).to_have_text("Goal: High Tower Fast 9")
             expect(overlay_page.locator("#position-board .board-stars").first).to_be_visible()
             expect(overlay_page.locator("#queue .qcard").first).to_be_visible()
             flags["overlay"] = "loop"
             observe()
             observe()
-            expect(title).to_have_text("Moon Reroll")
+            expect(title).to_have_text("Goal: Moon Reroll")
             overlay_page.reload()
-            expect(title).to_have_text("Moon Reroll")
+            expect(title).to_have_text("Goal: Moon Reroll")
             assert feed.read()["pin"] == {"id": "loop", "source": "overlay"}
             flags["overlay"] = "fast"
             observe()
             observe()
-            expect(title).to_have_text("High Tower Fast 9")
+            expect(title).to_have_text("Goal: High Tower Fast 9")
 
             overlay_page.get_by_role("button", name="Explore builds", exact=True).click()
             overlay_page.locator(".comp-suggestion h3", has_text="High Tower Fast 9").click()
@@ -358,22 +379,46 @@ def main():
             observe()
             observe()
             assert feed.read()["pin"] == {"id": "fast", "source": "manual"}
-            expect(title).to_have_text("High Tower Fast 9")
+            expect(title).to_have_text("Goal: High Tower Fast 9")
 
             overlay_page.get_by_role("button", name="New game", exact=True).click()
             overlay_page.wait_for_function("""async () => {
               const state = await (await fetch('/state')).json();
               return state.pin.id === null && state.pin.source === null && state.match === 1 && state.game === null;
             }""")
-            expect(title).to_have_text("Carousel")
+            expect(title).to_have_text("Choose a goal comp")
             expect(overlay_page.locator("#hud-gold")).to_have_text("?")
             expect(overlay_page.locator("#undo")).to_be_disabled()
             observe()
             observe()
-            expect(title).to_have_text("Moon Reroll")
+            expect(title).to_have_text("Goal: Moon Reroll")
             assert feed.read()["pin"] == {"id": "loop", "source": "overlay"}
+            flags["advisorItems"] = (EMBLEM, UNUSED_EMBLEM, ARTIFACT, CROSS_ITEM, UNUSED_ITEM)
+            observe()
+            cards = overlay_page.locator("#goal-item-cards")
+            emblem = cards.locator(f'[data-advice-item="{EMBLEM}"]')
+            expect(emblem).to_contain_text("Ahri · High Tower Fast 9")
+            expect(emblem).to_contain_text("Arcanist Emblem · Rabadon's Deathcap · Spear of Shojin")
+            expect(cards.locator(f'[data-advice-item="{UNUSED_EMBLEM}"]')).to_have_text(
+                "No S/A build uses K/DA Emblem yet this patch.")
+            expect(cards.locator(f'[data-advice-item="{ARTIFACT}"]')).to_contain_text("Zeri · Moon Reroll")
+            expect(cards.locator(f'[data-advice-item="{CROSS_ITEM}"]')).to_contain_text("Ahri · High Tower Fast 9")
+            expect(cards.locator(f'[data-advice-item="{UNUSED_ITEM}"]')).to_have_text("No S/A build uses Forbidden Idol.")
+            expect(title).to_have_text("Goal: Moon Reroll")
+            for ident, label in (("shopping-title", "Carousel priorities"), ("queue-title", "Build Queue"),
+                                 ("capture-shop-title", "Shop"), ("goal-item-title", "Item advice")):
+                expect(overlay_page.locator(f"#{ident}")).to_have_text(f"{label} for Moon Reroll")
+            overlay_page.get_by_role("button", name="Anvil choices", exact=True).click()
+            expect(overlay_page.locator("#anvil-dialog-title")).to_have_text("Anvil choices for Moon Reroll")
+            overlay_page.keyboard.press("Escape")
+            emblem.get_by_role("button", name="Pivot to High Tower Fast 9", exact=True).click()
+            expect(title).to_have_text("Goal: High Tower Fast 9")
+            overlay_page.wait_for_function("""async () => {
+              const {goal} = await (await fetch('/state')).json();
+              return goal?.id === 'fast' && goal?.source === 'manual';
+            }""")
             assert not errors, errors
-            print("19.1b, team codes, carousel, equipped queue, owned strip, and augment pin changes passed")
+            print("Goal-scoped decisions, item holder cards, and explicit emblem pivot passed")
         finally:
             stop.set()
             frames.join()
