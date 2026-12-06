@@ -329,6 +329,8 @@ def recommend(
     excluded = {a.name for a in resolved if a is not None} | {by_id[i].name for i in seen if i in by_id}
     rerolls = {}
     best_fit = scored[best][0] if best is not None else None
+    suitable = best_fit is not None and (best_fit.academy or best_fit.points >= 4
+                                         or best_fit.contextual and best_fit.points > 0)
     if complete and not (best_fit and best_fit.academy):
         choices = (selected,) if selected else catalog.comps
         alternatives = {}
@@ -339,13 +341,13 @@ def recommend(
             ):
                 alternatives[a.rarity] = a.name
         rerolls = {i: alternatives[augment.rarity] for i, augment in enumerate(resolved)
-                   if augment.rarity in alternatives and not scored[i][0].contextual and scored[i][0].points < 4}
+                   if augment.rarity in alternatives and not scored[i][0].contextual and scored[i][0].points < 4
+                   and not (scored[i][0].board_transform and suitable)}
     take = best if best_fit and (best_fit.academy or complete and (
         best_fit.points >= 4 and best_fit.live_bonus > 0
         or not rerolls and (best_fit.points >= 4 or best_fit.contextual and best_fit.points > 0)
     )) else None
-    fallback = complete and best_fit is not None and (selected is None or best_fit.academy
-                or best_fit.points >= 4 or best_fit.contextual and best_fit.points > 0)
+    fallback = complete and best is not None and (selected is None or suitable)
     result = []
     for i, augment in enumerate(resolved):
         if augment is None:
