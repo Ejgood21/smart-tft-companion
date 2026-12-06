@@ -13,21 +13,22 @@ class BoardTransformTests(unittest.TestCase):
         fighter = Augment("DA_FighterApprentice", "Fighter Apprentice",
                           "Gain Sparring Gloves. After 3 player combats, gain a Chain Vest.", ("3-2",), 1)
         bag = Augment("DA_SmallGrabBag", "Small Grab Bag", "Gain 2 random item components.", ("3-2",), 1)
+        alternative = Augment("DA_MarksmanApprentice", "Marksman Apprentice", "Gain a Recurve Bow.", ("3-2",), 1)
         glove = Item("glove", "Sparring Gloves", "components")
         sword = Item("sword", "B.F. Sword", "components")
         edge = Item("edge", "Infinity Edge", "completed", (glove.id, sword.id))
         carry = Champion("DA_Renekton19", "Renekton", 2)
         self.guide = Comp("lifeguard", "lifeguard", "Lifeguard on Duty Renekton", "X", "2-Cost Reroll",
-                          "DA_Renekton19_HeroAugment", (), item_targets=(edge.id,), carry=carry.id)
-        self.catalog = Catalog("19.1b", 19, (self.recomb, fighter, bag), (self.guide,), (carry,), (glove, sword, edge),
+                          "DA_Renekton19_HeroAugment", (alternative.id,), item_targets=(edge.id,), carry=carry.id)
+        self.catalog = Catalog("19.1b", 19, (self.recomb, fighter, bag, alternative), (self.guide,), (carry,), (glove, sword, edge),
                                augment_tiers=tuple(("3-2", 1, row.id, tier)
-                                                   for row, tier in zip((self.recomb, fighter, bag), "BSA")))
+                                                   for row, tier in zip((self.recomb, fighter, bag), "BAS")))
         self.context = MatchContext("3-2", gold=25, hp=78, level=6)
 
     def test_reported_triple_takes_the_gloves_and_explains_the_board_loss(self):
-        ids = tuple(row.id for row in self.catalog.augments)
+        ids = tuple(row.id for row in self.catalog.augments[:3])
         rows = recommend(ids, self.catalog, self.context, self.guide)
-        self.assertEqual([(row["action"], row["tier"]) for row in rows], [("skip", "B"), ("take", "S"), ("skip", "A")])
+        self.assertEqual([(row["action"], row["tier"]) for row in rows], [("skip", "B"), ("take", "A"), ("skip", "S")])
         self.assertTrue(rows[0]["boardTransform"])
         self.assertFalse(rows[0]["fallbackPick"])
         self.assertEqual(rows[0]["comps"], [])
@@ -51,6 +52,10 @@ class BoardTransformTests(unittest.TestCase):
 
     def test_no_fit_and_all_vetoes_pass_and_vetoes_are_never_reroll_targets(self):
         other = tuple(replace(self.recomb, id=key, name=key) for key in ("replace", "swap"))
+        with_target = replace(self.catalog, augments=(self.recomb, *other, self.catalog.augments[-1]))
+        rows = recommend((self.recomb.id, "replace", "swap"), with_target, self.context, self.guide)
+        self.assertTrue(all(row["boardTransform"] and not row["fallbackPick"] for row in rows))
+        self.assertEqual(offer_verdict(rows), {"action": "reroll", "name": "Marksman Apprentice", "replace": "Recombobulator"})
         for offers in (other, tuple(replace(row, description="Gain a Training Dummy.") for row in other)):
             catalog = replace(self.catalog, augments=(self.recomb, *offers))
             rows = recommend(tuple(row.id for row in catalog.augments), catalog, self.context, self.guide)

@@ -132,7 +132,7 @@ def main():
             expect(page.locator(".hud-badge svg")).to_have_count(5)
             expect(page.locator("#hud-hp")).to_have_text("?")
             expect(page.locator("#hud-xp")).to_have_text("4/6")
-            expect(page.locator("#captured-augment-verdict")).to_have_text("Reroll — Level Up! is in the pool")
+            expect(page.locator("#captured-augment-verdict")).to_have_text("None of these fit High Tower Fast 9 — reroll for Level Up!")
             expect(page.locator("#augment-recommendation-basis")).to_have_text("Goal: High Tower Fast 9")
             expect(page.locator("#app-title")).to_have_text("Goal: High Tower Fast 9 — best fit on your items")
             expect(page.locator("#capture-augments .offer-tier")).to_have_text(["B", "A", "C"])

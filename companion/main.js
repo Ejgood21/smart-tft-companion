@@ -569,8 +569,11 @@ window.smartTftCarousel = (() => {
       augmentDialog.dataset.verdict = verdict.action;
       const lines = {pass: `None of these fit ${guide?.title} — reroll if you can`, hold: "Wait for the remaining offers",
         unavailable: guide ? `Waiting for advice for ${guide.title}` : "Choose a goal comp to compare these offers"};
+      const noFit = popup.offers.length === 3 && popup.offers.every(row => row.name && !row.held && !row.fallbackPick);
+      const reroll = noFit ? `None of these fit ${guide?.title} — reroll for ${verdict.name}`
+        : `Reroll — ${verdict.name} is in the pool`;
       show("captured-augment-verdict", verdict.action === "take" ? "Take " + verdict.name :
-        verdict.action === "reroll" ? `Reroll — ${verdict.name} is in the pool` : lines[verdict.action]);
+        verdict.action === "reroll" ? reroll : lines[verdict.action]);
       const basis = el("augment-recommendation-basis");
       basis.hidden = !guide;
       show(basis.id, guide ? `Goal: ${guide.title}` : "");
