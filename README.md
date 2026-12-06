@@ -11,6 +11,12 @@ A standalone Windows companion that reads your Teamfight Tactics HUD, augment of
 5. Reroll the shop in game. Compare the five names and prices, then check green **BUY** flags against the pinned lineup and your gold. At **2-1**, compare all three offers in the **Augment choices** popup. Reroll an offer in TFT and check that the new name and verdict appear without input in the companion. At carousel, follow the highlighted pick and its map position.
 6. For a side-by-side trust test, open [the direct status URL](http://127.0.0.1:8765/status) and expand **Side-by-side inputs** and choose **Freeze inputs**. Compare both apps with the same guide, components, completed items, and held augments. Keep any manually entered champions consistent across both views. Visible shop offers are recorded separately from owned champions.
 
+### Check the goal and item advice
+
+Start a match without pinning a comp. The header should name the goal chosen from your items. Check that the shop, queue, carousel priorities, anvil, and augment chooser refer to that goal. You can replace it by choosing a comp or pasting an Academy team code.
+
+When you receive an off-plan item, check **Item advice** for a holder, the three-item build, and its tier, average place, and game count. For an emblem absent from the ranked Academy guides, check for an exact MetaTFT build and a named comp. If a pivot is offered, the current goal stays selected until you tap **Pivot to**.
+
 ### Compare comp icons with Academy
 
 Open **Explore builds** and compare the same guides with [the live Academy tierlist](https://tftacademy.com/tierlist/comps). Check the outline, the badge at the top, and any featured item or augment at the bottom. The same icon should appear when the guide is pinned or shown as the next best comp.

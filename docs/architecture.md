@@ -208,3 +208,11 @@ A recording from the carousel detector and feed uses labeled rotating item image
 The browser now retains each marker by tracker ID and moves it with a transform. When a component disappears, it removes just that marker and updates the surviving best pick during the same poll.
 
 The tracker carries forward the last shown position and velocity in ellipse coordinates. A cubic correction eases both into the new forecast over at least 420 ms. It allows more time for a large angular correction. The established rotation continues during sample gaps until the round ends. The recording covers the gap and recovery in the motion test and the browser test checks node identity, animation, and pick promotion.
+
+## Slice 25 goal comp and item advice
+
+The feed chooses a goal from item and augment evidence after the first match observation. It keeps that goal across incomplete frames and subsequent ranking changes. An explicit pick or a confirmed Academy desktop pin goes through the existing selection path. The queue, shop, carousel, and augment feed share that choice. The anvil and the main view label their recommendations with the same goal. The chooser gives a goal-specific verdict when a comp change is acknowledged.
+
+The browser checks current owned items against the actual queue and Academy targets. For an emblem, it first calls Academy's holder lookup across the ranked guides. If Academy has no holder, it checks candidate comps by tier and item fit. For other off-plan items, it checks the current goal's champions first, then the remaining target comps in fit order. A confirmed match requires the exact item and a three-item S/A build from the current Set and patch. Generic emblem placeholders are excluded.
+
+The advisor uses the existing MetaTFT unit-build requests and normalization. Its requests keep the ranked filter and disable filter adjustment. The browser shares recent results across cards and limits concurrent unit lookups. A failed lookup reports unavailability. A verified search with no qualifying build gives the no-use line. Only tapping the pivot button changes the goal.

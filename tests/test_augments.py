@@ -173,6 +173,7 @@ class AugmentTests(unittest.TestCase):
         catalog.refresh()
         feed = Feed(catalog)
         feed.set_capture("fixture")
+        self.assertTrue(feed.set_comp("fast"))
         worker = CaptureWorker(feed)
         reader = HudReader()
         self.addCleanup(reader.close)
@@ -202,6 +203,7 @@ class AugmentTests(unittest.TestCase):
         live.refresh()
         feed = Feed(live)
         feed.set_capture("fixture")
+        self.assertTrue(feed.set_comp("fast"))
         worker = CaptureWorker(feed)
         reader = HudReader()
         self.addCleanup(reader.close)
@@ -310,7 +312,7 @@ class AugmentTests(unittest.TestCase):
         self.assertFalse(changed["fresh"])
         self.assertEqual(changed["selectedComp"], "reroll")
         self.assertEqual(changed["verdict"], {"action": "take", "name": "Trade Sector"})
-        self.assertEqual(changed["generalVerdict"], {"action": "take", "name": "Trade Sector"})
+        self.assertNotIn("generalVerdict", changed)
 
     def test_fuzzy_competitor_veto_survives_alternate_ocr_profile(self):
         from companion.hud import Word
