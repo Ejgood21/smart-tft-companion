@@ -38,6 +38,8 @@ def main():
     transform = {**CYBERNETIC_IMPLANTS, "apiName": "transform", "name": "Board Swap",
                  "description": "Replace all your champions with random champions. Gain 10 free rerolls."}
     data["/api/assets/augments"]["augments"].append(transform)
+    for ident, name in (("new-troops", "New Troops"), ("full-replacement", "Full Replacement")):
+        data["/api/assets/augments"]["augments"].append({**transform, "apiName": ident, "name": name})
     data["/api/assets/augments"]["augments"].append({**transform, "apiName": HERO, "name": "Lifeguard on Duty", "stages": ["4-2"],
         "description": "Gain a Renekton. Your strongest Renekton becomes an Attack Fighter."})
     fast, reroll = data["/api/tierlist/comps"]["guides"]
@@ -132,7 +134,7 @@ def main():
             expect(page.locator(".hud-badge svg")).to_have_count(5)
             expect(page.locator("#hud-hp")).to_have_text("?")
             expect(page.locator("#hud-xp")).to_have_text("4/6")
-            expect(page.locator("#captured-augment-verdict")).to_have_text("None of these fit High Tower Fast 9 — reroll for Level Up!")
+            expect(page.locator("#captured-augment-verdict")).to_have_text("Reroll — Level Up! is in the pool")
             expect(page.locator("#augment-recommendation-basis")).to_have_text("Goal: High Tower Fast 9")
             expect(page.locator("#app-title")).to_have_text("Goal: High Tower Fast 9 — best fit on your items")
             expect(page.locator("#capture-augments .offer-tier")).to_have_text(["B", "A", "C"])
@@ -344,6 +346,11 @@ def main():
             expect(board_swap).to_have_attribute("data-call", "skip")
             expect(board_swap).to_contain_text("Replaces your board")
             expect(board_swap.locator(".offer-tier")).to_be_visible()
+            flags["offers"] = ("transform", "new-troops", "full-replacement")
+            observe()
+            selected[0] = feed.read()
+            expect(page.locator("#captured-augment-verdict")).to_have_text("None of these fit High Tower Fast 9 — reroll if you can")
+            expect(page.locator("#capture-augments [data-call='take']")).to_have_count(0)
             flags["offers"] = ("level", "trade", "gold")
             observe()
             selected[0] = feed.read()
