@@ -178,3 +178,11 @@ The popup gives one verdict from the advisor. A supported take names the present
 New game clears all match observations, browser tracker state, manual selections and the diagnostics history. The feed increments the match generation and rejects observations captured before the reset. The worker starts new detector agreement for the new generation. A live catalog check starts in the background, and a stopped Windows capture can reopen the picker.
 
 The main UI keeps the header's Undo and New game controls, clipboard team-code import, and the footer refresh. The status page and diagnostics JSON remain available by direct URL.
+
+## Slice 21 carousel motion and item capture
+
+The browser polls the active ring every 300 ms. It estimates angular velocity from matching component icons observed on the same elliptical path in successive captures, then animates their positions with the browser clock. A stopped or displaced icon is removed once the other icons establish continuing rotation. A short correction brings projected positions back to the latest observation without snapping. Expired samples hold the last layout. Only a current ring can supply an actionable pick.
+
+Detector traces from the item fixtures identified two gaps. An occluded first tray rim shifted the grid origin down a row, and an unresolved leading board tile caused the reader to discard a clear tile later under the same health bar. The tray can now recover a missing rim from the repeated pitch and a confident icon match. After a gap on the board, a high-confidence match can confirm later tiles while the unresolved tile stays unread. Both readers retain their two-frame checks and the same home-board guard.
+
+The main view shows captured quantities and equipped counts in Owned items. The component entry rail and the received item dialog are removed. A match replay exercises pickups, duplicates, equipping, crafting, occlusion, and scouting without manual item input. Ranked validation remains the check for capture on a live machine.

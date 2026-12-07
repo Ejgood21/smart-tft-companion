@@ -136,7 +136,7 @@ class Grid:
             position = self.top + round(PITCH * self.scale * row)
             strength, y = max((edge_strength(pixels, x, position + dy, self.size), position + dy)
                               for dy in (0, -1, 1, -2, 2))
-            slots.append((x, y, strength))
+            slots.append((x, y if strength else position, strength))
         return slots
 
 
@@ -152,18 +152,25 @@ def find_grid(stripe: Image.Image, scale_hint: float, previous: Grid | None,
 
     best = None
     best_rows = []
-    best_quality = (0, 0.0)
+    best_quality = (0, 0.0, float("-inf"))
+    evaluated = set()
     for scale in dict.fromkeys((scale_hint, *BENCH_SCALES)):
         size = round(TILE * scale)
         for x in range(round(9 * scale) - 1, round(9 * scale) + 2):
             for y in range(165, 390):
                 if not edge_strength(pixels, x, y, size):
                     continue
-                grid = Grid(x, y, scale)
-                rows = grid.column(pixels, 0)
-                quality = (sum(bool(score) for _, _, score in rows), sum(score for _, _, score in rows))
-                if quality > best_quality:
-                    best, best_rows, best_quality = grid, rows, quality
+                for leading in range(3):
+                    top = y - round(leading * PITCH * scale)
+                    grid = Grid(x, top, scale)
+                    if top < 165 or grid in evaluated:
+                        continue
+                    evaluated.add(grid)
+                    rows = grid.column(pixels, 0)
+                    quality = (sum(bool(score) for _, _, score in rows), sum(score for _, _, score in rows),
+                               -abs(top - (540 - 280 * scale)))
+                    if quality > best_quality:
+                        best, best_rows, best_quality = grid, rows, quality
         if best_quality[0] == ROWS:
             break
     if attempt is not None:
@@ -183,23 +190,24 @@ def read_inventory(frame: Image.Image, layout: Layout, previous: Grid | None, kn
     slots += second if open_column else []
     counts = Counter()
     lowest = 1.0
-    unread = 0
+    unread = recovered = 0
     pad = round(5 * grid.scale)
     pixels = stripe.load()
     for x, y, rim in slots:
-        if rim == 0:
-            unread += 1
-            continue
         artwork = stripe.crop((x + pad, y + pad, x + grid.size - pad, y + grid.size - pad))
         r, g, b = pixels[x + grid.size // 2, y + round(grid.size * .05)]
         if max(ImageStat.Stat(artwork).mean) < 19 and not (r > b + 13 and g > b + 7):
+            unread += int(rim == 0)
             continue
         ident, score = tray_item(artwork, known, use_current_art)
-        if ident in known:
+        if ident in known and (rim or score >= .95):
             counts[ident] += 1
             lowest = min(lowest, score)
+            recovered += int(rim == 0)
         else:
             unread += 1
+    if attempt is not None:
+        attempt["recoveredRims"] = recovered
     return grid, tuple(sorted(counts.items())), lowest, unread, len(slots)
 
 

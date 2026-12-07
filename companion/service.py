@@ -34,6 +34,7 @@ VIEW_FILES = {
     "/status": ("status.html", "text/html; charset=utf-8"),
     "/main.css": ("main.css", "text/css; charset=utf-8"),
     "/main.js": ("main.js", "text/javascript; charset=utf-8"),
+    "/ring.js": ("ring.js", "text/javascript; charset=utf-8"),
     "/carousel.js": ("carousel.js", "text/javascript; charset=utf-8"),
     "/carousel.css": ("carousel.css", "text/css; charset=utf-8"),
 }
@@ -579,6 +580,9 @@ class Feed:
                           for ident, count in board_counts.items() if ident in item_names]
             augment = self.augment_state(now, live, catalog, data_status, selected, augment_plan)
             augment["popup"] = self.augment_popup(augment)
+            ring = carousel_state(catalog, ring_plan, carousel, ring_evidence, ring_inventory, bag, self._component_pins)
+            if carousel:
+                ring.update(sample=self._carousel[1], sampleAgeMs=round((now - self._carousel[1]) * 1000))
             return {
                 "status": status,
                 "match": self._match,
@@ -603,7 +607,7 @@ class Feed:
                               "displayBenchItems": {i: n for i, n in shown_loose.items() if kinds[i] != "components"}},
                 "compRecommendation": decisions,
                 "plan": pinned_plan(catalog, selected, evidence.components, fresh_bench) if selected else None,
-                "carousel": carousel_state(catalog, ring_plan, carousel, ring_evidence, ring_inventory, bag, self._component_pins),
+                "carousel": ring,
                 "inputs": {
                     "patch": patch, "pinnedComp": selected.name if selected else None,
                     "catalogRevision": catalog.carousel_revision if catalog else None,

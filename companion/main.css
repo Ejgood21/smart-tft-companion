@@ -23,10 +23,11 @@
 .hud-badge[data-field="stage"] { --badge-color: #9dcdf4; }
 .hud-badge[data-field="xp"] { --badge-color: #9de3c2; }
 #paste-comp { white-space: nowrap; }
-.bench-override { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 3px; }
-.bench-override small { font-size: 10px; color: var(--muted); }
-.bench-override button { min-height: 22px; padding: 1px 3px; font-size: 10px; }
-.bench-ownership { grid-column: 1 / -1; font-size: 10px; color: var(--muted); }
+.climb-layout { grid-template-columns: minmax(0, 1fr); }
+#owned-items { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12px; }
+.owned-item { display: inline-flex; align-items: center; gap: 6px; }
+.owned-item small { color: var(--muted); }
+.owned-item .icon { width: 24px; height: 24px; }
 .capture-decisions { padding: 10px 12px; }
 .capture-decisions h3 { font-size: 13px; margin: 0 0 4px; }
 .capture-decisions section + section { margin-top: 8px; }
@@ -66,7 +67,6 @@
 .ring-marker .icon { width: 24px; height: 24px; }
 .ring-marker.pick { z-index: 1; color: var(--green); font-weight: 700; }
 .ring-marker.pick .icon { width: 34px; height: 34px; outline: 2px solid var(--green); }
-.ring-held #carousel-map { opacity: .5; }
 #carousel-alternatives { min-height: 26px; display: flex; align-items: center; flex-wrap: wrap; gap: 5px 12px; font-size: 12px; }
 .ring-option { display: inline-flex; align-items: center; gap: 4px; }
 .ring-option .icon { width: 20px; height: 20px; }
