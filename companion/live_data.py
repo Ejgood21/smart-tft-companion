@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
+from hashlib import sha256
 from http.client import HTTPException
 import json
 import re
@@ -76,6 +77,8 @@ class Catalog:
     comps: tuple[Comp, ...]
     champions: tuple[Champion, ...] = ()
     items: tuple[Item, ...] = ()
+    carousel_snapshot: bytes = b""
+    carousel_revision: str | None = None
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -309,7 +312,13 @@ def load_catalog(fetch=get_json) -> Catalog:
     ))
     if not augments or not comps or not champions or not components or not any(item.recipe for item in items):
         raise ValueError("Empty Academy catalog")
-    return Catalog(patch, game_set, augments, comps, champions, items)
+    # Carousel's original v1 model normalizes these same verified API objects.
+    snapshot = json.dumps({
+        "patch": patch, "set": game_set, "guides": guides, "champions": unit_assets,
+        "items": item_rows, "augments": assets,
+        "sourceUpdated": max((str(g.get("updated") or "") for g in guides), default=""),
+    }, separators=(",", ":"), allow_nan=False).encode()
+    return Catalog(patch, game_set, augments, comps, champions, items, snapshot, sha256(snapshot).hexdigest()[:16])
 
 
 class LiveCatalog:

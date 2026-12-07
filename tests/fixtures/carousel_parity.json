@@ -1,0 +1,16 @@
+{
+  "champions": [
+    {"apiName": "DA_19_Ahri", "name": "Ahri", "cost": 4, "traits": ["Caster"], "hexIndex": "21", "role": "Magic Caster"},
+    {"apiName": "DA_Annie19", "name": "Annie", "cost": 2, "traits": ["Caster"], "hexIndex": "22", "role": "Magic Caster"},
+    {"apiName": "DA_Zeri19", "name": "Zeri", "cost": 5, "traits": ["Marksman"], "hexIndex": "23", "role": "Attack Marksman"}
+  ],
+  "guides": [
+    {"id": "fast", "title": "High Tower Fast 9", "tier": "S", "style": "Fast 9", "main": "DA_19_Ahri", "augment": "level",
+      "finalComp": [{"apiName": "DA_19_Ahri", "boardIndex": 24, "stars": 2, "items": ["DA_RabadonsDeathcap"]},
+                    {"apiName": "DA_Annie19", "boardIndex": null, "stars": 1, "items": ["DA_JeweledGauntlet"]}]},
+    {"id": "loop", "title": "Moon Reroll", "tier": "A", "style": "Reroll", "main": "DA_Annie19", "augment": "trade",
+      "finalComp": [{"apiName": "DA_Annie19", "boardIndex": 25, "stars": 3, "items": ["DA_JeweledGauntlet"]},
+                    {"apiName": "DA_Zeri19", "boardIndex": 1, "stars": 1, "items": []}]}
+  ],
+  "codes": {"fast02": "02021022000000000000000000000000TFTSet18", "loop01": "0122230000000000000000TFTSet18"}
+}

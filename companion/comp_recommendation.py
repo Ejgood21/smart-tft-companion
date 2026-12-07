@@ -24,6 +24,7 @@ class MatchEvidence:
     shop: tuple[str, ...] = ()
     offered: tuple[str, tuple[str, ...]] | None = None
     held: tuple[tuple[str, str], ...] = ()
+    completed: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -184,11 +185,22 @@ def score_comp(comp: Comp, evidence: MatchEvidence, catalog: Catalog, index: dic
         unlocked = required in held_ids or bool(row and any(ident in effect_ids(row, catalog, stage)
                                                             for stage, ident in evidence.held if eligible(row, stage)))
     else:
-        unlocked = False
+        unlocked = bool(comp.gate and comp.gate[1] in evidence.completed)
     blocked = (comp.gate is not None or comp.tier == "X") and not unlocked
     bonus = 12 if comp.tier == "X" and unlocked else TIER_POINTS[comp.tier]
     owned = Counter(dict(evidence.components))
-    score, used, ready = component_fit(index, comp.item_targets, owned)
+    completed = Counter(evidence.completed)
+    matched = []
+    remaining = []
+    item_fit = 0
+    for priority, ident in enumerate(comp.item_targets):
+        if not completed[ident]:
+            remaining.append(ident)
+            continue
+        completed[ident] -= 1
+        matched.append(ident)
+        item_fit += 24 if priority < 3 else 18
+    score, used, ready = component_fit(index, tuple(remaining), owned)
     primary, flex, emblem = ready_emblems(comp, index, owned, used, ready)
 
     shop = [ident for ident in dict.fromkeys(evidence.shop) if ident in comp.final_units or ident in comp.early_units]
@@ -218,6 +230,8 @@ def score_comp(comp: Comp, evidence: MatchEvidence, catalog: Catalog, index: dic
 
     if emblem:
         drivers.insert(0, f"Can craft {emblem}")
+    elif matched and matched[0] in index:
+        drivers.insert(0, f"Owns {index[matched[0]].name}")
     elif ready:
         drivers.insert(0, f"Can craft {index[ready[0]].name}")
     elif used:
@@ -238,7 +252,7 @@ def score_comp(comp: Comp, evidence: MatchEvidence, catalog: Catalog, index: dic
             drivers = ["Academy prerequisite unavailable"]
     elif unlocked:
         drivers.insert(0, f"Unlocked by {augments[comp.gate[1]].name}" if comp.gate[1] in augments else "Verified augment unlock")
-    fit = round(min(36, score) + primary + flex + shop_fit + augment_fit + tempo, 2)
+    fit = round(min(36, score) + min(96, item_fit) + primary + flex + shop_fit + augment_fit + tempo, 2)
     return RankedComp(comp, fit, bonus, " · ".join(drivers[:3]) or "Academy tier · no observed fit yet", blocked, primary, flex)
 
 
@@ -283,7 +297,7 @@ def comp_state(catalog: Catalog | None, evidence: MatchEvidence, selected: Comp 
     result["basedOn"] = ["Academy tiers", *hud]
     result["basedOn"] += [label for label, used in (
         ("loose components", evidence.components), ("visible shop offers", evidence.shop),
-        ("offered augments", evidence.offered), ("held augments", evidence.held),
+        ("offered augments", evidence.offered), ("held augments", evidence.held), ("completed items", evidence.completed),
     ) if used]
     any_evidence = len(result["basedOn"]) > 1
     standing = {row.comp.id: rank for rank, row in enumerate(candidates, 1)}
