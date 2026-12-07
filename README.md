@@ -1,15 +1,22 @@
 # Smart TFT Companion
 
-A standalone Windows companion that reads your Teamfight Tactics HUD, augment offers, shop, and loose item components. It uses Windows Graphics Capture, local OCR, and icon matching. Its status page and JSON feed run on your PC. TFT Carousel in `Ejgood21/gaming-hub` is an independent app whose advice logic informs this implementation.
+A standalone Windows companion that reads your Teamfight Tactics HUD, augment offers, shop, and items. It uses Windows Graphics Capture, local OCR, and icon matching. Its status page and JSON feed run on your PC. TFT Carousel in `Ejgood21/gaming-hub` is an independent app whose advice logic informs this implementation.
 
 ## Test in a ranked match on Windows
 
-1. On the Slice 9 PR, open the successful **Windows executable** run for its head commit. Download **Smart TFT Companion Windows x64**, unzip it, and double-click `smart-tft-companion.exe` once a ranked match is running. Select the **TFT game window** in the Windows picker. [Local Carousel view](http://127.0.0.1:8765/)
+1. On the Slice 10 PR, open the successful **Windows executable** run for its head commit. Download **Smart TFT Companion Windows x64**, unzip it, and double-click `smart-tft-companion.exe` once a ranked match is running. Select the **TFT game window** in the Windows picker. [Local Carousel view](http://127.0.0.1:8765/)
 2. Open **Explore builds**. Its ranked cards show the same fit details and **Aim here** action as Carousel. Click a card to pin its guide. Then use **Paste a comp** in **More options**, or press **Ctrl+V** while focused on the page, to switch to a current TFT Academy team code. The queue, selected guide, and Final board should switch together. Invalid codes leave the current plan intact.
 3. Compare the five corner badges. Gold, HP, Level, Round, and XP should agree with the game HUD when readable. Unknown values are `?`. Compare the Final board with Academy, including hex positions, stars, planned items, and the unplaced units list.
 4. Check **Components** against your loose item tray. Use its **+** and **−** controls to enter a count. **Entered** marks the count you supplied. Use **Use capture** to return that component to the detected count. To record an equipped item, use **Mark made** in its queue card or **+ Received item** and choose its holder. A manual count must affect crafting and carousel priorities. A completed item should move to **Completed** and appear on its assigned holder.
 5. Reroll the shop in game. Compare the five names and prices, then check green **BUY** flags against the pinned lineup and your gold. At **2-1**, compare the three **Augment choices**. At carousel, use the green position marker for the component at the top of **Carousel priorities**.
 6. For a side-by-side trust test, open **More options** → **Diagnostics** → **Side-by-side inputs** and choose **Freeze inputs**. Compare both apps with the same guide, components, completed items, and held augments. Keep any manually entered champions consistent across both views. Visible shop offers are recorded separately from owned champions.
+
+### Check items on your board
+
+1. Start capture before the next round begins. Stay on your own board with the shop open. During planning, put a component on a unit and leave a completed item on a different unit. Give the companion two clear frames. Check the **Completed** strip for their item types and counts. Try placing a second copy of a component to check that both are counted. Holder assignments are entered separately.
+2. Leave a loose component that completes one of the equipped components. Check **Game decisions** for **Finish on board** and confirm the carousel priority updates. Change a component count manually or record a completed item and confirm that the entered value takes precedence. **Use capture** returns that item to the captured count.
+3. Scout an opponent with different items, return home, then watch the transition to combat. The last confirmed board counts should stay visible. The opponent’s items should never appear, and an expired board read should stop driving craft suggestions. Repeat when another player appears on your board. The next clear planning round should pick up any changes.
+4. For a missed read, open **More options** → **Diagnostics** → **Capture and OCR diagnostics** and copy the **BOARD ITEMS** reason. Note the round, resolution, and HUD scale. Use manual entry while a board read is unavailable.
 
 ### If the page shows no readings
 
@@ -17,7 +24,7 @@ A standalone Windows companion that reads your Teamfight Tactics HUD, augment of
 - If images arrive and OCR finds no values, check the frame size, viewport, crop coordinates, raw OCR text, and confidence in the diagnostics. The text crop percentage is a recognition profile. TFT does not report the HUD setting to this app. If you chose a monitor, try reopening the companion and selecting the game window. Record the original picker selection before changing it.
 - For a follow-up, send the TFT resolution and window mode, in-game HUD scale (if shown), Windows display scaling, whether you selected a window or monitor, and the diagnostics JSON (linked on the page). Include a screenshot showing the full HUD during a round if you’re comfortable sharing it. Review the screenshot and OCR text for personal details before sharing.
 
-The app keeps game pixels and OCR on the machine. It reads public HTTPS data from TFT Academy and MetaTFT to verify the patch and build the recommendations. It needs no account, API key, Overwolf, paid service, or runtime LLM. Its item recognition covers loose components. Champion placement and equipped items are outside this slice.
+The app keeps game pixels and OCR on the machine. It reads public HTTPS data from TFT Academy and MetaTFT to verify the patch and build the recommendations. It needs no account, API key, Overwolf, paid service, or runtime LLM. Item recognition covers loose components and anonymous equipped item counts during confirmed planning.
 
 ## Develop and verify
 

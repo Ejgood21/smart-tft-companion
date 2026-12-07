@@ -2186,7 +2186,7 @@ const KEY='smart-tft-carousel-v1';
 const components=componentOrder.map(id=>byId[id]);
 const shortNames={BFSword:'B.F. Sword',RecurveBow:'Bow',NeedlesslyLargeRod:'Rod',TearOfTheGoddess:'Tear',ChainVest:'Vest',NegatronCloak:'Cloak',GiantsBelt:'Belt',SparringGloves:'Gloves',Spatula:'Spatula',FryingPan:'Pan'};
 let state={queue:[],owned:{},pins:[]},history=[],storageOK=true;
-try {const saved=JSON.parse(localStorage.getItem(KEY));if(saved){state=OfflineTracker.cleanState(saved); state.enteredComponents=live.cleanOverrides(saved.enteredComponents);}} catch(e){storageOK=false;}
+try {const saved=JSON.parse(localStorage.getItem(KEY));if(saved){state=OfflineTracker.cleanState(saved); state.enteredComponents=live.cleanOverrides(saved.enteredComponents); state.enteredCompleted=live.cleanCompleted(saved.enteredCompleted);}} catch(e){storageOK=false;}
 LootTracker.ensure(state);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const icon=(id,cls='')=>`<img class="icon ${cls}" src="${byId[id].icon}" alt="" width="38" height="38">`;

@@ -6,6 +6,7 @@ from functools import lru_cache
 import re
 
 from .augment_advice import COMBAT, OFFER_STAGES, MatchContext, effect_ids, eligible, evaluate
+from .equipped_inventory import allocate_recipe
 from .live_data import Augment, Catalog, Comp, Item
 
 TIER_POINTS = {"S": 24, "A": 12, "B": 0, "X": 0}
@@ -25,6 +26,7 @@ class MatchEvidence:
     offered: tuple[str, tuple[str, ...]] | None = None
     held: tuple[tuple[str, str], ...] = ()
     completed: tuple[str, ...] = ()
+    equipped: tuple[tuple[str, int], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -202,6 +204,14 @@ def score_comp(comp: Comp, evidence: MatchEvidence, catalog: Catalog, index: dic
         item_fit += 24 if priority < 3 else 18
     score, used, ready = component_fit(index, tuple(remaining), owned)
     primary, flex, emblem = ready_emblems(comp, index, owned, used, ready)
+    if evidence.equipped:
+        loose, attached = owned.copy(), Counter(dict(evidence.equipped))
+        for ident in remaining:
+            item = index.get(ident)
+            if item and item.recipe:
+                allocate_recipe(item.recipe, loose, attached)
+        fitted = sum(count for _, count in evidence.equipped) - attached.total()
+        score += min(12, fitted * 3)
 
     shop = [ident for ident in dict.fromkeys(evidence.shop) if ident in comp.final_units or ident in comp.early_units]
     shop.sort(key=lambda ident: ident not in comp.core_units)
@@ -298,6 +308,7 @@ def comp_state(catalog: Catalog | None, evidence: MatchEvidence, selected: Comp 
     result["basedOn"] += [label for label, used in (
         ("loose components", evidence.components), ("visible shop offers", evidence.shop),
         ("offered augments", evidence.offered), ("held augments", evidence.held), ("completed items", evidence.completed),
+        ("equipped components", evidence.equipped),
     ) if used]
     any_evidence = len(result["basedOn"]) > 1
     standing = {row.comp.id: rank for rank, row in enumerate(candidates, 1)}

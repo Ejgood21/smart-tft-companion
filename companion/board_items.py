@@ -1,0 +1,277 @@
+"""Read flat equipped-item tiles under anonymous health bars during home planning."""
+
+from collections import Counter
+from dataclasses import dataclass, field
+from functools import lru_cache
+from io import BytesIO
+
+import numpy as np
+from PIL import Image
+
+from .carousel_capture import ArtMatcher, artwork, carousel_round, viewport_frame
+from .comp_recommendation import round_number
+from .hud import Layout
+from .live_data import Catalog
+from .state import ConfirmReadings, FRESH_SECONDS, Reading
+
+# Reference coordinates after height-normalizing the centered game view.
+ARENA = (278, 148, 1642, 655)
+BOARD_Y = (270, 626)
+FRONTIER = 54  # Leave time for the transition and analysis latency.
+PLANNING_START = 245
+
+
+@dataclass(frozen=True)
+class BoardReading:
+    patch: str
+    counts: tuple[tuple[str, int], ...]
+    confidence: float
+
+
+@dataclass(frozen=True)
+class Bar:
+    x: int
+    y: int
+    width: int
+    enemy: bool
+
+
+def runs(row: np.ndarray):
+    edges = np.flatnonzero(np.diff(np.pad(row, 1)))
+    return zip(edges[::2], edges[1::2])
+
+
+def cyan(pixels: np.ndarray) -> np.ndarray:
+    r, g, b = pixels.transpose(2, 0, 1)
+    return (g >= 140) & (b >= 150) & (g - r >= 56) & (b - r >= 65) & (b - g >= -12)
+
+
+def planning_bar(pixels: np.ndarray) -> int | None:
+    """Require a dark, right-aligned timer trough with a continuous cyan fill."""
+    top, left = 32, 688
+    strip = pixels[top:71, left:1250]
+    mask = cyan(strip)
+    spans = Counter(
+        (int(a), int(b)) for row in mask for a, b in runs(row)
+        if 20 <= b - a <= 490 and 1120 <= left + b <= 1235
+    )
+    candidates = []
+    for (begin, end), thickness in spans.items():
+        if not 3 <= thickness <= 13:
+            continue
+        rows = np.flatnonzero(np.all(mask[:, begin:end], axis=1))
+        if len(rows) != thickness or rows[-1] - rows[0] + 1 != thickness:
+            continue
+        start, stop = int(rows[0]), int(rows[-1]) + 1
+        if start == 0 or stop == len(strip) or begin < 6:
+            continue
+        # A scaled capture can insert a soft edge between cyan and the trough.
+        above = (strip[max(0, start - 3):start, begin:end].max(axis=2) < 102).mean(axis=1).max()
+        below = (strip[stop:stop + 3, begin:end].max(axis=2) < 102).mean(axis=1).max()
+        empty = (strip[start:stop, begin - 6:begin].max(axis=2) < 95).mean()
+        if min(above, below) >= .65 and empty >= .8:
+            candidates.append(end - begin)
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def return_home(pixels: np.ndarray) -> bool:
+    """Recognize the large bottom-center blue scout/return control as a veto."""
+    region = pixels[890:1040, 745:1175]
+    r, g, b = region.transpose(2, 0, 1)
+    edge = (g >= 100) & (b >= 126) & (b - r >= 47) & (g - r >= 30)
+    edges = [(y, a, b) for y, row in enumerate(edge) for a, b in runs(row) if 145 <= b - a <= 320
+             and a <= 215 <= b]
+    return any(33 <= y2 - y1 <= 87 and abs(a1 - a2) <= 4 and abs(b1 - b2) <= 4
+               for n, (y1, a1, b1) in enumerate(edges) for y2, a2, b2 in edges[n + 1:])
+
+
+@dataclass
+class PlanningWindow:
+    stage: str | None = None
+    width: int | None = None
+    timestamp: float | None = None
+    armed: bool = False
+    closed: bool = True
+    falling: bool = False
+
+    def observe(self, stage: str | None, width: int | None, captured: float) -> bool:
+        if stage is not None and stage != self.stage:
+            # Attaching mid-round cannot establish which countdown is showing.
+            previous, current = round_number(self.stage), round_number(stage)
+            consecutive = bool(previous and current in ((previous[0], previous[1] + 1), (previous[0] + 1, 1)))
+            self.stage, self.width, self.timestamp = stage, None, None
+            self.armed = self.falling = False
+            self.closed = not consecutive or carousel_round(stage)
+        if stage is None or self.closed:
+            if self.armed:
+                self.closed = True
+            return False
+        if not self.armed:
+            if width is None:
+                return False
+            self.armed = width >= PLANNING_START
+            self.closed = not self.armed
+        if (width is None or width < FRONTIER or self.width is not None and width > self.width + 3
+                or self.timestamp is not None and not 0 < captured - self.timestamp < FRESH_SECONDS):
+            self.closed = True
+            return False
+        self.falling = self.falling or self.width is not None and width < self.width
+        self.width, self.timestamp = width, captured
+        return self.falling
+
+
+def health_bars(pixels: np.ndarray) -> tuple[Bar, ...]:
+    left, top, right, bottom = ARENA
+    crop = pixels[top:bottom, left:right]
+    r, g, b = crop.transpose(2, 0, 1)
+    ally = (g >= 112) & (g - r >= 58) & (g - b >= 65)
+    foe = (r >= 130) & (r - g >= 52) & (r - b >= 52)
+    dark = crop.max(axis=2) < 74
+    found = []
+    for mask, enemy in ((ally, False), (foe, True)):
+        for y, row in enumerate(mask[:-8]):
+            if y < 2:
+                continue
+            for x, end in runs(row):
+                width = end - x
+                if not 49 <= width <= 91 or x < 4 or end + 3 >= crop.shape[1]:
+                    continue
+                if mask[y - 1, x + 7:end - 7].mean() > .5:
+                    continue
+                if mask[y + 1, x + 4:end - 4].mean() < .82:
+                    continue
+                if (dark[y - 2:y, x:end].mean() < .30 or dark[y:y + 4, end:end + 3].mean() < .46
+                        or max(dark[y + offset, x:end].mean() for offset in (5, 6, 7)) < .64):
+                    continue
+                found.append(Bar(left + int(x), top + y, int(width), enemy))
+    return tuple(found)
+
+
+@lru_cache(maxsize=1)
+def matcher() -> ArtMatcher:
+    return ArtMatcher(artwork()["items"])
+
+
+@lru_cache(maxsize=1)
+def upper_matcher() -> ArtMatcher:
+    upper = {}
+    for ident, art in artwork()["items"].items():
+        with Image.open(BytesIO(art)) as image:
+            cropped = image.crop((0, 0, image.width, round(image.height * .75)))
+            buffer = BytesIO()
+            cropped.save(buffer, format="PNG")
+            upper[ident] = buffer.getvalue()
+    return ArtMatcher(upper)
+
+
+def slot_border(pixels: np.ndarray, dark: np.ndarray, x: int, y: int, size: int) -> str | None:
+    if dark[y, x:x + size].mean() < .76:
+        return None
+    upper = y + round(size * .72)
+    if min(dark[y:upper, x].mean(), dark[y:upper, x + size - 1].mean()) < .69:
+        return None
+    if dark[y + size - 1, x:x + size].mean() >= .69:
+        return "whole"
+    lower = pixels[upper:y + size + 2, x + size // 4:x + size * 3 // 4]
+    r, g, b = lower.transpose(2, 0, 1)
+    # A gold stack counter is drawn over the bottom of certain equipped icons.
+    return "counter" if np.count_nonzero((r >= 185) & (g >= 145) & (b <= 100)) >= 5 else None
+
+
+def scan_items(image: Image.Image, pixels: np.ndarray, bars: tuple[Bar, ...],
+               allowed: frozenset[str]) -> tuple[tuple[tuple[str, int], ...], float] | None:
+    counts = Counter()
+    lowest = 1.0
+    dark = pixels.max(axis=2) < 69
+    for bar in bars:
+        scale = bar.width / 64
+        left, top, size = bar.x - round(6 * scale), bar.y + round(10 * scale), round(25 * scale)
+        gap = False
+        for _ in range(3):
+            bordered = False
+            scores = {}
+            for x in range(left - 2, left + 3):
+                for y in range(top - 2, top + 3):
+                    for side in range(size - 2, size + 3):
+                        border = slot_border(pixels, dark, x, y, side)
+                        if border is None:
+                            continue
+                        bordered = True
+                        upper = border == "counter"
+                        bottom = y + (round(side * .75) if upper else side - 1)
+                        ident, score = (upper_matcher() if upper else matcher()).identify(
+                            image.crop((x + 1, y + 1, x + side - 1, bottom)))
+                        if ident is not None and score >= (.91 if upper else .88):
+                            scores[ident] = max(score, scores.get(ident, 0))
+            if not bordered:
+                gap = True
+                left += size
+                continue
+            # A framed but unresolved tile is different from an empty slot.
+            if gap or len(scores) != 1:
+                return None
+            ident, score = next(iter(scores.items()))
+            if ident not in allowed:
+                return None
+            counts[ident] += 1
+            lowest = min(lowest, score)
+            left += size
+    return tuple(sorted(counts.items())), lowest
+
+
+@dataclass
+class BoardItemReader:
+    window: PlanningWindow = field(default_factory=PlanningWindow)
+    agreement: ConfirmReadings = field(default_factory=lambda: ConfirmReadings(("board",)))
+    previous: tuple[tuple[Bar, ...], float] | None = None
+    layout: Layout | None = None
+    patch: str | None = None
+    last_attempt: dict | None = None
+
+    def reset(self) -> None:
+        self.agreement.reset()
+        self.previous = None
+
+    def read(self, frame: Image.Image, layout: Layout, catalog: Catalog | None, stage: str | None, captured: float,
+             *, home_shop: bool, overlay: bool) -> BoardReading | None:
+        if layout != self.layout or (catalog and catalog.patch) != self.patch:
+            self.reset()
+            self.layout, self.patch = layout, catalog.patch if catalog else None
+        image = viewport_frame(frame, layout)
+        pixels = np.asarray(image, dtype=np.int16)
+        width = planning_bar(pixels)
+        reason = "planning countdown unconfirmed"
+        phase = self.window.observe(stage, width, captured)
+        if phase and return_home(pixels):
+            reason = "Return Home control visible"
+        elif phase and catalog and home_shop and not overlay:
+            bars = health_bars(pixels)
+            own = tuple(b for b in bars if not b.enemy and BOARD_Y[0] <= b.y < BOARD_Y[1])
+            if any(b.enemy for b in bars) or any(b.y < BOARD_Y[0] or BOARD_Y[1] <= b.y < 649 for b in bars):
+                reason = "foreign or ambiguous health bars"
+            elif not own or len(own) > 12:
+                reason = "board health bars unconfirmed"
+            else:
+                previous = self.previous
+                self.previous = own, captured
+                if previous is not None and (not 0 < captured - previous[1] < FRESH_SECONDS
+                        or len(own) != len(previous[0])
+                        or any(abs(a.x - b.x) > 3 or abs(a.y - b.y) > 3 for a, b in zip(own, previous[0]))):
+                    self.agreement.reset()
+                    self.last_attempt = {"reason": "board changed between frames", "timerPx": width}
+                    return None
+                allowed = frozenset(item.id for item in catalog.items
+                                    if item.kind not in ("consumables", "charms"))
+                inventory = scan_items(image, pixels, own, allowed)
+                if inventory is not None:
+                    counts, confidence = inventory
+                    result = self.agreement.update({"board": Reading(repr(counts), confidence)}, captured)["board"]
+                    self.last_attempt = {"reason": "confirmed" if result.value is not None else "awaiting another frame",
+                                         "timerPx": width, "bars": len(own), "counts": dict(counts)}
+                    return BoardReading(catalog.patch, counts, result.confidence) if result.value is not None else None
+                reason = "equipped item row incomplete"
+        elif phase:
+            reason = "home shop unconfirmed or overlay visible"
+        self.reset()
+        self.last_attempt = {"reason": reason, "timerPx": width}
+        return None

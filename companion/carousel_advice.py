@@ -6,6 +6,7 @@ from functools import cmp_to_key, lru_cache
 from itertools import combinations
 
 from .comp_recommendation import MatchEvidence, bleeding, round_number
+from .equipped_inventory import allocate_recipe
 from .live_data import Catalog, Comp, Item
 from .state import FRESH_SECONDS
 
@@ -72,25 +73,25 @@ def target_rows(comp: Comp, index: dict[str, Item]) -> tuple[tuple[int, Item, st
                  for rank, ident in enumerate(comp.item_targets) if ident in index and index[ident].recipe)
 
 
-def allocation(targets, counts):
+def allocation(targets, counts, equipped=()):
     pool = Counter(dict(counts))
+    attached = Counter(dict(equipped))
     missing = defaultdict(list)
     finished = set()
     for rank, item, holder in targets:
-        complete = True
-        for ident in item.recipe:
-            if pool[ident]:
-                pool[ident] -= 1
-            else:
-                missing[ident].append((rank, item, holder))
-                complete = False
-        if complete:
+        parts = allocate_recipe(item.recipe, pool, attached)
+        for ident in parts:
+            missing[ident].append((rank, item, holder))
+        if not parts:
             finished.add(rank)
     return missing, finished
 
 
-def craft_value(targets, counts, urgent):
+def craft_value(targets, counts, urgent, equipped=()):
     """v1's 64-pool craft beam with the Academy build as each holder's only variant."""
+    if equipped:
+        _, finished = allocation(targets, counts, equipped)
+        return sum((42 if urgent else 28) + 4 * max(1, 12 - rank) for rank in finished)
     by_holder = defaultdict(list)
     for rank, item, holder in targets:
         by_holder[holder].append((rank, item))
@@ -120,10 +121,11 @@ def craft_value(targets, counts, urgent):
 
 @lru_cache(maxsize=32)
 def component_priority(catalog: Catalog, comp: Comp, counts: tuple[tuple[str, int], ...],
-                       bag: tuple[tuple[str, int], ...], urgent: bool) -> tuple[dict, ...]:
+                       bag: tuple[tuple[str, int], ...], urgent: bool,
+                       equipped: tuple[tuple[str, int], ...] = ()) -> tuple[dict, ...]:
     index = {item.id: item for item in catalog.items}
     targets = target_rows(comp, index)
-    missing, base_finish = allocation(targets, counts)
+    missing, base_finish = allocation(targets, counts, equipped)
     holder_order = {holder: n for n, holder in enumerate(dict.fromkeys(holder for _, _, holder in targets))}
     baseline = {}
     preference = {ident: n for n, ident in reversed(tuple(enumerate(comp.component_priorities)))}
@@ -139,14 +141,14 @@ def component_priority(catalog: Catalog, comp: Comp, counts: tuple[tuple[str, in
         if need:
             if holder not in baseline:
                 eligible = tuple(row for row in targets if holder_order[row[2]] <= holder)
-                baseline[holder] = eligible, craft_value(eligible, counts, urgent)
+                baseline[holder] = eligible, craft_value(eligible, counts, urgent, equipped)
             eligible, before = baseline[holder]
             after = Counter(dict(counts))
             after[ident] += 1
-            gain = craft_value(eligible, tuple(after.items()), urgent) - before
+            gain = craft_value(eligible, tuple(after.items()), urgent, equipped) - before
             reach = sum(3 * max(1, 6 - rank) for rank in {row[0] for row in need})
             score = gain + min(20, reach) + 3 - min(preference.get(ident, 20), 20) * .15
-            _, finished = allocation(targets, tuple(after.items()))
+            _, finished = allocation(targets, tuple(after.items()), equipped)
             names = list(dict.fromkeys(item.name for rank, item, _ in targets if rank in finished - base_finish))
         rows.append((fallback, holder, {"id": ident, "name": index[ident].name, "needed": len(need),
                                         "score": round(score, 2), "finishes": names, "pveDrops": draws.get(ident, 0)}))
@@ -174,7 +176,7 @@ def carousel_state(catalog: Catalog | None, comp: Comp | None, reading: Carousel
     priority = ()
     result["priorityBasis"] = None
     if comp and bench_fresh:
-        priority = component_priority(catalog, comp, evidence.components, bag, bleeding(evidence))
+        priority = component_priority(catalog, comp, evidence.components, bag, bleeding(evidence), evidence.equipped)
         result["priorityBasis"] = "observed-components"
     elif comp:
         order = dict.fromkeys((*comp.component_priorities,

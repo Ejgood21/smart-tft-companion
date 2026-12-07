@@ -23,7 +23,7 @@ def adapt(name, source):
     if name == "tracker":
         source = replace(source, "const KEY='carousel-tracker-v1';", "const KEY='smart-tft-carousel-v1';")
         source = replace(source, "if(saved)state=OfflineTracker.cleanState(saved);",
-                         "if(saved){state=OfflineTracker.cleanState(saved); state.enteredComponents=live.cleanOverrides(saved.enteredComponents);}")
+                         "if(saved){state=OfflineTracker.cleanState(saved); state.enteredComponents=live.cleanOverrides(saved.enteredComponents); state.enteredCompleted=live.cleanCompleted(saved.enteredCompleted);}")
         source = replace(source, "This is a manual tracker. No live-game connection or API key is used.",
                          "Capture fills in readings on this PC. The same item controls let you correct or record anything capture misses.")
     elif name == "academy":
