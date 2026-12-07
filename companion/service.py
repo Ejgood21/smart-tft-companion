@@ -35,6 +35,7 @@ VIEW_FILES = {
     "/main.css": ("main.css", "text/css; charset=utf-8"),
     "/main.js": ("main.js", "text/javascript; charset=utf-8"),
     "/ring.js": ("ring.js", "text/javascript; charset=utf-8"),
+    "/comp_icons.js": ("comp_icons.js", "text/javascript; charset=utf-8"),
     "/carousel.js": ("carousel.js", "text/javascript; charset=utf-8"),
     "/carousel.css": ("carousel.css", "text/css; charset=utf-8"),
 }

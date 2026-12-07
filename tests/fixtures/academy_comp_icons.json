@@ -1,0 +1,606 @@
+{
+  "source": "https://tftacademy.com/tierlist/comps",
+  "observed": "2026-12-05",
+  "guides": [
+    {
+      "title": "Ahri Alune",
+      "style": "4-Cost Fast 8",
+      "mainChampion": {
+        "apiName": "DA_19_Ahri",
+        "cost": 4
+      },
+      "sticker": 3,
+      "mainAugment": null,
+      "mainItem": null,
+      "border": "#a855f7",
+      "status": "Falling",
+      "secondary": []
+    },
+    {
+      "title": "Sona Max Cap",
+      "style": "Fast 9",
+      "mainChampion": {
+        "apiName": "DA_Sona19",
+        "cost": 7
+      },
+      "sticker": 3,
+      "mainAugment": null,
+      "mainItem": null,
+      "border": "#add8e6",
+      "status": "Falling",
+      "secondary": []
+    },
+    {
+      "title": "Goth Baddie",
+      "style": "Fast 9",
+      "mainChampion": {
+        "apiName": "DA_Zeri19",
+        "cost": 5
+      },
+      "sticker": 0,
+      "mainAugment": null,
+      "mainItem": null,
+      "border": "#eab308",
+      "status": null,
+      "secondary": []
+    },
+    {
+      "title": "Vayne Graves",
+      "style": "4-Cost Fast 8",
+      "mainChampion": {
+        "apiName": "DA_Vayne19",
+        "cost": 4
+      },
+      "sticker": 1,
+      "mainAugment": null,
+      "mainItem": null,
+      "border": "#a855f7",
+      "status": "New",
+      "secondary": []
+    },
+    {
+      "title": "Beach Beats",
+      "style": "4-Cost Fast 8",
+      "mainChampion": {
+        "apiName": "DA_Graves19",
+        "cost": 4
+      },
+      "sticker": 0,
+      "mainAugment": null,
+      "mainItem": {
+        "apiName": "DA_Oceansong19_Emblem"
+      },
+      "border": "#a855f7",
+      "status": null,
+      "secondary": [
+        "/item-icons/DA_Oceansong19_Emblem"
+      ]
+    },
+    {
+      "title": "K/DA RE/ROLL",
+      "style": "1-Cost Reroll",
+      "mainChampion": {
+        "apiName": "DA_Neeko19",
+        "cost": 1
+      },
+      "sticker": 3,
+      "mainAugment": null,
+      "mainItem": {
+        "apiName": "DA_KDA19_Emblem"
+      },
+      "border": "#acacac",
+      "status": "Falling",
+      "secondary": [
+        "/item-icons/DA_KDA19_Emblem"
+      ]
+    },
+    {
+      "title": "Jazz Jhin",
+      "style": "4-Cost Fast 8",
+      "mainChampion": {
+        "apiName": "DA_Jhin19",
+        "cost": 4
+      },
+      "sticker": 0,
+      "mainAugment": null,
+      "mainItem": {
+        "apiName": "DA_Virtuosos19_Emblem"
+      },
+      "border": "#a855f7",
+      "status": null,
+      "secondary": [
+        "/item-icons/DA_Virtuosos19_Emblem"
+      ]
+    },
+    {
+      "title": "Hyperpop Reroll",
+      "style": "1-Cost Reroll",
+      "mainChampion": {
+        "apiName": "DA_Ziggs19",
+        "cost": 1
+      },
+      "sticker": 3,
+      "mainAugment": null,
+      "mainItem": null,
+      "border": "#acacac",
+      "status": "Falling",
+      "secondary": []
+    },
+    {
+      "title": "Slayer Viego",
+      "style": "3-Cost Reroll",
+      "mainChampion": {
+        "apiName": "DA_Viego19",
+        "cost": 3
+      },
+      "sticker": 0,
+      "mainAugment": null,
+      "mainItem": null,
+      "border": "#0090ff",
+      "status": null,
+      "secondary": []
+    },
+    {
+      "title": "Renegade Reroll",
+      "style": "2-Cost Reroll",
+      "mainChampion": {
+        "apiName": "DA_Qiyana19",
+        "cost": 2
+      },
+      "sticker": 2,
+      "mainAugment": null,
+      "mainItem": null,
+      "border": "#22c55e",
+      "status": "Rising",
+      "secondary": []
+    },
+    {
+      "title": "Lucky Kayle",
+      "style": "4-Cost Fast 8",
+      "mainChampion": {
+        "apiName": "DA_Kayle19",
+        "cost": 4
+      },
+      "sticker": 2,
+      "mainAugment": null,
+      "mainItem": null,
+      "border": "#a855f7",
+      "status": "Rising",
+      "secondary": []
+    },
+    {
+      "title": "Jazz Jinx Yuumi",
+      "style": "4-Cost Fast 8",
+      "mainChampion": {
+        "apiName": "DA_Jinx19",
+        "cost": 4
+      },
+      "sticker": 0,
+      "mainAugment": null,
+      "mainItem": {
+        "apiName": "DA_Jazz19_Emblem"
+      },
+      "border": "#a855f7",
+      "status": null,
+      "secondary": [
+        "/item-icons/DA_Jazz19_Emblem"
+      ]
+    },
+    {
+      "title": "JAXDD",
+      "style": "2-Cost Reroll",
+      "mainChampion": {
+        "apiName": "DA_Jax19",
+        "cost": 2
+      },
+      "sticker": 1,
+      "mainAugment": null,
+      "mainItem": null,
+      "border": "#22c55e",
+      "status": "New",
+      "secondary": []
+    },
+    {
+      "title": "Backstage Access",
+      "style": "4-Cost Fast 8",
+      "mainChampion": {
+        "apiName": "DA_Aurora19",
+        "cost": 4
+      },
+      "sticker": 2,
+      "mainAugment": null,
+      "mainItem": null,
+      "border": "#a855f7",
+      "status": "Rising",
+      "secondary": []
+    },
+    {
+      "title": "DIEGO",
+      "style": "3-Cost Reroll",
+      "mainChampion": {
+        "apiName": "DA_Draven19",
+        "cost": 3
+      },
+      "sticker": 0,
+      "mainAugment": null,
+      "mainItem": {
+        "apiName": "DA_IllBeats19_Emblem"
+      },
+      "border": "#0090ff",
+      "status": null,
+      "secondary": [
+        "/item-icons/DA_IllBeats19_Emblem"
+      ]
+    },
+    {
+      "title": "Malzahar Prodigy",
+      "style": "3-Cost Reroll",
+      "mainChampion": {
+        "apiName": "DA_Malzahar19",
+        "cost": 3
+      },
+      "sticker": 0,
+      "mainAugment": null,
+      "mainItem": {
+        "apiName": "TFT_Emblem_CHANGEME"
+      },
+      "border": "#0090ff",
+      "status": null,
+      "secondary": [
+        "/item-icons/TFT_Emblem_CHANGEME"
+      ]
+    },
+    {
+      "title": "Renata Guards",
+      "style": "2-Cost Reroll",
+      "mainChampion": {
+        "apiName": "DA_RenataGlasc19",
+        "cost": 2
+      },
+      "sticker": 0,
+      "mainAugment": null,
+      "mainItem": {
+        "apiName": "DA_Bodyguard19_Emblem"
+      },
+      "border": "#22c55e",
+      "status": null,
+      "secondary": [
+        "/item-icons/DA_Bodyguard19_Emblem"
+      ]
+    },
+    {
+      "title": "Encore Ezreal",
+      "style": "2-Cost Reroll",
+      "mainChampion": {
+        "apiName": "DA_Ezreal19",
+        "cost": 2
+      },
+      "sticker": 0,
+      "mainAugment": null,
+      "mainItem": null,
+      "border": "#22c55e",
+      "status": null,
+      "secondary": []
+    },
+    {
+      "title": "Ionic Spark",
+      "style": "4-Cost Fast 8",
+      "mainChampion": {
+        "apiName": "DA_Gwen19",
+        "cost": 5
+      },
+      "sticker": 0,
+      "mainAugment": null,
+      "mainItem": {
+        "apiName": "DA_IonicSpark19_Emblem"
+      },
+      "border": "#eab308",
+      "status": null,
+      "secondary": [
+        "/item-icons/DA_IonicSpark19_Emblem"
+      ]
+    },
+    {
+      "title": "FIRE/STARTER",
+      "style": "4-Cost Fast 8",
+      "mainChampion": {
+        "apiName": "DA_AkaliKDA19",
+        "cost": 5
+      },
+      "sticker": 3,
+      "mainAugment": null,
+      "mainItem": {
+        "apiName": "DA_KDA19_Emblem"
+      },
+      "border": "#eab308",
+      "status": "Falling",
+      "secondary": [
+        "/item-icons/DA_KDA19_Emblem"
+      ]
+    },
+    {
+      "title": "Senna Steel",
+      "style": "3-Cost Reroll",
+      "mainChampion": {
+        "apiName": "DA_Senna19",
+        "cost": 3
+      },
+      "sticker": 0,
+      "mainAugment": null,
+      "mainItem": {
+        "apiName": "DA_TrueDamage19_Emblem"
+      },
+      "border": "#0090ff",
+      "status": null,
+      "secondary": [
+        "/item-icons/DA_TrueDamage19_Emblem"
+      ]
+    },
+    {
+      "title": "True Damage Cashout",
+      "style": "4-Cost Fast 8",
+      "mainChampion": {
+        "apiName": "DA_Akali_TrueDamage19",
+        "cost": 5
+      },
+      "sticker": 0,
+      "mainAugment": null,
+      "mainItem": {
+        "apiName": "DA_TrueDamage19_Emblem"
+      },
+      "border": "#eab308",
+      "status": null,
+      "secondary": [
+        "/item-icons/DA_TrueDamage19_Emblem"
+      ]
+    },
+    {
+      "title": "Rock Idol",
+      "style": "4-Cost Fast 8",
+      "mainChampion": {
+        "apiName": "TFT19_Demonvision_InfernalIdol",
+        "cost": 0
+      },
+      "sticker": 3,
+      "mainAugment": null,
+      "mainItem": {
+        "apiName": "DA_DemonVision19_Emblem"
+      },
+      "border": "#acacac",
+      "status": "Falling",
+      "secondary": [
+        "/item-icons/DA_DemonVision19_Emblem"
+      ]
+    },
+    {
+      "title": "Heartsteel",
+      "style": "4-Cost Fast 8",
+      "mainChampion": {
+        "apiName": "DA_Yone19",
+        "cost": 4
+      },
+      "sticker": 3,
+      "mainAugment": null,
+      "mainItem": {
+        "apiName": "DA_Heartsteel19_Emblem"
+      },
+      "border": "#a855f7",
+      "status": "Falling",
+      "secondary": [
+        "/item-icons/DA_Heartsteel19_Emblem"
+      ]
+    },
+    {
+      "title": "Sad Sax",
+      "style": "3-Cost Reroll",
+      "mainChampion": {
+        "apiName": "DA_Bard19",
+        "cost": 3
+      },
+      "sticker": 0,
+      "mainAugment": null,
+      "mainItem": null,
+      "border": "#0090ff",
+      "status": null,
+      "secondary": []
+    },
+    {
+      "title": "Ashe Lulu",
+      "style": "2-Cost Reroll",
+      "mainChampion": {
+        "apiName": "DA_Ashe19",
+        "cost": 2
+      },
+      "sticker": 1,
+      "mainAugment": null,
+      "mainItem": null,
+      "border": "#22c55e",
+      "status": "New",
+      "secondary": []
+    },
+    {
+      "title": "Kaynarina",
+      "style": "1-Cost Reroll",
+      "mainChampion": {
+        "apiName": "DA_Kayn19",
+        "cost": 1
+      },
+      "sticker": 0,
+      "mainAugment": {
+        "apiName": "DA_EarlyLearnings",
+        "disabled": false
+      },
+      "mainItem": null,
+      "border": "#acacac",
+      "status": null,
+      "secondary": [
+        "/augment-icons/DA_EarlyLearnings"
+      ]
+    },
+    {
+      "title": "Karthus Juggs",
+      "style": "2-Cost Reroll",
+      "mainChampion": {
+        "apiName": "DA_Karthus19",
+        "cost": 2
+      },
+      "sticker": 0,
+      "mainAugment": null,
+      "mainItem": null,
+      "border": "#22c55e",
+      "status": null,
+      "secondary": []
+    },
+    {
+      "title": "Lifeguard on Duty Renekton",
+      "style": "2-Cost Reroll",
+      "mainChampion": {
+        "apiName": "DA_Renekton19",
+        "cost": 2
+      },
+      "sticker": 9,
+      "mainAugment": {
+        "apiName": "DA_Renekton19_HeroAugment",
+        "disabled": false
+      },
+      "mainItem": null,
+      "border": "#22c55e",
+      "status": "A Tier",
+      "secondary": [
+        "/augment-icons/DA_Renekton19_HeroAugment"
+      ]
+    },
+    {
+      "title": "Punch Line Sett",
+      "style": "1-Cost Reroll",
+      "mainChampion": {
+        "apiName": "DA_Sett19",
+        "cost": 1
+      },
+      "sticker": 9,
+      "mainAugment": {
+        "apiName": "DA_Sett19_HeroAugment",
+        "disabled": false
+      },
+      "mainItem": null,
+      "border": "#acacac",
+      "status": "A Tier",
+      "secondary": [
+        "/augment-icons/DA_Sett19_HeroAugment"
+      ]
+    },
+    {
+      "title": "Axe Crescendo Olaf",
+      "style": "1-Cost Reroll",
+      "mainChampion": {
+        "apiName": "DA_Olaf19",
+        "cost": 1
+      },
+      "sticker": 10,
+      "mainAugment": {
+        "apiName": "DA_Olaf19_HeroAugment",
+        "disabled": false
+      },
+      "mainItem": null,
+      "border": "#acacac",
+      "status": "B Tier",
+      "secondary": [
+        "/augment-icons/DA_Olaf19_HeroAugment"
+      ]
+    },
+    {
+      "title": "Gu Feng",
+      "style": "Fast 9",
+      "mainChampion": {
+        "apiName": "DA_Xayah19",
+        "cost": 4
+      },
+      "sticker": 10,
+      "mainAugment": null,
+      "mainItem": {
+        "apiName": "DA_Heavenscale19_DangerousItem"
+      },
+      "border": "#a855f7",
+      "status": "B Tier",
+      "secondary": [
+        "/item-icons/DA_Heavenscale19_DangerousItem"
+      ]
+    },
+    {
+      "title": "Dancin N Prancin Lillia",
+      "style": "1-Cost Reroll",
+      "mainChampion": {
+        "apiName": "DA_Lillia19",
+        "cost": 1
+      },
+      "sticker": 10,
+      "mainAugment": {
+        "apiName": "DA_Lillia19_HeroAugment",
+        "disabled": false
+      },
+      "mainItem": null,
+      "border": "#acacac",
+      "status": "B Tier",
+      "secondary": [
+        "/augment-icons/DA_Lillia19_HeroAugment"
+      ]
+    },
+    {
+      "title": "He's Electric Kennen",
+      "style": "1-Cost Reroll",
+      "mainChampion": {
+        "apiName": "DA_Kennen19",
+        "cost": 1
+      },
+      "sticker": 11,
+      "mainAugment": {
+        "apiName": "DA_Kennen19_HeroAugment",
+        "disabled": false
+      },
+      "mainItem": null,
+      "border": "#acacac",
+      "status": "C Tier",
+      "secondary": [
+        "/augment-icons/DA_Kennen19_HeroAugment"
+      ]
+    },
+    {
+      "title": "Bite Marks Elise",
+      "style": "1-Cost Reroll",
+      "mainChampion": {
+        "apiName": "DA_Elise19",
+        "cost": 1
+      },
+      "sticker": 11,
+      "mainAugment": {
+        "apiName": "DA_Elise19_HeroAugment",
+        "disabled": false
+      },
+      "mainItem": null,
+      "border": "#acacac",
+      "status": "C Tier",
+      "secondary": [
+        "/augment-icons/DA_Elise19_HeroAugment"
+      ]
+    },
+    {
+      "title": "Tibbers, I Can't See the Stage Annie",
+      "style": "2-Cost Reroll",
+      "mainChampion": {
+        "apiName": "DA_Annie19",
+        "cost": 2
+      },
+      "sticker": 11,
+      "mainAugment": {
+        "apiName": "DA_Annie19_HeroAugment",
+        "disabled": false
+      },
+      "mainItem": null,
+      "border": "#22c55e",
+      "status": "C Tier",
+      "secondary": [
+        "/augment-icons/DA_Annie19_HeroAugment"
+      ]
+    }
+  ]
+}
