@@ -13,7 +13,7 @@ from unittest.mock import patch
 from PIL import Image, ImageEnhance
 
 from companion.augment_capture import OfferReading
-from companion.carousel_advice import Candidate, CarouselReading, OpenerLoot, carousel_state, component_priority
+from companion.carousel_advice import Candidate, CarouselReading, OpenerLoot, carousel_state, component_priority, odds_reach
 from companion.carousel_capture import ArtMatcher, CarouselReader, HeldAugmentReader, artwork
 from companion.capture import CaptureWorker
 from companion.comp_recommendation import MatchEvidence, comp_state, component_fit, emblem_fit, level_roll, rank_comps
@@ -179,24 +179,83 @@ class DecisionTests(unittest.TestCase):
     def test_bag_is_last_tie_break_and_source_history_needs_opener(self):
         live = catalog()
         fast = live.comps[0]
-        untracked = component_priority(live, fast, (), (), False)
+        untracked = component_priority(live, fast, (), (), "2-4")
         self.assertEqual([r["id"] for r in untracked[:2]], [SWORD, TEAR])
-        tracked = component_priority(live, fast, (), ((TEAR, 2),), False)
+        tracked = component_priority(live, fast, (), ((TEAR, 2),), "2-4")
         self.assertEqual([r["id"] for r in tracked[:2]], [TEAR, SWORD])
-        ready = component_priority(live, fast, ((TEAR, 1),), ((TEAR, 2),), False)
+        ready = component_priority(live, fast, ((TEAR, 1),), ((TEAR, 2),), "2-4")
         self.assertEqual((ready[0]["id"], ready[0]["finishes"]), (SWORD, ["Spear of Shojin"]))
         history = OpenerLoot()
-        for time, stage, owned in [(0, "1-1", ()), (1, "1-2", ()), (2, "1-2", ((TEAR, 1),)),
-                                    (3, "1-3", ((TEAR, 1),)), (4, "1-4", ((TEAR, 1),)),
-                                    (5, "1-4", ((TEAR, 2),)), (6, "2-4", ((TEAR, 3),))]:
+        opener = [(0, "1-1", ()), (1, "1-2", ()), (2, "1-2", ((TEAR, 1),)),
+                  (3, "1-3", ((TEAR, 1),)), (4, "1-4", ((TEAR, 1),)), (5, "1-4", ((TEAR, 2),))]
+        for time, stage, owned in opener:
             history.record(stage, time, owned)
+        self.assertEqual(history.snapshot(), ())
+        history.record("2-1", 6, None)
+        history.record("2-4", 15, ((TEAR, 3),))
         self.assertEqual(history.snapshot(), ((TEAR, 2),))
+        interrupted = OpenerLoot()
+        for time, stage, owned in opener:
+            interrupted.record(stage, time, owned)
+        interrupted.record("2-1", 11, None)
+        self.assertEqual(interrupted.snapshot(), ())
         missing = OpenerLoot()
         missing.record("1-3", 1, ((TEAR, 3),))
         self.assertEqual(missing.snapshot(), ())
 
 
 class CarouselTests(unittest.TestCase):
+    def hyperpop_replay(self):
+        fixture = json.loads((FIXTURES / "hyperpop_carousel.json").read_text())
+        g = fixture["goal"]
+        comp = Comp(g["id"], "", g["name"], g["tier"], g["style"], None, (),
+                    item_targets=tuple(g["targets"]), target_holders=tuple(g["holders"]),
+                    component_priorities=tuple(g["preference"]))
+        items = tuple(Item(row["id"], row["name"], row["kind"], tuple(row["recipe"])) for row in fixture["items"])
+        return fixture, replace(catalog(), comps=(comp,), items=items), comp
+
+    def test_hyperpop_matches_deployed_v1_with_neutral_odds(self):
+        fixture, live, comp = self.hyperpop_replay()
+        cloak = "DA_Component_NegatronCloak"
+        read = CarouselReading(live.patch, "2-4", (Candidate(cloak, None, .4, .5), Candidate(TEAR, None, .6, .5)))
+        current = MatchEvidence(stage="2-4", components=tuple(fixture["owned"].items()))
+        result = carousel_state(live, comp, read, current, True, (), (TEAR,))
+        self.assertEqual([row["id"] for row in result["priority"]], fixture["v1Order"])
+        self.assertEqual([row["needed"] for row in result["priority"]], fixture["v1Needs"])
+        self.assertEqual((comp.item_targets[0], result["pick"]["itemId"]), ("DA_GargoyleStoneplate", cloak))
+        self.assertNotIn("pickReason", result)
+
+    def test_hyperpop_odds_are_bounded_by_queue_bag_and_remaining_rounds(self):
+        fixture, live, comp = self.hyperpop_replay()
+        cloak = "DA_Component_NegatronCloak"
+        comp = replace(comp, item_targets=("DA_GargoyleStoneplate", "DA_GuinsoosRageblade", "DA_SpiritVisage"))
+        reading = CarouselReading(live.patch, "2-4", (Candidate(cloak, None, .4, .5), Candidate(TEAR, None, .6, .5)))
+        current = MatchEvidence(stage="2-4", components=tuple(fixture["owned"].items()))
+        undisputed = carousel_state(live, comp, reading, current, True, ())
+        self.assertEqual(undisputed["priority"][0]["id"], cloak)
+        favored = carousel_state(live, comp, reading, current, True, ((TEAR, 1),))
+        self.assertEqual(favored["priority"][0]["id"], TEAR)
+        self.assertEqual(favored["pick"]["itemId"], TEAR)
+        self.assertIn("Negatron Cloak hasn’t dropped yet", favored["pickReason"])
+        no_tear = replace(reading, candidates=reading.candidates[:1])
+        fallback = carousel_state(live, comp, no_tear, current, True, ((TEAR, 1),))
+        self.assertEqual(fallback["pick"]["itemId"], cloak)
+        self.assertNotIn("pickReason", fallback)
+        for stage, bag, bench in ((None, ((TEAR, 1),), True), ("?", ((TEAR, 1),), True),
+                                  ("2-4", ((cloak, 1), (TEAR, 1)), True),
+                                  ("2-4", ((cloak, 1),), True), ("3-4", ((TEAR, 1),), True),
+                                  ("5-4", ((TEAR, 1),), True), ("2-4", ((TEAR, 1),), False)):
+            with self.subTest(stage=stage, bag=bag, bench=bench):
+                # With no inventory evidence, Vest and Cloak share the first recipe.
+                snap = carousel_state(live, comp, reading, replace(current, stage=stage), bench, bag)
+                self.assertEqual(snap["pick"]["itemId"], cloak)
+                if bench:
+                    self.assertEqual(snap["priority"][0]["id"], cloak)
+                self.assertNotIn("pickReason", snap)
+        self.assertGreater(odds_reach("2-3"), odds_reach("2-4"))
+        self.assertGreater(odds_reach("2-4"), odds_reach("2-7"))
+        self.assertEqual(odds_reach("5-4"), 0)
+
     def test_ultrawide_matches_moving_art_without_guessing_missing_portraits(self):
         live = catalog()
         for size, scale in (((1920, 1080), 1.0), ((3440, 1440), 1.15)):

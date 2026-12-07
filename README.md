@@ -17,6 +17,10 @@ Start a match without pinning a comp. The header should name the goal chosen fro
 
 When you receive an off-plan item, check **Item advice** for a holder, the three-item build, and its tier, average place, and game count. For an emblem absent from the ranked Academy guides, check for an exact MetaTFT build and a named comp. If a pivot is offered, the current goal stays selected until you tap **Pivot to**.
 
+### Check carousel picks against the queue
+
+For Hyperpop Reroll, with Gargoyle Stoneplate first and a Chain Vest already owned, check that the carousel leads with Negatron Cloak when it is present. The list and the live ring use the same queue order. An early pick can prioritize a later component if the companion observed it drop and the first item's component still has enough chances to drop. The ring gives the reason on that pick.
+
 ### Compare comp icons with Academy
 
 Open **Explore builds** and compare the same guides with [the live Academy tierlist](https://tftacademy.com/tierlist/comps). Check the outline, the badge at the top, and any featured item or augment at the bottom. The same icon should appear when the guide is pinned or shown as the next best comp.

@@ -234,6 +234,8 @@ def main():
             samples = trace["samples"]
             priority = [{"id": item["itemId"], "name": item["item"]} for item in reversed(samples[0]["candidates"])]
             priority.sort(key=lambda item: 0 if item["id"] == "DA_Component_TearOfTheGoddess" else 1)
+            reason = "Negatron Cloak hasn’t dropped yet and has more chances in later rounds."
+            priority[0]["oddsReason"] = reason
 
             def ring_frame(index):
                 captured = samples[index]
@@ -247,6 +249,8 @@ def main():
             ring_frame(0)
             expect(page.locator("#carousel-map .ring-marker")).to_have_count(4)
             expect(page.locator("#carousel-pick strong")).to_have_text("Take Tear of the Goddess")
+            expect(page.locator("#carousel-pick")).to_contain_text(reason)
+            expect(page.locator("#shopping [data-action='pin']").first).to_have_attribute("data-id", "TearOfTheGoddess")
             page.evaluate("""() => {
               const map = document.querySelector('#carousel-map');
               window.originalRing = [...map.children];
@@ -258,8 +262,13 @@ def main():
             ring_frame(1)
             ring_frame(2)
             page.wait_for_timeout(820)
-            selected[0] = {**selected[0], "carousel": {**selected[0]["carousel"], "fresh": False}}
+            neutral = [{k: v for k, v in row.items() if k != "oddsReason"} for row in priority]
+            neutral.sort(key=lambda row: row["id"] != ROD)
+            selected[0] = {**selected[0], "carousel": {**selected[0]["carousel"], "fresh": False, "priority": neutral}}
             expect(page.locator("#carousel-ring")).to_have_attribute("data-stale", "true")
+            expect(page.locator("#carousel-pick strong")).to_have_text("Take Needlessly Large Rod")
+            expect(page.locator("#carousel-pick")).not_to_contain_text(reason)
+            expect(page.locator("#shopping [data-action='pin']").first).to_have_attribute("data-id", "NeedlesslyLargeRod")
             assert page.evaluate("ringChanges.length === 0"), page.evaluate("ringChanges")
             page.evaluate("window.lateRingPosition = originalRing[0].style.transform")
             page.wait_for_function("() => originalRing[0].style.transform !== lateRingPosition", timeout=500)
@@ -267,6 +276,7 @@ def main():
             ring_frame(4)
             expect(page.locator("#carousel-pick strong")).to_have_text("Take Needlessly Large Rod")
             expect(page.locator("#carousel-pick")).to_contain_text("Tear of the Goddess is gone")
+            expect(page.locator("#carousel-pick")).not_to_contain_text(reason)
             expect(page.locator("#carousel-map .ring-marker")).to_have_count(3)
             assert page.evaluate("""() => {
               const map = document.querySelector('#carousel-map');

@@ -2,10 +2,9 @@
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from functools import cmp_to_key, lru_cache
-from itertools import combinations
+from functools import lru_cache
 
-from .comp_recommendation import MatchEvidence, bleeding, round_number
+from .comp_recommendation import MatchEvidence, round_number
 from .equipped_inventory import allocate_recipe
 from .live_data import Catalog, Comp, Item
 from .state import FRESH_SECONDS
@@ -16,6 +15,8 @@ COMPONENT_ORDER = tuple("DA_Component_" + short for short in (
 ))
 BAG_COMPONENTS = frozenset(COMPONENT_ORDER[:8])
 PVE_OPENER = ("1-2", "1-3", "1-4")
+# Count only standard component carousels and PvE rounds before completed-item drafts.
+COMPONENT_CHANCES = tuple((stage, round_) for stage in (2, 3, 4) for round_ in (4, 7))
 
 
 class OpenerLoot:
@@ -25,10 +26,19 @@ class OpenerLoot:
         self.counts = Counter()
         self._previous: tuple[str, float, Counter] | None = None
         self._eligible = False
+        self._complete = False
         self._observed_rounds: set[str] = set()
 
     def record(self, stage: str | None, timestamp: float, inventory: tuple[tuple[str, int], ...] | None) -> None:
-        if stage is None or inventory is None or stage not in ("1-1", *PVE_OPENER):
+        if self._complete or stage is None:
+            return
+        if stage not in ("1-1", *PVE_OPENER):
+            if self._eligible and self._previous is not None:
+                self._complete = (stage == "2-1" and set(PVE_OPENER) <= self._observed_rounds
+                                  and 0 < timestamp - self._previous[1] < 2 * FRESH_SECONDS)
+                self._eligible = self._complete
+            return
+        if inventory is None:
             return
         current = Counter(dict(inventory))
         if self._previous is None:
@@ -49,7 +59,7 @@ class OpenerLoot:
         self._previous = (stage, timestamp, current)
 
     def snapshot(self) -> tuple[tuple[str, int], ...]:
-        return tuple(sorted(self.counts.items())) if self._eligible and set(PVE_OPENER) <= self._observed_rounds else ()
+        return tuple(sorted(self.counts.items())) if self._complete else ()
 
 
 @dataclass(frozen=True)
@@ -90,80 +100,61 @@ def allocation(targets, counts, equipped=()):
     return missing, finished
 
 
-def craft_value(targets, counts, urgent, equipped=()):
-    """v1's 64-pool craft beam with the Academy build as each holder's only variant."""
-    if equipped:
-        _, finished = allocation(targets, counts, equipped)
-        return sum((42 if urgent else 28) + 4 * max(1, 12 - rank) for rank in finished)
-    by_holder = defaultdict(list)
-    for rank, item, holder in targets:
-        by_holder[holder].append((rank, item))
-    parts = tuple(sorted({part for _, item, _ in targets for part in item.recipe}))
-    available = Counter(dict(counts))
-    beam = [(0, tuple(available[part] for part in parts))]
-    for items in by_holder.values():
-        group_rank = items[0][0]
-        benefit = (42 if urgent else 28) + 4 * max(1, 12 - group_rank)
-        ready = [item for _, item in items if all(available[p] >= n for p, n in Counter(item.recipe).items())][:6]
-        choices = []
-        for count in range(len(ready) + 1):
-            for combo in combinations(ready, count):
-                needed = Counter(part for item in combo for part in item.recipe)
-                if all(available[part] >= n for part, n in needed.items()):
-                    choices.append((count * benefit, tuple(needed[part] for part in parts)))
-
-        next_states = {}
-        for value, pool in beam:
-            for gain, need in choices:
-                left = tuple(have - n for have, n in zip(pool, need))
-                if min(left, default=0) >= 0:
-                    next_states[left] = max(next_states.get(left, 0), value + gain)
-        beam = sorted(((value, pool) for pool, value in next_states.items()), reverse=True)[:64]
-    return beam[0][0]
+def odds_reach(stage: str | None) -> int:
+    """Bound how far ahead we can shop while the observed bag is still current."""
+    position = round_number(stage)
+    # OpenerLoot cannot attribute later PvE drops. Once the next PvE
+    # round begins, the opener's undrawn components are no longer known.
+    if position is None or not (2, 1) <= position < (2, 7):
+        return 0
+    return max(0, sum(round_ > position for round_ in COMPONENT_CHANCES) - 3)
 
 
 @lru_cache(maxsize=32)
 def component_priority(catalog: Catalog, comp: Comp, counts: tuple[tuple[str, int], ...],
-                       bag: tuple[tuple[str, int], ...], urgent: bool,
-                       equipped: tuple[tuple[str, int], ...] = ()) -> tuple[dict, ...]:
+                       bag: tuple[tuple[str, int], ...], stage: str | None,
+                       equipped: tuple[tuple[str, int], ...] = (), pins: tuple[str, ...] = ()) -> tuple[dict, ...]:
     index = {item.id: item for item in catalog.items}
     targets = target_rows(comp, index)
     missing, base_finish = allocation(targets, counts, equipped)
-    holder_order = {holder: n for n, holder in enumerate(dict.fromkeys(holder for _, _, holder in targets))}
-    baseline = {}
     preference = {ident: n for n, ident in reversed(tuple(enumerate(comp.component_priorities)))}
-    draws = dict(bag)
+    reach = odds_reach(stage)
+    draws = dict(bag) if reach else {}
+    order = {ident: n for n, ident in enumerate(COMPONENT_ORDER)}
+    pool = Counter(dict(counts))
     rows = []
-    for fallback, ident in enumerate(COMPONENT_ORDER):
+    for ident in COMPONENT_ORDER:
         if ident not in index or (ident not in BAG_COMPONENTS and ident not in missing):
             continue
         need = missing.get(ident, ())
-        holder = min((holder_order[row[2]] for row in need), default=len(holder_order))
-        score = 0
-        names = []
+        finishes = []
         if need:
-            if holder not in baseline:
-                eligible = tuple(row for row in targets if holder_order[row[2]] <= holder)
-                baseline[holder] = eligible, craft_value(eligible, counts, urgent, equipped)
-            eligible, before = baseline[holder]
-            after = Counter(dict(counts))
+            after = pool.copy()
             after[ident] += 1
-            gain = craft_value(eligible, tuple(after.items()), urgent, equipped) - before
-            reach = sum(3 * max(1, 6 - rank) for rank in {row[0] for row in need})
-            score = gain + min(20, reach) + 3 - min(preference.get(ident, 20), 20) * .15
             _, finished = allocation(targets, tuple(after.items()), equipped)
-            names = list(dict.fromkeys(item.name for rank, item, _ in targets if rank in finished - base_finish))
-        rows.append((fallback, holder, {"id": ident, "name": index[ident].name, "needed": len(need),
-                                        "score": round(score, 2), "finishes": names, "pveDrops": draws.get(ident, 0)}))
+            finishes = list(dict.fromkeys(item.name for rank, item, _ in targets if rank in finished - base_finish))
+        rows.append({"id": ident, "name": index[ident].name, "needed": len(need), "finishes": finishes,
+                     "rank": need[0][0] if need else None, "pveDrops": draws.get(ident, 0)})
 
-    def compare(left, right):
-        l_fallback, l_holder, l_row = left
-        r_fallback, r_holder, r_row = right
-        bag_delta = r_row["pveDrops"] - l_row["pveDrops"] if {l_row["id"], r_row["id"]} <= BAG_COMPONENTS else 0
-        return (r_row["needed"] - l_row["needed"] or l_holder - r_holder or r_row["score"] - l_row["score"]
-                or bag_delta or l_fallback - r_fallback)
-
-    return tuple(entry for _, _, entry in sorted(rows, key=cmp_to_key(compare)))
+    rows.sort(key=lambda row: (
+        row["rank"] if row["rank"] is not None else len(comp.item_targets),
+        preference.get(row["id"], len(comp.component_priorities)) if row["needed"] else 0,
+        -min(2, row["pveDrops"]) if row["needed"] else 0, -row["needed"], row["id"] not in pins, order[row["id"]],
+    ))
+    if not rows:
+        return ()
+    first = rows[0]
+    # Defer at most one component. The head of the queue must be one known
+    # undrawn component short and the later component must have dropped.
+    if reach and first["rank"] == 0 and first["id"] in BAG_COMPONENTS and not first["pveDrops"]:
+        first_slots = sum(rank == 0 for needs in missing.values() for rank, _, _ in needs)
+        if first_slots == 1:
+            later = next((row for row in rows[1:] if row["rank"] is not None
+                          and 0 < row["rank"] <= reach and row["pveDrops"] > 0), None)
+            if later:
+                rows.remove(later)
+                rows.insert(0, {**later, "oddsReason": f"{first['name']} hasn’t dropped yet and has more chances in later rounds."})
+    return tuple(rows)
 
 
 def carousel_state(catalog: Catalog | None, comp: Comp | None, reading: CarouselReading | None,
@@ -180,17 +171,13 @@ def carousel_state(catalog: Catalog | None, comp: Comp | None, reading: Carousel
     items = {item.id: item for item in catalog.items}
     priority = ()
     result["priorityBasis"] = None
-    if comp and bench_fresh:
-        priority = component_priority(catalog, comp, evidence.components, bag, bleeding(evidence), evidence.equipped)
-        result["priorityBasis"] = "observed-components"
-    elif comp:
-        order = dict.fromkeys((*comp.component_priorities,
-                               *(part for _, item, _ in target_rows(comp, items) for part in item.recipe)))
-        priority = tuple({"id": ident, "name": items[ident].name, "needed": None, "finishes": []}
-                         for ident in order if ident in items)
-        result["priorityBasis"] = "guide-order"
-    if pins:
-        priority = tuple(sorted(priority, key=lambda row: row["id"] not in pins))
+    if comp:
+        priority = component_priority(catalog, comp, evidence.components if bench_fresh else (),
+                                      bag if bench_fresh else (), evidence.stage,
+                                      evidence.equipped if bench_fresh else (), pins)
+        result["priorityBasis"] = "observed-components" if bench_fresh else "guide-order"
+        if not bench_fresh:
+            priority = tuple({**row, "needed": None} for row in priority)
     result["priority"] = priority
     if reading is None or reading.patch != catalog.patch:
         return result
@@ -208,6 +195,9 @@ def carousel_state(catalog: Catalog | None, comp: Comp | None, reading: Carousel
     ranked = sorted((row for row in candidates if row["itemId"] in ranks), key=lambda row: ranks[row["itemId"]])
     if ranked:
         result.update(pick=ranked[0], alternatives=ranked[1:])
+        reason = priority[ranks[ranked[0]["itemId"]]].get("oddsReason")
+        if reason:
+            result["pickReason"] = reason
         if priority[0]["id"] != ranked[0]["itemId"]:
             result["missingFirst"] = priority[0]["name"]
     return result
