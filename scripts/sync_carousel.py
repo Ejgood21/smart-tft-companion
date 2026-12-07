@@ -64,6 +64,27 @@ def local_icons(source):
                   .replace("+'.webp'", ""))
 
 
+def bundled_module(file: Path):
+    source = local_icons(file.read_text(encoding="utf-8"))
+    if file.stem != "snapshots":
+        return source
+    # Keep the local MetaTFT reference checks in step with companion/live_data.py.
+    source = replace(source, "function metaPatch(overall, items) {", """function numericPatch(label) {
+  return label.replace(/[a-z]$/, '');
+}
+
+function metaPatch(overall, items) {""")
+    source = replace(source, """  const [patch] = latest;
+  if (!patch || latest.size !== 1 || builds.size !== 1 || !builds.has(patch)) {""", """  const patch = [...latest].sort().at(-1);
+  const base = numericPatch(patch || '');
+  if (!base || [...latest, ...builds].some(label => numericPatch(label) !== base) ||
+      [...builds].sort().at(-1) !== patch) {""")
+    source = replace(source, "  const latestOther = Math.min(...days.filter(row => gamePatch(row) !== patch).map(row => row.day));", """  const base = numericPatch(patch);
+  const latestOther = Math.min(...days.filter(row => numericPatch(gamePatch(row)) !== base).map(row => row.day));""")
+    source = replace(source, "days.filter(row => gamePatch(row) === patch)", "days.filter(row => numericPatch(gamePatch(row)) === base)")
+    return replace(source, "patchId(academyPatch) !== meta.patch", "numericPatch(patchId(academyPatch)) !== numericPatch(meta.patch)")
+
+
 def main():
     root = Path(sys.argv[1]).resolve()
     app = root / "apps" / "tft"
@@ -72,7 +93,7 @@ def main():
     header = f"Generated from Ejgood21/gaming-hub {revision} by scripts/sync_carousel.py"
     core = json.loads((app / "data/core-items.json").read_text(encoding="utf-8"))
     modules = ",\n".join(f'{json.dumps("./" + file.stem)}: (module, require) => {{\n'
-                          f'{local_icons(file.read_text(encoding="utf-8"))}\n}}'
+                          f'{bundled_module(file)}\n}}'
                           for file in sorted(src.glob("*.js")))
     screens = "\n".join(adapt(name, (src / "ui" / f"{name}.js").read_text(encoding="utf-8")) for name in SCREENS)
     js = f"""// {header}
