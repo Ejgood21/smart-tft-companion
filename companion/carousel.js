@@ -817,11 +817,11 @@ module.exports = function createCompFinder(model) {
         const seen=new Set();beam=next.sort((a,b)=>b.score-a.score||b.used.length-a.used.length||b.ready.length-a.ready.length).filter(s=>{const key=componentOrder.map(c=>s.pool[c]||0).join(',');if(seen.has(key))return false;seen.add(key);return true;}).slice(0,40);
       }return beam[0];
     },
-    choose(plan,id){
+    choose(plan,id,{alreadyPinned=false}={}){
       if(!Academy.isCurrent())throw new Error('Refresh live data to choose a current comp.');
       const guide=Academy.snapshot.guides.find(g=>g.id===id);if(!guide)throw new Error('This comp is no longer available.');
       const fit=this.evaluate(plan,guide);if(!fit.selectable)throw new Error('This guide’s items are not available yet.');
-      if(fit.blocked)throw new Error(fit.gateReason);
+      if(fit.blocked&&!alreadyPinned)throw new Error(fit.gateReason);
       // Preserve every physical item, and import the remaining variant scored in
       // discovery. Empty holder fields adopt the suggested destination.
       for(const p of fit.placements){const q=plan.queue.find(q=>q.uid===p.uid);if(q&&!q.champion)q.champion=p.champion;}
@@ -2193,7 +2193,7 @@ const KEY='smart-tft-carousel-v1';
 const components=componentOrder.map(id=>byId[id]);
 const shortNames={BFSword:'B.F. Sword',RecurveBow:'Bow',NeedlesslyLargeRod:'Rod',TearOfTheGoddess:'Tear',ChainVest:'Vest',NegatronCloak:'Cloak',GiantsBelt:'Belt',SparringGloves:'Gloves',Spatula:'Spatula',FryingPan:'Pan'};
 let state={queue:[],owned:{},pins:[]},history=[],storageOK=true;
-try {const saved=JSON.parse(localStorage.getItem(KEY));if(saved){state=OfflineTracker.cleanState(saved); state.enteredComponents=live.cleanOverrides(saved.enteredComponents); state.enteredCompleted=live.cleanCompleted(saved.enteredCompleted);}} catch(e){storageOK=false;}
+try {const saved=JSON.parse(localStorage.getItem(KEY));if(saved){state=OfflineTracker.cleanState(saved); state.enteredComponents=live.cleanOverrides(saved.enteredComponents); state.enteredCompleted=live.cleanCompleted(saved.enteredCompleted); state.overlayPin=saved.overlayPin===true;}} catch(e){storageOK=false;}
 LootTracker.ensure(state);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const icon=(id,cls='')=>`<img class="icon ${cls}" src="${byId[id].icon}" alt="" width="38" height="38">`;

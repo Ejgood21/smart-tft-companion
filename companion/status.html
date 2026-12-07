@@ -238,6 +238,13 @@
         }
         if (chooser.ids) lines.push(`  Matched slots ${JSON.stringify(chooser.ids)}`);
       }
+      if (attempt.academyOverlay) {
+        const overlay = attempt.academyOverlay;
+        lines.push("", "ACADEMY OVERLAY", `  ${overlay.reason}`);
+        if (overlay.title) lines.push(`  Read ${JSON.stringify(overlay.title)} at ${Math.round(overlay.confidence * 100)}%` +
+          (overlay.comp ? ` · ${overlay.comp}` : ""));
+        if (diagnostics.pinSource) lines.push(`  Active pin source ${diagnostics.pinSource}`);
+      }
       if (attempt.itemBench) {
         const bench = attempt.itemBench;
         lines.push("", "ITEM BENCH", ...((bench.regions ?? []).map(box => "  [" + box.join(", ") + "]")));

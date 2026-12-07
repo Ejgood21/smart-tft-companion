@@ -12,6 +12,10 @@ def normalize_name(text: str) -> str:
     return "".join(ch for ch in text if ch.isascii() and (ch.isalnum() or ch == "+"))
 
 
+def variant_base(text: str) -> str:
+    return normalize_name(re.sub(r"(?:\+{1,3}|\s+(?:I{1,3}|IV|[0-9]+))$", "", text, flags=re.I))
+
+
 def glyph_key(value: str) -> str:
     tail = re.search(r"(?:\+{1,2}|iii|ii|iv|[0-9]+)$", value)
     end = tail.start() if tail else len(value)
@@ -31,3 +35,14 @@ def single_glyph_change(name: str, key: str) -> bool:
     left = name[start:len(name) - end]
     right = key[start:len(key) - end]
     return len(left) == len(right) == 1 or {left, right} in ({"rn", "m"}, {"vv", "w"})
+
+
+def one_edit(left: str, right: str) -> bool:
+    if len(left) > len(right):
+        left, right = right, left
+    if len(right) - len(left) > 1:
+        return False
+    if len(left) == len(right):
+        return sum(a != b for a, b in zip(left, right)) <= 1
+    first = next((i for i, (a, b) in enumerate(zip(left, right)) if a != b), len(left))
+    return left[first:] == right[first + 1:]

@@ -11,6 +11,12 @@ A standalone Windows companion that reads your Teamfight Tactics HUD, augment of
 5. Reroll the shop in game. Compare the five names and prices, then check green **BUY** flags against the pinned lineup and your gold. At **2-1**, compare the three **Augment choices**. At carousel, use the green position marker for the component at the top of **Carousel priorities**.
 6. For a side-by-side trust test, open **More options** → **Diagnostics** → **Side-by-side inputs** and choose **Freeze inputs**. Compare both apps with the same guide, components, completed items, and held augments. Keep any manually entered champions consistent across both views. Visible shop offers are recorded separately from owned champions.
 
+### Follow the Academy desktop pin
+
+1. Pin a comp in the TFTAcademy desktop app. Leave its name and **All Comps** button visible over the game. In the companion's Windows picker, select the **monitor** that shows TFT. A game-window capture excludes the desktop overlay.
+2. Check that the companion loads the same comp, Build Queue, and Final board. Change the pin in Academy and check that the companion follows. Briefly hiding the overlay should leave the current plan in place.
+3. Pick a comp in the companion or paste a team code. Changes in Academy should leave that choice in place. **More options** → **New game** enables following again. If the comp is missing, check **Academy Overlay** under **Diagnostics**.
+
 ### Check items on your board
 
 1. Start capture before the next round begins. Stay on your own board with the shop open. During planning, put a component on a unit and leave a completed item loose on the bench. Give the companion two clear frames. Check **Components** for the loose component counts and **Completed** for the equipped items and loose completed item. Try placing a second copy of a component to check that both are counted. Holder assignments are entered separately.
