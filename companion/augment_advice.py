@@ -295,8 +295,16 @@ def recommend(
 
     general_plan = AugmentPlan(plan.owned, held=plan.held, urgent=plan.urgent)
     scored = [study(a) if a is not None else None for a in resolved]
+    published = {(stage, rarity, ident): letter for stage, rarity, ident, letter in catalog.augment_tiers}
+
+    def tier(augment, fit):
+        letter = published.get((ctx.stage, augment.rarity, augment.id)) or published.get(("All", augment.rarity, augment.id))
+        fallback = "S" if fit.academy == 2 else "A" if fit.academy else "B" if fit.contextual or fit.points >= 4 else "C"
+        return letter or fallback, bool(letter)
+
     best = max((i for i, row in enumerate(scored) if row is not None and not row[0].damage_mismatch),
-               key=lambda i: (bool(scored[i][0].academy), scored[i][0].points, -i), default=None)
+               key=lambda i: (-"SABC".index(tier(resolved[i], scored[i][0])[0]) if selected is None else 0,
+                              bool(scored[i][0].academy), scored[i][0].points, -i), default=None)
     excluded = {a.name for a in resolved if a is not None} | {by_id[i].name for i in seen if i in by_id}
     rerolls = {}
     best_fit = scored[best][0] if best is not None else None
@@ -321,12 +329,27 @@ def recommend(
             result.append({"name": None, "tier": None, "action": "unread", "comps": [], "reason": "Offer unread."})
             continue
         fit, matches = scored[i]
-        tier = "S" if fit.academy == 2 else "A" if fit.academy else "B" if fit.contextual or fit.points >= 4 else "X"
+        letter, academy_tier = tier(augment, fit)
         action, reasons = ("take" if i == take else "skip"), list(fit.reasons)
         if i in rerolls:
             action = "reroll"
             reasons.append(f"Reroll for a chance at {rerolls[i]}.")
-        result.append({"name": augment.name, "tier": tier, "action": action,
+        result.append({"name": augment.name, "tier": letter, "academyTier": academy_tier, "action": action,
                        "comps": [{"name": comp.name, "tier": comp.tier} for comp in matches],
-                       "reason": " ".join(reasons), "damageMismatch": fit.damage_mismatch})
+                       "reason": " ".join(reasons), "damageMismatch": fit.damage_mismatch,
+                       "fitsSelected": selected is not None and selected in matches and not fit.damage_mismatch,
+                       "rerollTarget": rerolls.get(i), "fallbackPick": complete and i == best})
     return result
+
+
+def offer_verdict(offers: list[dict]) -> dict:
+    taken = next((row for row in offers if row["action"] == "take" and not row.get("damageMismatch")), None)
+    if taken:
+        return {"action": "take", "name": taken["name"]}
+    reroll = next((row for row in offers if row["action"] == "reroll" and row.get("rerollTarget")), None)
+    if reroll:
+        return {"action": "reroll", "name": reroll["rerollTarget"], "replace": reroll["name"]}
+    fallback = next((row for row in offers if row.get("fallbackPick")), None)
+    if fallback:
+        return {"action": "take", "name": fallback["name"]}
+    return {"action": "hold"} if len(offers) != 3 or any(not row["name"] for row in offers) else {"action": "pass"}

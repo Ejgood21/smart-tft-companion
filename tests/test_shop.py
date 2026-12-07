@@ -108,7 +108,7 @@ class ShopTests(unittest.TestCase):
 
         def fetch(host, path, **query):
             if host == ACADEMY:
-                self.assertEqual(query, {"set": 19} if path.startswith("/api/assets/") else {})
+                self.assertEqual(query, {"set": 19} if path.startswith("/api/assets/") or path == "/api/tierlist/augments" else {})
                 self.assertNotEqual(path, "/tierlist/comps/__data.json")
             if host == METATFT:
                 self.assertEqual(query["unit"], "DA_Zeri19")

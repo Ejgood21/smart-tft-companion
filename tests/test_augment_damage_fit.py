@@ -68,6 +68,9 @@ class AugmentDamageFitTests(unittest.TestCase):
         self.assertEqual(implants["reason"], MISMATCH)
         self.assertEqual(implants["comps"], [{"name": "Zeri Attack Carry", "tier": "A"}])
         self.assertEqual(compatible["action"], "take")
+        popup = feed.read()["augment"]["popup"]
+        self.assertFalse(popup["offers"][0]["fitsSelected"])
+        self.assertEqual(popup["verdict"], {"action": "take", "name": "Trade Sector"})
 
     def test_ad_carry_skips_ap_item_augment_even_if_academy_features_it(self):
         self.assertEqual(self.zeri.damage_type, "AD")
