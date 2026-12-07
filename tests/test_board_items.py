@@ -4,7 +4,7 @@ from time import perf_counter
 from types import SimpleNamespace
 import unittest
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 from carousel_fixture import carousel_catalog
 from test_item_bench import bench_frame
@@ -12,7 +12,7 @@ from companion.board_items import BoardItemReader, BoardReading
 from companion.carousel_capture import artwork
 from companion.equipped_inventory import craft_count
 from companion.capture import CaptureWorker
-from companion.hud import Layout, Observation
+from companion.hud import HudReader, Layout, Observation, Word
 from companion.item_bench import BenchReading, ItemBenchReader
 from companion.live_data import LiveCatalog
 from companion.service import Feed
@@ -186,6 +186,45 @@ class BoardItemTests(unittest.TestCase):
         self.assertIsNone(self.read(reader, 2, 330))
         self.assertIsNone(self.read(reader, 3, 345, stage="3-2"))
         self.assertIsNone(self.read(reader, 4, 330, stage="3-2"))
+
+    def test_ultrawide_115_tray_and_partial_board_without_shop_name_ocr(self):
+        live = LiveCatalog(lambda: self.catalog)
+        live.refresh()
+        feed = Feed(live)
+        feed.set_capture("fixture")
+        worker = CaptureWorker(feed)
+        worker.board_reader, worker.item_reader = BoardItemReader(), ItemBenchReader()
+        hud = HudReader()
+        self.addCleanup(hud.close)
+        stage = None
+        values = {field: Reading(value, .99) for field, value in {"gold": 13, "hp": 94, "level": 3, "stage": "2-6"}.items()}
+        anchor = Word("Lvl.3", .95, 349, 883, 44, 15)
+        observe = lambda _: Observation(WIDE, {}, {**values, "stage": Reading(stage, .99)}, [], stage, level_anchor=anchor)
+        reader = SimpleNamespace(observe=observe, buy_xp_visible=hud.buy_xp_visible)
+        confirm = ConfirmReadings()
+        tray = bench_frame([ROD, "other:JeweledGauntlet"], size=(3440, 1440), scale=1.15).crop((0, 0, 187, 1440))
+        sequence = (("2-5", 170), ("2-6", 345), ("2-6", 330), (None, 325), ("2-6", 315), ("2-6", 300), ("2-6", 290))
+        for index, (stage, timer) in enumerate(sequence):
+            frame = Image.new("RGB", (3440, 1440), "#273031")
+            scene = planning_frame(timer, unread=True, scout=index == 6)
+            frame.paste(scene.resize((2560, 1440), Image.Resampling.BICUBIC), (440, 0))
+            frame.paste(tray, (0, 0))
+            ImageDraw.Draw(frame).text((923, 1259), "Buy XP", anchor="lm", fill="#f6ede0", font=ImageFont.load_default(size=27))
+            worker.analyze(reader, confirm, frame, perf_counter())
+            if index == 3:
+                self.assertFalse(feed.read()["boardItems"]["fresh"])
+            if index == 5:
+                state = feed.read()
+                self.assertEqual(state["boardItems"]["unreadSlots"], 1)
+                self.assertTrue(state["boardItems"]["fresh"])
+                self.assertEqual(state["itemBench"]["completed"][0]["id"], GAUNTLET)
+                attempt = feed.diagnostics()["lastAttempt"]
+                self.assertEqual(attempt["itemBench"]["scans"][0]["scale"], 1.15)
+                self.assertIn("Buy XP", attempt["boardItems"]["shopEvidence"])
+        self.assertFalse(feed.read()["boardItems"]["fresh"])
+        last = feed.diagnostics()["lastAttempt"]
+        self.assertEqual(last["boardItems"]["reason"], "Return Home control visible")
+        self.assertFalse(last["itemBench"]["attempted"])
 
     def test_equipped_inventory_uses_match_plan_and_stale_hold(self):
         source = LiveCatalog(lambda: self.catalog)

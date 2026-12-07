@@ -211,28 +211,48 @@
       const lines = [attempt.layout + ` [${attempt.viewport.join(", ")}] · ${Math.round(attempt.hudScaleTried * 100)}% text crop profile`,
         `Frame ${attempt.frameSize.join(" × ")}, ${attempt.frameAgeAtCompletionMs} ms old when OCR completed.`, ""];
       if (attempt.layoutChanged) lines.push("Capture layout changed. Frame agreement restarted.", "");
+      function formatCrop(crop) {
+        const words = crop.words.map(word => `${JSON.stringify(word.text)} ${Math.round(word.confidence * 100)}%`);
+        const mode = crop.threshold == null ? "automatic contrast" : `threshold ${crop.threshold}`;
+        const method = [crop.preprocessing, mode, crop.psm == null ? null : `PSM ${crop.psm}`].filter(Boolean).join(", ");
+        return `  [${crop.region.join(", ")}] (${method}) · ` +
+          (crop.error ?? (words.length ? words.join(", ") : "no OCR text"));
+      }
       for (const field of fields) {
         const candidate = attempt.candidates[field];
         const outcome = candidate == null ? "no accepted value" :
           `${candidate} (${attempt.confirmed.includes(field) ? "confirmed" : "awaiting another frame"})`;
         lines.push(`${field.toUpperCase()} · ${outcome}`);
+        if (field === "xp" && attempt.xp) lines.push(`  ${attempt.xp}`);
         if (!attempt.attempts[field]?.length) lines.push("  No crop attempted.");
-        for (const crop of attempt.attempts[field] ?? []) {
-          const words = crop.words.map(word => `${JSON.stringify(word.text)} ${Math.round(word.confidence * 100)}%`);
-          const mode = crop.threshold == null ? "automatic contrast" : `threshold ${crop.threshold}`;
-          const method = crop.psm == null ? crop.preprocessing : [crop.preprocessing, mode, `PSM ${crop.psm}`].filter(Boolean).join(", ");
-          lines.push(`  [${crop.region.join(", ")}] (${method}) · ` +
-            (crop.error ?? (words.length ? words.join(", ") : "no OCR text")));
+        lines.push(...(attempt.attempts[field] ?? []).map(formatCrop));
+      }
+      if (attempt.augmentChooser) {
+        const chooser = attempt.augmentChooser;
+        lines.push("", "AUGMENT CHOOSER", `  ${chooser.reason} · stage ${chooser.stage ?? "unread"}`);
+        if (chooser.trigger) lines.push(`  ${chooser.trigger}`);
+        if (chooser.viewport) lines.push(`  Viewport [${chooser.viewport.join(", ")}] · heading ${chooser.headingFound ? "found" : "unread"}` +
+          (chooser.buttonRow == null ? "" : ` · button row at ${Math.round(100 * chooser.buttonRow)}% height`));
+        for (const part of ["heading", "titles"]) {
+          if (chooser[part]?.length) lines.push(`  ${part}`, ...chooser[part].map(formatCrop));
         }
+        if (chooser.ids) lines.push(`  Matched slots ${JSON.stringify(chooser.ids)}`);
       }
       if (attempt.itemBench) {
         const bench = attempt.itemBench;
         lines.push("", "ITEM BENCH", ...((bench.regions ?? []).map(box => "  [" + box.join(", ") + "]")));
         lines.push(bench.reason ?? (bench.visible ? `  ${bench.slots} slots · ${bench.unread} unread · ${Math.round(bench.scale * 100)}% grid` : ""));
+        for (const scan of bench.scans ?? []) lines.push(
+          `  [${scan.region.join(", ")}] · ${scan.rims}/10 rims · grid ${scan.grid?.join(", ") ?? "unread"}` +
+          (scan.scale == null ? "" : ` · ${Math.round(scan.scale * 100)}%`));
       }
       if (attempt.boardItems) {
         const board = attempt.boardItems;
         lines.push("", "BOARD ITEMS", `  ${board.reason} · planning timer ${board.timerPx ?? "unread"}`);
+        if (board.window) lines.push(`  ${board.window} · stage ${board.stage ?? "unread"} · home shop ${board.homeShop}` +
+          ` · home view ${board.homeView} · overlay ${board.overlay}`);
+        if (board.shopEvidence) lines.push(`  ${board.shopEvidence}`);
+        lines.push(...(attempt.attempts.homeShop ?? []).map(formatCrop));
         if (board.bars != null) lines.push(`  ${board.bars} anonymous health bars · ${JSON.stringify(board.counts)}`);
       }
       details.textContent = lines.join("\n");

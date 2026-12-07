@@ -13,6 +13,33 @@ FIXTURE_DIRECTORY = Path(__file__).with_name("fixtures")
 
 
 class HudTests(unittest.TestCase):
+    def test_xp_confirms_on_ultrawide_while_stage_is_hidden(self):
+        frame = Image.new("RGB", (3440, 1440), "#273031")
+        draw = ImageDraw.Draw(frame)
+        draw.text((902, 1187), "Lvl. 3", anchor="lm", fill="#f6ede0", font=ImageFont.load_default(size=27))
+        draw.text((1090, 1190), "4/6", anchor="mm", fill="#9aaca4", font=ImageFont.load_default(size=20))
+        reader = HudReader()
+        self.addCleanup(reader.close)
+        confirm = ConfirmReadings()
+        viewport = Layout("Centered 16:9 viewport", (440, 0, 3000, 1440), 1.0)
+        for n in range(2):
+            reader.frame_size, reader.previous_layout, reader.retry_previous = frame.size, viewport, True
+            result = reader.observe(frame)
+            self.assertIsNone(result.visible_stage)
+            self.assertEqual(result.xp.value, "4/6", result.attempts["xp"])
+            self.assertEqual(confirm.update({"xp": result.xp}, 1 + .5 * n)["xp"].value, "4/6" if n else None)
+
+    def test_xp_joins_split_text_but_rejects_competing_ratios(self):
+        reader = HudReader()
+        self.addCleanup(reader.close)
+        frame = Image.new("RGB", (3440, 1440))
+        view = HudView(frame, Layout("Centered 16:9 viewport", (440, 0, 3000, 1440)), Mock())
+        anchor = Word("Lvl.3", .95, 349, 883, 44, 15)
+        view.words = Mock(return_value=[Word(ch, .95, 460 + i * 10, 886, 7, 12) for i, ch in enumerate("4/6")])
+        self.assertEqual(reader.read_xp(view, anchor).value, "4/6")
+        view.words.return_value = [Word(text, .95, 460 + i * 23, 886, 21, 12) for i, text in enumerate(("4/6", "6/10"))]
+        self.assertIsNone(reader.read_xp(view, anchor).value)
+
     def test_numeric_hud_words_are_checked_before_confirmation(self):
         reader = HudReader()
         self.addCleanup(reader.close)
