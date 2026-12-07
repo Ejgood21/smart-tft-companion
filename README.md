@@ -13,7 +13,7 @@ A standalone Windows companion that reads your Teamfight Tactics HUD, augment of
 
 ### Check items on your board
 
-1. Start capture before the next round begins. Stay on your own board with the shop open. During planning, put a component on a unit and leave a completed item on a different unit. Give the companion two clear frames. Check the **Completed** strip for their item types and counts. Try placing a second copy of a component to check that both are counted. Holder assignments are entered separately.
+1. Start capture before the next round begins. Stay on your own board with the shop open. During planning, put a component on a unit and leave a completed item loose on the bench. Give the companion two clear frames. Check **Components** for the loose component counts and **Completed** for the equipped items and loose completed item. Try placing a second copy of a component to check that both are counted. Holder assignments are entered separately.
 2. Leave a loose component that completes one of the equipped components. Check **Game decisions** for **Finish on board** and confirm the carousel priority updates. Change a component count manually or record a completed item and confirm that the entered value takes precedence. **Use capture** returns that item to the captured count.
 3. Scout an opponent with different items, return home, then watch the transition to combat. The last confirmed board counts should stay visible. The opponent’s items should never appear, and an expired board read should stop driving craft suggestions. Repeat when another player appears on your board. The next clear planning round should pick up any changes.
 4. For a missed read, open **More options** → **Diagnostics** → **Capture and OCR diagnostics** and copy the **BOARD ITEMS** reason. Note the round, resolution, and HUD scale. Use manual entry while a board read is unavailable.
@@ -24,7 +24,7 @@ A standalone Windows companion that reads your Teamfight Tactics HUD, augment of
 - If images arrive and OCR finds no values, check the frame size, viewport, crop coordinates, raw OCR text, and confidence in the diagnostics. The text crop percentage is a recognition profile. TFT does not report the HUD setting to this app. If you chose a monitor, try reopening the companion and selecting the game window. Record the original picker selection before changing it.
 - For a follow-up, send the TFT resolution and window mode, in-game HUD scale (if shown), Windows display scaling, whether you selected a window or monitor, and the diagnostics JSON (linked on the page). Include a screenshot showing the full HUD during a round if you’re comfortable sharing it. Review the screenshot and OCR text for personal details before sharing.
 
-The app keeps game pixels and OCR on the machine. It reads public HTTPS data from TFT Academy and MetaTFT to verify the patch and build the recommendations. It needs no account, API key, Overwolf, paid service, or runtime LLM. Item recognition covers loose components and anonymous equipped item counts during confirmed planning.
+The app keeps game pixels and OCR on the machine. It reads public HTTPS data from TFT Academy and MetaTFT to verify the patch and build the recommendations. It needs no account, API key, Overwolf, paid service, or runtime LLM. Item recognition covers loose and equipped components and completed items during confirmed home planning. An unread equipped item leaves the other confirmed counts visible.
 
 ## Develop and verify
 

@@ -146,16 +146,14 @@ class CaptureWorker:
                                               own_view, timestamp) if self.carousel_reader else None
         held = self.held_reader.observe(image, observation.layout, catalog, observation.visible_stage,
                                         offer, timestamp, own_view) if self.held_reader else ()
-        bench = None
-        if self.item_reader:
-            shared_draft = bool(carousel and any(candidate.item for candidate in carousel.candidates))
-            bench = self.item_reader.read(image, observation.layout, catalog, timestamp, own_view or shared_draft)
         board = None
         if self.board_reader:
             home_shop = own_view and observation.readings["gold"].value is not None and bool(
                 shop and any(slot.champion for slot in shop.slots))
             board = self.board_reader.read(image, observation.layout, catalog, observation.visible_stage, timestamp,
                                            home_shop=home_shop, overlay=offer is not None or carousel is not None)
+        bench = self.item_reader.read(image, observation.layout, catalog, timestamp,
+                                      bool(self.board_reader and self.board_reader.home_view)) if self.item_reader else None
         if perf_counter() - timestamp >= FRESH_SECONDS:
             confirmed.reset()
             if self.shop_reader:

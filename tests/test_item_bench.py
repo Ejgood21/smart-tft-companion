@@ -11,12 +11,12 @@ from unittest.mock import patch
 
 from PIL import Image, ImageDraw, ImageEnhance
 
-from companion.capture import CaptureWorker
-from companion.hud import HudReader, Layout
-from companion.item_bench import BenchReading, ItemBenchReader, icon_art, item_bench_state, match_icon
+from companion.hud import Layout
+from companion.carousel_capture import artwork
+from companion.item_bench import BenchReading, ItemBenchReader, icon_art, item_bench_state, match_icon, tray_item
 from companion.live_data import LiveCatalog, item_order, load_catalog
 from companion.service import Feed
-from companion.state import ConfirmReadings
+from companion.state import Reading
 
 FIXTURES = Path(__file__).with_name("fixtures")
 SWORD = "DA_Component_BFSword"
@@ -77,6 +77,15 @@ def bench_frame(icons, size=(1920, 1080), scale=1.0, expanded=False, dimmed=Fals
 
 
 class ItemBenchTests(unittest.TestCase):
+    def test_current_art_resolves_reused_names_but_leaves_identical_icons_unread(self):
+        current = artwork()["items"]
+        for ident, expected in (("DA_SunfireCape", "DA_SunfireCape"),
+                                ("DA_KDA19_Emblem", None), ("DA_Heartsteel19_Emblem", None)):
+            with self.subTest(ident=ident), Image.open(BytesIO(current[ident])) as image:
+                known = frozenset({ident, "DA_RedBuff"})
+                result, _ = tray_item(image.resize((37, 37)), known, use_current_art=True)
+                self.assertEqual(result, expected)
+
     def test_recognizes_real_art_and_abstains_on_ambiguous_and_blank_tiles(self):
         for ident in (SWORD, TEAR, BOW, GLOVES, ROD, "other:JeweledGauntlet"):
             with self.subTest(ident=ident):
@@ -104,7 +113,12 @@ class ItemBenchTests(unittest.TestCase):
                 self.assertIsNone(reader.read(frame, layout, live, .0, True))
                 found = reader.read(frame, layout, live, .6, True)
                 self.assertIsNotNone(found, reader.last_attempt)
-                self.assertEqual(dict(found.counts), Counter(row for row in entries if row.startswith("DA_")), reader.last_attempt)
+                self.assertEqual(dict(found.counts), Counter([GAUNTLET, *(row for row in entries if row.startswith("DA_"))]),
+                                 reader.last_attempt)
+                state = item_bench_state(found, live, None, "live")
+                self.assertEqual([(item["id"], item["count"]) for item in state["completed"]], [(GAUNTLET, 1)])
+                self.assertEqual({item["id"]: item["count"] for item in state["components"]},
+                                 Counter(row for row in entries if row.startswith("DA_")))
                 self.assertEqual(found.unread, 1, reader.last_attempt)
                 self.assertEqual(reader.last_attempt["slots"], 20 if expanded else 10)
 
@@ -151,14 +165,13 @@ class ItemBenchTests(unittest.TestCase):
         source.refresh()
         feed = Feed(source)
         feed.set_capture("fixture")
-        hud = HudReader()
-        self.addCleanup(hud.close)
-        worker = CaptureWorker(feed)
-        worker.item_reader = ItemBenchReader()
-        readings = ConfirmReadings()
+        reader = ItemBenchReader()
         frame = bench_frame([ROD, ROD])
-        worker.analyze(hud, readings, frame, perf_counter())
-        worker.analyze(hud, readings, frame, perf_counter())
+        layout = Layout("Full frame", (0, 0, *frame.size))
+        self.assertIsNone(reader.read(frame, layout, live, perf_counter(), True))
+        bench = reader.read(frame, layout, live, perf_counter(), True)
+        readings = {key: Reading(value, .99) for key, value in {"gold": 42, "hp": 86, "level": 6, "stage": "3-2"}.items()}
+        feed.update(readings, perf_counter(), bench=bench)
         self.assertEqual(feed.read()["itemBench"]["suggestionStatus"], "read-only")
         self.assertTrue(feed.set_comp(live.comps[0].id))
         bench = feed.read()["itemBench"]
