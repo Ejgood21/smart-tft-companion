@@ -571,10 +571,13 @@ window.smartTftCarousel = (() => {
       const advice = current && Boolean(guide) && popup.selectedComp === guide.id;
       const verdict = advice ? popup.verdict : {action: "unavailable"};
       augmentDialog.dataset.verdict = verdict.action;
-      const lines = {pass: `Don’t take these for ${guide?.title}`, hold: "Wait for the remaining offers",
+      const lines = {pass: `None of these fit ${guide?.title} — reroll if you can`, hold: "Wait for the remaining offers",
         unavailable: guide ? `Waiting for advice for ${guide.title}` : "Choose a goal comp to compare these offers"};
+      const noFit = popup.offers.length === 3 && popup.offers.every(row => row.name && !row.held && !row.fallbackPick);
+      const reroll = noFit ? `None of these fit ${guide?.title} — reroll for ${verdict.name}`
+        : `Reroll — ${verdict.name} is in the pool`;
       show("captured-augment-verdict", verdict.action === "take" ? "Take " + verdict.name :
-        verdict.action === "reroll" ? `Reroll — ${verdict.name} is in the pool` : lines[verdict.action]);
+        verdict.action === "reroll" ? reroll : lines[verdict.action]);
       const basis = el("augment-recommendation-basis");
       basis.hidden = !guide;
       show(basis.id, guide ? `Goal: ${guide.title}` : "");
@@ -583,7 +586,9 @@ window.smartTftCarousel = (() => {
         const readable = row?.name && !row.held;
         let action = "";
         let label = "";
-        if (readable && verdict?.action === "take") {
+        if (readable && row.boardTransform) {
+          action = "skip";
+        } else if (readable && verdict?.action === "take") {
           action = row.name === verdict.name ? "take" : "skip";
           label = action === "skip" ? "Don’t take this one" : "";
         } else if (readable && verdict?.action === "reroll" && row.name === verdict.replace) {
@@ -591,7 +596,8 @@ window.smartTftCarousel = (() => {
           label = "Replace this one";
         }
         const selectedFit = advice && guide && readable && row.fitsSelected;
-        const reason = advice && readable && row.damageMismatch ? row.reason : selectedFit ? `Fits ${guide.title}` : "";
+        const reason = readable && (row.boardTransform || advice && (row.damageMismatch || action === "take"))
+          ? row.reason : selectedFit ? `Fits ${guide.title}` : "";
         return `<article class="capture-card${row?.held ? " held-offer" : ""}" data-call="${esc(action)}">
           <h4>${row?.name ? esc(row.name) : "—"}
             <span class="academy-tier offer-tier tier-${esc(row?.tier ?? "c")}" title="${row?.academyTier ? "TFTAcademy tier" : row?.tier ? "Companion fit tier" : "Tier unavailable"}">${esc(row?.tier ?? "?")}</span></h4>

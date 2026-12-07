@@ -30,6 +30,17 @@ GRANT = re.compile(r"\b(?:gains?|grants?|gets?|gives?|receives?|provides?)\b", r
 REQUIREMENT = re.compile(r"\b(?:if|when(?:ever)?|while|unless|once|after)\b", re.I)
 SHARED_REWARD = re.compile(r"\b(?:random (?:completed )?items?|component anvils?|"
                            r"random (?:item )?components?|\d+ (?:item )?components?)\b", re.I)
+BOARD_UNITS = (r"(?:your (?:board|(?:fielded )?(?:champions|units))|"
+               r"(?<!enemy )(?<!opposing )(?:champions|units|(?:each|every) (?:champion|unit)) on your board)")
+BOARD_TRANSFORM = re.compile(
+    rf"\b{BOARD_UNITS} (?:all )?(?:(?:will|are|is) )?(?:permanently )?"
+    r"(?:transforms? (?:into|to)|(?:transformed|replaced|swapped) (?:into|with|by|for))\b"
+    rf"|\b(?:transform|replace|swap) (?:all (?:of )?|every )?{BOARD_UNITS} (?:into|with|for)\b"
+    r"|\b(?:transform|replace|swap) (?:each|every) (?:champion|unit) on your board (?:into|with|for)\b",
+    re.I,
+)
+TEMPORARY_TRANSFORM = re.compile(r"\b(?:temporarily|until (?:the end of )?combat|"
+                                 r"for (?:this|next|the next|the (?:rest|duration) of) combat)\b", re.I)
 
 
 def eligible(augment: Augment, stage: str) -> bool:
@@ -116,6 +127,11 @@ class Fit:
     damage_mismatch: bool = False
     contextual: bool = False
     live_bonus: int = 0
+    board_transform: bool = False
+
+    @property
+    def blocked(self) -> bool:
+        return self.damage_mismatch or self.board_transform
 
 
 def effect_ids(augment: Augment, catalog: Catalog, stage: str) -> set[str]:
@@ -200,6 +216,11 @@ def contextual_rule(text: str, comp: Comp, catalog: Catalog, plan: AugmentPlan |
 def evaluate(augment: Augment, ids: set[str], comp: Comp | None, ctx: MatchContext, catalog: Catalog,
              plan: AugmentPlan | None = None) -> Fit:
     text = augment.description
+    if any(BOARD_TRANSFORM.search(clause) and ("permanently" in clause.casefold()
+           or not TEMPORARY_TRANSFORM.search(clause)) for clause in re.split(r"[.!?;\n]", text)):
+        carry = next((unit.name for unit in catalog.champions if comp and unit.id == comp.carry), None)
+        who = f"the {carry} you’ve built" if carry else f"your {comp.name} champions" if comp else "the champions you’ve built"
+        return Fit(0, 0, (f"Replaces your board — you’d lose {who}.",), board_transform=True)
     if comp and comp.damage_type and (stat := primary_damage_stat(text)) and DAMAGE_STATS[stat] != comp.damage_type:
         reason = f"{stat.title()} is a poor fit for {comp.name} ({comp.damage_type})."
         return Fit(0, 0, (reason,), damage_mismatch=True)
@@ -302,27 +323,31 @@ def recommend(
         fallback = "S" if fit.academy == 2 else "A" if fit.academy else "B" if fit.contextual or fit.points >= 4 else "C"
         return letter or fallback, bool(letter)
 
-    best = max((i for i, row in enumerate(scored) if row is not None and not row[0].damage_mismatch),
+    best = max((i for i, row in enumerate(scored) if row is not None and not row[0].blocked),
                key=lambda i: (-"SABC".index(tier(resolved[i], scored[i][0])[0]) if selected is None else 0,
                               bool(scored[i][0].academy), scored[i][0].points, -i), default=None)
     excluded = {a.name for a in resolved if a is not None} | {by_id[i].name for i in seen if i in by_id}
     rerolls = {}
     best_fit = scored[best][0] if best is not None else None
+    suitable = best_fit is not None and (best_fit.academy or best_fit.points >= 4
+                                         or best_fit.contextual and best_fit.points > 0)
     if complete and not (best_fit and best_fit.academy):
         choices = (selected,) if selected else catalog.comps
         alternatives = {}
         for a in by_id.values():
             if a.name not in excluded and a.rarity not in alternatives and any(
                 a.id in (comp.featured, *comp.listed)
-                and not evaluate(a, {a.id}, comp, ctx, catalog).damage_mismatch for comp in choices
+                and not evaluate(a, {a.id}, comp, ctx, catalog).blocked for comp in choices
             ):
                 alternatives[a.rarity] = a.name
         rerolls = {i: alternatives[augment.rarity] for i, augment in enumerate(resolved)
-                   if augment.rarity in alternatives and not scored[i][0].contextual and scored[i][0].points < 4}
+                   if augment.rarity in alternatives and not scored[i][0].contextual and scored[i][0].points < 4
+                   and not (scored[i][0].board_transform and suitable)}
     take = best if best_fit and (best_fit.academy or complete and (
         best_fit.points >= 4 and best_fit.live_bonus > 0
         or not rerolls and (best_fit.points >= 4 or best_fit.contextual and best_fit.points > 0)
     )) else None
+    fallback = complete and best is not None and (selected is None or suitable)
     result = []
     for i, augment in enumerate(resolved):
         if augment is None:
@@ -333,23 +358,26 @@ def recommend(
         action, reasons = ("take" if i == take else "skip"), list(fit.reasons)
         if i in rerolls:
             action = "reroll"
-            reasons.append(f"Reroll for a chance at {rerolls[i]}.")
+            if not fit.board_transform:
+                reasons.append(f"Reroll for a chance at {rerolls[i]}.")
         result.append({"name": augment.name, "tier": letter, "academyTier": academy_tier, "action": action,
                        "comps": [{"name": comp.name, "tier": comp.tier} for comp in matches],
                        "reason": " ".join(reasons), "damageMismatch": fit.damage_mismatch,
-                       "fitsSelected": selected is not None and selected in matches and not fit.damage_mismatch,
-                       "rerollTarget": rerolls.get(i), "fallbackPick": complete and i == best})
+                       "boardTransform": fit.board_transform,
+                       "fitsSelected": selected is not None and selected in matches and not fit.blocked,
+                       "rerollTarget": rerolls.get(i), "fallbackPick": bool(fallback and i == best)})
     return result
 
 
 def offer_verdict(offers: list[dict]) -> dict:
-    taken = next((row for row in offers if row["action"] == "take" and not row.get("damageMismatch")), None)
+    selectable = [row for row in offers if not (row.get("damageMismatch") or row.get("boardTransform"))]
+    taken = next((row for row in selectable if row["action"] == "take"), None)
     if taken:
         return {"action": "take", "name": taken["name"]}
     reroll = next((row for row in offers if row["action"] == "reroll" and row.get("rerollTarget")), None)
     if reroll:
         return {"action": "reroll", "name": reroll["rerollTarget"], "replace": reroll["name"]}
-    fallback = next((row for row in offers if row.get("fallbackPick")), None)
+    fallback = next((row for row in selectable if row.get("fallbackPick")), None)
     if fallback:
         return {"action": "take", "name": fallback["name"]}
     return {"action": "hold"} if len(offers) != 3 or any(not row["name"] for row in offers) else {"action": "pass"}

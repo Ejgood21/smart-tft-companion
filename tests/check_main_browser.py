@@ -31,6 +31,11 @@ def main():
     data = b_patch_source()
     implants = CYBERNETIC_IMPLANTS["apiName"]
     data["/api/assets/augments"]["augments"].append(CYBERNETIC_IMPLANTS)
+    transform = {**CYBERNETIC_IMPLANTS, "apiName": "transform", "name": "Board Swap",
+                 "description": "Replace all your champions with random champions. Gain 10 free rerolls."}
+    data["/api/assets/augments"]["augments"].append(transform)
+    for ident, name in (("new-troops", "New Troops"), ("full-replacement", "Full Replacement")):
+        data["/api/assets/augments"]["augments"].append({**transform, "apiName": ident, "name": name})
     fast, reroll = data["/api/tierlist/comps"]["guides"]
     fast.update(sticker=2, mainItem={"apiName": "DA_KDA19_Emblem"}, augments=[{"apiName": implants}])
     reroll.update(sticker=10, mainAugment={"apiName": implants}, augments=[{"apiName": "trade"}], style="1-Cost Reroll")
@@ -320,6 +325,18 @@ def main():
             cybernetic = page.locator("#capture-augments article").filter(has_text="Cybernetic Implants")
             expect(cybernetic).to_have_attribute("data-call", "skip")
             expect(cybernetic).to_contain_text("Attack Damage is a poor fit for High Tower Fast 9 (AP).")
+            flags["offers"] = ("transform", "trade", "gold")
+            observe()
+            selected[0] = feed.read()
+            board_swap = page.locator("#capture-augments article").filter(has_text="Board Swap")
+            expect(board_swap).to_have_attribute("data-call", "skip")
+            expect(board_swap).to_contain_text("Replaces your board")
+            expect(board_swap.locator(".offer-tier")).to_be_visible()
+            flags["offers"] = ("transform", "new-troops", "full-replacement")
+            observe()
+            selected[0] = feed.read()
+            expect(page.locator("#captured-augment-verdict")).to_have_text("None of these fit High Tower Fast 9 — reroll if you can")
+            expect(page.locator("#capture-augments [data-call='take']")).to_have_count(0)
             flags["offers"] = ("level", "trade", "gold")
             observe()
             selected[0] = feed.read()
