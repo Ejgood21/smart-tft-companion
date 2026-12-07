@@ -1,9 +1,33 @@
 """Combine observed counts with the tracker without assigning a holder."""
 
 from collections import Counter
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 
 from .live_data import Comp
+
+
+@dataclass
+class ItemLocations:
+    """Keep ownership through an incomplete tray-to-board transfer."""
+
+    patch: str | None = None
+    loose: Counter = field(default_factory=Counter)
+    equipped: Counter = field(default_factory=Counter)
+    unresolved: Counter = field(default_factory=Counter)
+
+    def record(self, patch: str | None, loose: Counter | None, equipped: Counter | None, complete: bool) -> None:
+        if loose is None and equipped is None:
+            return
+        if patch != self.patch:
+            self.patch = patch
+            self.loose, self.equipped, self.unresolved = Counter(), Counter(), Counter()
+        previous = self.loose + self.equipped + self.unresolved
+        if loose is None:
+            loose = self.loose & (previous - equipped)
+        if equipped is None:
+            equipped = self.equipped & (previous - loose)
+        self.loose, self.equipped = loose, equipped
+        self.unresolved = Counter() if complete else previous - loose - equipped
 
 
 def remaining_targets(comp: Comp | None, completed: Counter) -> Comp | None:

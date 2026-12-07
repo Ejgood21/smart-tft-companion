@@ -25,6 +25,11 @@ A standalone Windows companion that reads your Teamfight Tactics HUD, augment of
 4. Repeat later in the match, including around **4-6**. Equip another completed item, then spend or move a loose component. After two clear home planning frames, check that **Completed** counts both loose and equipped completed items and **Components** drops the old loose count. **Mark made** is a manual action.
 5. For a missed read, open **More options** → **Diagnostics** → **Capture and OCR diagnostics**. Copy **ITEM BENCH**, **BOARD ITEMS**, and **RECENT INVENTORY CHANGES**, or download the linked diagnostics JSON. Note the round, resolution, and HUD scale. Use manual entry while a board read is unavailable.
 
+### Check the carousel and equipped counts
+
+1. Pin a comp before **2-4**. At carousel, check the large **Take** call, its highlighted icon on the map, and the **Next best** choices. Watch another player take the top item. It should disappear from the map and the next available choice should become the call.
+2. During home planning, equip a loose component. Its loose count should drop and its **Owned** total should stay steady. A confirmed board match adds the **equipped** count. Check that equipped completed items stay in **Completed** during combat and scouting.
+
 ### If the page shows no readings
 
 - Open **Diagnostics**, then **Capture and OCR diagnostics** during a match. `Capture capturing` means Windows opened the capture session. A rising **frames received** count confirms that images are reaching the companion. **Frames analyzed** counts OCR passes, and **Last skip** shows why a frame was dropped.
