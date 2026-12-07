@@ -283,18 +283,15 @@ window.smartTftCarousel = (() => {
 
     function drawOwnership() {
       const names = new Map(Academy.snapshot.items.map(item => [item.apiName, item.name]));
-      const rows = (boardInventory?.itemTotals ?? []).map(row => {
-        const item = row.id.startsWith("DA_Component_") ? short(row.id) : Academy.itemMap.get(row.id);
-        const name = byId[item]?.name ?? names.get(row.id) ?? "Unknown item";
-        const locations = [
-          row.loose && `${row.loose} loose`,
-          row.equipped && `${row.equipped} equipped`,
-          row.unresolved && `${row.unresolved} location unknown`,
-        ].filter(Boolean);
-        return `<span class="owned-item" data-item="${esc(row.id)}">${icon(item)}
-          <span>${esc(name)} ×${row.count}${locations.length ? ` <small>· ${locations.join(" · ")}</small>` : ""}</span></span>`;
-      });
-      put("owned-items", rows.join("") || "<small>No items yet</small>");
+      const columns = [["loose", "Bench components"], ["equipped", "Equipped items"]];
+      put("owned-items", columns.map(([place, label]) => {
+        const rows = Object.entries(boardInventory?.ownedStrip?.[place] ?? {}).map(([id, count]) => {
+          const item = place === "loose" ? short(id) : Academy.itemMap.get(id);
+          const name = byId[item]?.name ?? names.get(id) ?? "Unknown item";
+          return `<span class="owned-item" role="listitem" data-item="${esc(id)}" aria-label="${esc(name)} ×${count}" title="${esc(name)}">${icon(item)}<span>×${count}</span></span>`;
+        });
+        return `<div class="owned-column" data-place="${place}" role="list" aria-label="${label}">${rows.join("")}</div>`;
+      }).join(""));
     }
 
     function displayPlan(state) {
@@ -318,10 +315,7 @@ window.smartTftCarousel = (() => {
       let total = Object.values(manual).reduce((sum, count) => sum + count, 0);
       completed.querySelectorAll(".observed-board-item").forEach(row => row.remove());
       const cards = [];
-      const unplacedCompleted = Object.fromEntries((boardInventory?.itemTotals ?? [])
-        .filter(row => !row.id.startsWith("DA_Component_") && row.unresolved).map(row => [row.id, row.unresolved]));
-      for (const [place, counts] of [["on board", boardInventory?.displayBoardItems], ["on bench", boardInventory?.displayBenchItems],
-        ["owned", unplacedCompleted]]) {
+      for (const [place, counts] of [["on board", boardInventory?.displayBoardItems], ["on bench", boardInventory?.displayBenchItems]]) {
         for (const [api, count] of Object.entries(counts ?? {})) {
           const item = api.startsWith("DA_Component_") ? short(api) : Academy.itemMap.get(api);
           if (!item || !byId[item] || entered.has(item) || Object.hasOwn(state.enteredComponents ?? {}, item)) continue;
@@ -398,7 +392,8 @@ window.smartTftCarousel = (() => {
         const holder = units.get(build.unit).name;
         const names = build.items.map(id => items.get(id).name);
         const line = comp.id === guide.id ? `Fits ${guide.title}.` : `No use found for ${guide.title}. ${holder} uses it in ${comp.title}.`;
-        const pivot = emblem && comp.id !== guide.id ? `<button type="button" data-item-pivot="${esc(comp.id)}">Pivot to ${esc(comp.title)}</button>` : "";
+        const pivot = emblem && comp.id !== guide.id && !CompFinder.goalLock
+          ? `<button type="button" data-item-pivot="${esc(comp.id)}">Pivot to ${esc(comp.title)}</button>` : "";
         return shell + `<p><strong>${esc(holder)} · ${esc(comp.title)}</strong></p>
           <p>${names.map(esc).join(" · ")}</p><small>${build.tier} tier · ${build.avg.toFixed(2)} average place · ${build.games.toLocaleString()} games</small>
           <p>${esc(emblem ? `${holder} uses this emblem in an ${build.tier}-tier build for ${comp.title}.` : line)}</p>${pivot}</article>`;
@@ -473,6 +468,7 @@ window.smartTftCarousel = (() => {
       captured = {};
       bag = {};
       autoAugments = {};
+      CompFinder.goalLock = null;
       heldShop = [];
       heldCrafts = [];
       resetRing();
@@ -814,7 +810,12 @@ window.smartTftCarousel = (() => {
           boardPriorityGoal = next.goal?.id;
           boardPriorityQueue = JSON.stringify(next.carousel.queue);
         }
-        const nextBoardKey = JSON.stringify([boardInventory?.itemTotals, boardInventory?.equippedComponents,
+        const lock = next.compRecommendation.lock ?? null;
+        if (JSON.stringify(CompFinder.goalLock ?? null) !== JSON.stringify(lock)) {
+          CompFinder.goalLock = lock;
+          redraw = true;
+        }
+        const nextBoardKey = JSON.stringify([boardInventory?.itemTotals, boardInventory?.ownedStrip, boardInventory?.equippedComponents,
           boardInventory?.observedCompleted, boardPriority, boardPriorityGoal, boardPriorityQueue, next.inventory.suggestions]);
         if (boardKey !== nextBoardKey) {
           redraw = true;
@@ -823,7 +824,8 @@ window.smartTftCarousel = (() => {
           DecisionPlanner.carouselRevision = (DecisionPlanner.carouselRevision ?? 0) + 1;
         }
         redraw = applyReadings(next) || redraw;
-        if (next.pin && Academy.live && next.inputs.catalogRevision === revision && !pendingSelection && version === pinVersion) {
+        if (next.pin && Academy.live && next.inputs.catalogRevision === revision && (lock || !pendingSelection && version === pinVersion)) {
+          if (lock && pendingSelection) selectPin(null);
           redraw = applyPin(next.pin) || redraw;
         }
         if (redraw) draw();
