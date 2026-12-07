@@ -98,6 +98,7 @@ window.smartTftCarousel = (() => {
     let autoAugments = {};
     let savedPlan = "";
     let posting = false;
+    let resetting = false;
     let pinVersion = 0;
     let pendingSelection = view.getState().activeComp && !view.getState().overlayPin ? "manual" : null;
     let heldShop = [];
@@ -202,7 +203,7 @@ window.smartTftCarousel = (() => {
     };
 
     async function syncPlan() {
-      if (posting || match === undefined || !Academy.live) return;
+      if (resetting || posting || match === undefined || !Academy.live) return;
       const plan = makePlan();
       const body = JSON.stringify(plan);
       if (body === savedPlan) return;
@@ -362,9 +363,46 @@ window.smartTftCarousel = (() => {
         after.enteredCompleted = cleanCompleted([...(after.enteredCompleted ?? before.enteredCompleted ?? []), ...differences]);
       }, message);
     });
-    document.addEventListener("carousel-new-game", () => {
-      selectPin("reset");
-      void syncPlan();
+    function clearLocalGame() {
+      captured = {};
+      bag = {};
+      autoAugments = {};
+      heldShop = [];
+      heldCrafts = [];
+      heldPositions = [];
+      positionStage = lastDecisionKey = craftKey = boardKey = lastSnapshot = boardInventory = undefined;
+      boardPriority = [];
+      selectPin(null);
+      view.setState({ queue: [], owned: {}, pins: [], enteredComponents: {} });
+      view.getHistory().length = 0;
+      view.save();
+      dismissedAugmentRound = activeAugmentRound = null;
+      document.querySelectorAll("dialog[open]").forEach(dialog => dialog.close());
+      Object.keys(badgeFields).forEach(field => show("hud-" + field, "?"));
+      for (const id of ["shop-slots", "capture-craftable", "carousel-map", "carousel-pick", "carousel-alternatives"]) put(id, "");
+      ring.hidden = true;
+      show("tempo", "");
+      draw();
+    }
+
+    document.addEventListener("carousel-new-game", async () => {
+      if (resetting) return;
+      resetting = true;
+      const button = document.querySelector('[data-action="reset"]');
+      button.disabled = true;
+      try {
+        const response = await fetch("/new-game", {method: "POST", signal: AbortSignal.timeout(3500)});
+        if (!response.ok) throw new Error("Reset failed");
+        match = (await response.json()).match;
+        Academy.live = false;
+        revision = undefined;
+        clearLocalGame();
+      } catch {
+        show("toast", "Couldn’t start a new game. Try again.");
+      } finally {
+        resetting = false;
+        button.disabled = false;
+      }
     });
     el("app").addEventListener("click", event => {
       const id = event.target.closest("[data-use-capture]")?.dataset.useCapture;
@@ -570,25 +608,17 @@ window.smartTftCarousel = (() => {
 
     async function poll() {
       try {
+        if (resetting) return;
         const version = pinVersion;
         const response = await fetch("/state", { signal: AbortSignal.timeout(2000) });
         if (!response.ok) throw new Error("Feed unavailable");
         const next = await response.json();
+        if (resetting || match !== undefined && next.match < match) return;
         lastSnapshot = next;
         let redraw = false;
         if (match !== undefined && match !== next.match) {
-          captured = {};
-          bag = {};
-          autoAugments = {};
-          heldShop = [];
-          heldCrafts = [];
-          heldPositions = [];
-          positionStage = undefined;
-          lastDecisionKey = undefined;
-          selectPin(null);
-          view.setState({ queue: [], owned: {}, pins: [], enteredComponents: {} });
-          view.getHistory().length = 0;
-          view.save();
+          match = next.match;
+          clearLocalGame();
           redraw = true;
         }
         if (next.inputs.catalogRevision && (!Academy.live || next.inputs.catalogRevision !== revision)) {

@@ -5,7 +5,7 @@ from collections import deque
 from dataclasses import dataclass
 import subprocess
 import sys
-from threading import Condition, Event, Thread
+from threading import Condition, Event, Lock, Thread
 from time import perf_counter
 from typing import BinaryIO
 
@@ -70,6 +70,8 @@ class CaptureWorker:
         self.fixture = fixture
         self.stop = Event()
         self.thread = Thread(target=self.run, daemon=True)
+        self._thread_lock = Lock()
+        self._match = None
         self.last_layout: Layout | None = None
         self.academy_overlay: AcademyOverlayReader | None = None
         self.offer_reader: OfferReader | None = None
@@ -83,6 +85,12 @@ class CaptureWorker:
         self.offer_layout: tuple[tuple[int, int], Layout] | None = None
         self.match_stage: str | None = None
         self.match_stage_at: float | None = None
+
+    def restart(self) -> None:
+        with self._thread_lock:
+            if not self.thread.is_alive() and not self.stop.is_set() and sys.platform == "win32" and self.fixture is None:
+                self.thread = Thread(target=self.run, daemon=True)
+                self.thread.start()
 
     def run(self) -> None:
         reader = None
@@ -142,6 +150,28 @@ class CaptureWorker:
         return True
 
     def analyze(self, reader: HudReader, confirmed: ConfirmReadings, image: Image.Image, timestamp: float) -> None:
+        match, reset_at = self.feed.match_marker()
+        if reset_at is not None and timestamp < reset_at:
+            return
+        if self._match is not None and match != self._match:
+            confirmed.reset()
+            self.ring_mode = self.last_layout = self.offer_stage = self.offer_layout = None
+            self.match_stage = self.match_stage_at = None
+            if self.carousel_reader:
+                self.carousel_reader.reset()
+            if self.board_reader:
+                self.board_reader = BoardItemReader()
+            if self.item_reader:
+                self.item_reader = ItemBenchReader()
+            if self.held_reader:
+                self.held_reader.reset()
+            if isinstance(reader, HudReader):
+                reader.frame_size = None
+                if self.shop_reader:
+                    self.shop_reader = ShopReader(reader.ocr, reader.pool)
+                if self.academy_overlay:
+                    self.academy_overlay = AcademyOverlayReader(reader.ocr)
+        self._match = match
         if self.analyze_ring(reader, image, timestamp):
             return
         if self.ring_mode:
@@ -290,7 +320,7 @@ class CaptureWorker:
                             if status not in ("picking", "capturing"):
                                 break
                             continue
-                        self.feed.frame_received(packet[0].size)
+                        self.feed.frame_received(packet[0].size, packet[1])
                         with ready:
                             if pending:
                                 self.feed.frame_skipped("Newer frame arrived while OCR was busy")
