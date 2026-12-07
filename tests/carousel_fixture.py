@@ -7,6 +7,12 @@ from test_augments import source_fixture
 
 FIXTURES = Path(__file__).with_name("fixtures")
 PARITY = json.loads((FIXTURES / "carousel_parity.json").read_text(encoding="utf-8"))
+# Include 2-1 for the incident replay. Live data still controls offer eligibility.
+CYBERNETIC_IMPLANTS = {
+    "apiName": "DA_CyberneticImplants_Gold", "name": "Cybernetic Implants", "set": 19,
+    "description": "Your champions holding an item gain 100 Health and 15% Attack Damage. Gain a B.F. Sword.",
+    "stages": ["2-1", "3-2", "4-2"], "tier": 2,
+}
 
 
 def carousel_source(game_set=18):

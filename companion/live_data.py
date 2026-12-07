@@ -67,6 +67,7 @@ class Comp:
     component_priorities: tuple[str, ...] = ()
     carry: str | None = None
     alt_builds: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    damage_type: str | None = None
 
 
 @dataclass(frozen=True)
@@ -221,7 +222,18 @@ def item_order(guide: dict, items: tuple[Item, ...]) -> tuple[str, ...]:
     return tuple(item for item, _ in guide_targets(guide, items))
 
 
-def comp_from_guide(guide: dict, items: tuple[Item, ...]) -> Comp:
+def carry_damage_type(carry: str | None, units: list[dict], roles: dict[str, str]) -> str | None:
+    """Use the guide's main champion and other itemized damage carries."""
+    relevant = {unit.get("apiName") for unit in units if len(unit.get("items") or ()) >= 2
+                and not roles.get(unit.get("apiName"), "").endswith(" tank")}
+    if carry:
+        relevant.add(carry)
+    damage_by_role = {"magic": "AP", "attack": "AD"}
+    damage = {damage_by_role.get(roles.get(ident, "").partition(" ")[0]) for ident in relevant}
+    return next(iter(damage)) if len(damage) == 1 else None
+
+
+def comp_from_guide(guide: dict, items: tuple[Item, ...], roles: dict[str, str]) -> Comp:
     units = guide["finalComp"]
     final = frozenset(u["apiName"] for u in units if isinstance(u.get("apiName"), str))
     carry = (guide.get("mainChampion") or {}).get("apiName")
@@ -260,7 +272,8 @@ def comp_from_guide(guide: dict, items: tuple[Item, ...]) -> Comp:
                 frozenset(u["apiName"] for u in guide.get("earlyComp") or () if isinstance(u.get("apiName"), str)),
                 gate, frozenset(primary), frozenset(flex - primary), tuple(holder for _, holder in targets), preferences,
                 carry, tuple((row["apiName"], tuple(ident for ident in row.get("items") or () if ident in by_id))
-                             for row in guide.get("altBuilds") or () if row.get("apiName") in final))
+                             for row in guide.get("altBuilds") or () if row.get("apiName") in final),
+                carry_damage_type(carry, units, roles))
 
 
 def load_catalog(fetch=get_json) -> Catalog:
@@ -306,8 +319,10 @@ def load_catalog(fetch=get_json) -> Catalog:
         for a in assets if augment_id(a) and isinstance(a.get("name"), str) and a["name"].strip()
         and a.get("tier") in (1, 2, 3)
     )
+    roles = {c["apiName"]: c["role"].strip().casefold() for c in unit_assets
+             if not c.get("disabled") and isinstance(c.get("apiName"), str) and isinstance(c.get("role"), str)}
     comps = tuple(
-        comp_from_guide(g, items)
+        comp_from_guide(g, items, roles)
         for g in guides if g.get("id") and g.get("title") and g.get("tier") in COMP_TIERS
     )
     champions = tuple(dict.fromkeys(
