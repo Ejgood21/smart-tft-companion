@@ -235,12 +235,14 @@ window.smartTftCarousel = (() => {
       const completed = el("completed");
       const entered = enteredCompleted(state);
       const manual = completedCounts(state);
+      let total = Object.values(manual).reduce((sum, count) => sum + count, 0);
       completed.querySelectorAll(".observed-board-item").forEach(row => row.remove());
       const cards = [];
       for (const [place, counts] of [["on board", boardInventory?.displayBoardItems], ["on bench", boardInventory?.displayBenchItems]]) {
         for (const [api, count] of Object.entries(counts ?? {})) {
           const item = api.startsWith("DA_Component_") ? short(api) : Academy.itemMap.get(api);
           if (!item || !byId[item] || entered.has(item) || Object.hasOwn(state.enteredComponents ?? {}, item)) continue;
+          if (!api.startsWith("DA_Component_")) total += count;
           const name = byId[item].name;
           cards.push(`<div class="completeitem observed-board-item" title="${esc(name)} ${place}" aria-label="${esc(name)} ×${count} ${place}">
             ${icon(item)}<small>×${count} ${place}</small></div>`);
@@ -257,6 +259,7 @@ window.smartTftCarousel = (() => {
         completed.insertAdjacentHTML("beforeend", cards.join(""));
         el("completed-strip").hidden = false;
       }
+      show("completed-total", total);
     }
 
     const originalRender = view.getRender();
@@ -319,9 +322,7 @@ window.smartTftCarousel = (() => {
       let changed = false;
       const state = view.getState();
       if (data.itemBench.fresh) {
-        const next = Object.fromEntries(data.itemBench.components.map(row => [short(row.id), row.count]));
-        if (data.itemBench.status === "partial") Object.assign(captured, next);
-        else captured = next;
+        captured = Object.fromEntries(data.itemBench.components.map(row => [short(row.id), row.count]));
         changed = mergeBank();
       }
       const nextBag = Object.fromEntries(Object.entries(data.inputs.carouselBag).map(([id, value]) => [short(id), value]));
@@ -418,7 +419,7 @@ window.smartTftCarousel = (() => {
       // Held counts keep the Component rail stable without promoting an unread
       // slot into a new live craft or carousel call.
       const owned = { ...read, ...entered };
-      const ready = current && Academy.currentGuide(state) && evidence;
+      const ready = current && Academy.currentGuide(state) && data.inventory.fresh;
       if (ready) {
         const next = JSON.stringify([state.queue, owned, data.boardItems?.fresh, data.inventory?.suggestions]);
         if (next !== craftKey) {
