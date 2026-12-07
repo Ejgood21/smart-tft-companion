@@ -2202,21 +2202,22 @@ LootTracker.ensure(state);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const icon=(id,cls='')=>`<img class="icon ${cls}" src="${byId[id].icon}" alt="" width="38" height="38">`;
 const btn=(action,id,label,text,cls='',disabled=false)=>`<button data-action="${action}" data-id="${id}" data-focus="${action}-${id}" aria-label="${esc(label)}" title="${esc(label)}" class="${cls}" ${disabled?'disabled':''}>${text}</button>`;
-document.getElementById('app').innerHTML=`<header class="topbar"><div class="brand"><span id="pinned-comp-icon" hidden></span><svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M16 2 29 9v14l-13 7L3 23V9Z" stroke="currentColor" stroke-width="1.8"/><path d="m16 8 7 4v8l-7 4-7-4v-8Z" stroke="currentColor" stroke-width="1.8"/></svg><div><h1 id="app-title">Carousel</h1><div id="comp-fit" hidden></div><small>Ctrl + V anywhere to import</small></div></div><div class="topright"></div></header><main class="wrap"><div class="pagehead"><div class="actions"><button data-action="undo" id="undo" class="quiet" disabled>↶ Undo</button><button data-action="reset" class="quiet">New game</button></div></div><div id="storage-warning"></div><div class="climb-layout"><div class="climb-plan"><div id="next-build" hidden></div><div class="workspace"><section class="centercol" aria-labelledby="queue-title"><div class="queuehead"><div><h2 id="queue-title">Build Queue</h2></div></div><div id="queue"></div><div id="completed"></div></section><aside class="rightcol panel shopping" aria-labelledby="shopping-title"><div class="panelhead"><h2 id="shopping-title">Carousel priorities</h2></div><p class="shoppingintro">The components your builds still need.</p><div id="shopping" class="shoppinglist"></div><div class="shoppingfoot">★ Pin within planned needs or alternatives.</div></aside></div></div></div><section class="bench panel" aria-labelledby="game-decisions-title"><div class="panelhead"><h2 id="game-decisions-title">Game decisions</h2></div></section><footer class="footer"><span id="saved">Saved in this browser</span><span>Bundled recipes · Patch ${esc(DATA.patch)} · verified ${esc(DATA.curatedAt)} · <a href="https://tftacademy.com/api/assets/items?set=${DATA.set}" target="_blank" rel="noopener">${esc(DATA.source)}</a><span id="recipe-freshness"> · may be stale</span></span></footer></main><div class="toast" id="toast" role="status" aria-live="polite"></div>`;
+document.getElementById('app').innerHTML=`<header class="topbar"><div class="brand"><span id="pinned-comp-icon" hidden></span><svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M16 2 29 9v14l-13 7L3 23V9Z" stroke="currentColor" stroke-width="1.8"/><path d="m16 8 7 4v8l-7 4-7-4v-8Z" stroke="currentColor" stroke-width="1.8"/></svg><div><h1 id="app-title">Carousel</h1><div id="comp-fit" hidden></div><small>Ctrl + V anywhere to import</small></div></div><div class="topright"></div></header><main class="wrap"><div class="pagehead"><div class="actions"><button data-action="undo" id="undo" class="quiet" disabled>↶ Undo</button><button data-action="reset" class="quiet">New game</button></div></div><div id="storage-warning"></div><div class="climb-layout"><div class="climb-plan"><section id="owned-items-strip" aria-labelledby="owned-items-title"><h2 id="owned-items-title">Owned items</h2><div id="owned-items"></div></section><div class="workspace"><section class="centercol" aria-labelledby="queue-title"><div class="queuehead"><div><h2 id="queue-title">Build Queue</h2></div></div><div id="queue"></div><div id="completed"></div></section><aside class="rightcol panel shopping" aria-labelledby="shopping-title"><div class="panelhead"><h2 id="shopping-title">Carousel priorities</h2><div id="next-item-badge" hidden></div></div><p class="shoppingintro">The components your builds still need.</p><div id="shopping" class="shoppinglist"></div><div class="shoppingfoot">★ Pin within planned needs or alternatives.</div></aside></div></div></div><section class="bench panel" aria-labelledby="game-decisions-title"><div class="panelhead"><h2 id="game-decisions-title">Game decisions</h2></div></section><footer class="footer"><span id="saved">Saved in this browser</span><span>Bundled recipes · Patch ${esc(DATA.patch)} · verified ${esc(DATA.curatedAt)} · <a href="https://tftacademy.com/api/assets/items?set=${DATA.set}" target="_blank" rel="noopener">${esc(DATA.source)}</a><span id="recipe-freshness"> · may be stale</span></span></footer></main><div class="toast" id="toast" role="status" aria-live="polite"></div>`;
+let displayPlan=plan=>plan;
 function render(){
  const focus=document.activeElement?.dataset.focus;
  QueueOrder.ensure(state);
- const a=Tracker.allocate(state,DATA.items),done=state.queue.filter(q=>q.done);
- const next=a.rows[0],nextBuild=document.getElementById('next-build');
- nextBuild.hidden=!state.activeComp;
+ const a=Tracker.allocate(displayPlan(state),DATA.items),done=state.queue.filter(q=>q.done);
+ const next=a.rows[0],badge=document.getElementById('next-item-badge');
+ badge.hidden=!state.activeComp;
+ let badgeText='<strong>Queue complete</strong>';
  if(next){
    const item=byId[next.item],covered=next.slots.filter(slot=>slot.have).length;
-   const status=item.special?'Record when received':covered===next.slots.length?'Ready to make':covered+' / '+next.slots.length+' components';
-   nextBuild.innerHTML=`<span class="next-build-label">Next item</span>${icon(item.id)}<div class="next-build-target"><strong>${esc(item.name)}</strong>${next.champion?`<span>For ${next.earlyChampion&&next.earlyChampion!==next.champion?esc(next.earlyChampion)+' → ':''}${esc(next.champion)}</span>`:''}</div><span class="next-build-status">${status}</span>`;
- }else{
-   nextBuild.innerHTML='<span class="next-build-label">Next item</span><strong>Queue complete</strong>';
+   const status=item.special?'Planned':covered===next.slots.length?'Ready to make':covered+' / '+next.slots.length+' components';
+   badgeText=`${icon(item.id)}<strong>Next: ${esc(item.name)}</strong><small>${status}</small>`;
  }
- document.getElementById('queue').innerHTML=a.rows.map((q,n)=>{const i=byId[q.item],ready=i.recipe.length===2&&q.slots.every(c=>c.have);return `<article class="qcard" data-queue-uid="${q.uid}" aria-label="${esc(i.name)} · ${esc(q.champion||'Unassigned')}"><div class="qtop"><button class="queue-grip" aria-label="Reorder ${esc(i.name)}" aria-describedby="queue-drag-help" aria-pressed="false" data-focus="drag-${q.uid}">⠿</button>${icon(i.id)}<div class="itemtitle"><h3>${esc(i.name)}</h3>${q.champion?`<small class="item-owner">For ${q.earlyChampion&&q.earlyChampion!==q.champion?`${IconUI.championLabel(q.earlyChampion)} → `:''}${IconUI.championLabel(q.champion)}</small>`:'<small class="item-owner">Unassigned</small>'}</div><div class="recipe">${q.slots.map((c,idx)=>`${idx?'<span class="plus">+</span>':''}${c.have?`<span class="componentpill have" title="${esc(byId[c.id].name)} reserved for this item">${icon(c.id)}<span aria-hidden="true">✓</span></span>`:`<span class="componentpill" title="Needs ${esc(byId[c.id].name)}">${icon(c.id)}</span>`}`).join('')}</div>${btn('remove',q.uid,`Remove ${i.name}`,'×','remove')}</div><div class="qbottom"></div></article>`;}).join('')||`<div class="empty"><div class="emptyicon" aria-hidden="true">${done.length?'✓':'+'}</div><h3>${done.length?'Every build, checked off.':'No items queued yet'}</h3><p>${done.length?'Your completed items are tracked above.':'Choose a comp in Explore builds or paste an Academy team code.'}</p></div>`;
+ if(badge.innerHTML!==badgeText)badge.innerHTML=badgeText;
+ document.getElementById('queue').innerHTML=a.rows.map((q,n)=>{const i=byId[q.item],ready=i.recipe.length===2&&q.slots.every(c=>c.have);return `<article class="qcard" data-queue-uid="${q.uid}" aria-label="${esc(i.name)} · ${esc(q.champion||'Unassigned')}"><div class="qtop"><button class="queue-grip" aria-label="Reorder ${esc(i.name)}" aria-describedby="queue-drag-help" aria-pressed="false" data-focus="drag-${q.uid}">⠿</button>${icon(i.id)}<div class="itemtitle"><h3>${esc(i.name)}</h3>${q.champion?`<small class="item-owner">For ${q.earlyChampion&&q.earlyChampion!==q.champion?`${IconUI.championLabel(q.earlyChampion)} → `:''}${IconUI.championLabel(q.champion)}</small>`:'<small class="item-owner">Unassigned</small>'}</div><div class="recipe">${q.slots.map((c,idx)=>`${idx?'<span class="plus">+</span>':''}${c.have?`<span class="componentpill have" title="${esc(byId[c.id].name)} reserved for this item">${icon(c.id)}<span aria-hidden="true">✓</span></span>`:`<span class="componentpill" title="Needs ${esc(byId[c.id].name)}">${icon(c.id)}</span>`}`).join('')}</div>${btn('remove',q.uid,`Remove ${i.name}`,'×','remove')}</div><div class="qbottom"></div></article>`;}).join('')||(state.activeComp?'':`<div class="empty"><div class="emptyicon" aria-hidden="true">${done.length?'✓':'+'}</div><h3>${done.length?'Every build, checked off.':'No items queued yet'}</h3><p>${done.length?'Your completed items are tracked above.':'Choose a comp in Explore builds or paste an Academy team code.'}</p></div>`);
  document.getElementById('completed').innerHTML=done.map(q=>`<div class="completeitem" role="listitem" title="${esc(byId[q.item].name)}${q.champion?' · '+esc(q.champion):''}" aria-label="${esc(byId[q.item].name)}${q.champion?' for '+esc(q.champion):''}">${icon(q.item)}${btn('restore',q.uid,`Restore ${byId[q.item].name}${q.champion?' for '+q.champion:''} to queue and return its tracked ingredients`,'Restore','quiet')}</div>`).join('');
  const needs=Object.entries(a.needs).sort(([x,v],[y,w])=>(Number(state.pins.includes(y))-Number(state.pins.includes(x)))||v.rank-w.rank||Academy.componentPreference(state,x)-Academy.componentPreference(state,y)||w.count-v.count||LootTracker.compare(state,x,y)||componentOrder.indexOf(x)-componentOrder.indexOf(y));
  document.getElementById('shopping').innerHTML=needs.map(([id,n])=>`<div class="need ${state.pins.includes(id)?'pinned':''}"><div class="needtop">${icon(id)}<div class="needname">${esc(byId[id].name)}<small title="${esc(n.items.join(', '))}">For ${esc(n.items[0])}${n.items.length>1?` +${n.items.length-1}`:''}</small></div><span class="needed" aria-label="${n.count} needed">×${n.count}</span></div><div class="needactions"><button class="pin ${state.pins.includes(id)?'active':''}" data-action="pin" data-id="${id}" data-focus="pin-${id}" aria-label="Prioritize ${esc(byId[id].name)}" aria-pressed="${state.pins.includes(id)}">${state.pins.includes(id)?'★':'☆'}</button></div></div>`).join('')||`<div class="shopempty" style="grid-column:1/-1"><b>${a.rows.some(q=>byId[q.item].special)?'No components left to chase.':a.rows.length?'You have the ingredients.':done.length?'All planned items made.':'Your shopping list starts here.'}</b>${a.rows.length?'Check off your items as you make them.':'Add a build to see which components to collect.'}</div>`;
@@ -2970,11 +2971,11 @@ const DecisionUI = (()=>{
   const intent=document.createElement('div');intent.id='reference-intents';intent.className='reference-owned';document.getElementById('reference-owned').after(intent);
   document.querySelector('.shoppingintro').textContent='×N = still missing from your queue, after your bench. Planned needs first.';
   document.querySelector('.shoppingfoot').textContent='★ Pin within planned needs or alternatives.';
-  function signature(){
-    const names=[...new Set([...state.queue.map(q=>q.champion),...Academy.snapshot.guides.map(g=>Academy.snapshot.champions.find(c=>c.apiName===g.mainChampion?.apiName)?.name)].filter(Boolean))];
-    return JSON.stringify(state)+'|'+Academy.revision+'|'+Academy.live+'|'+Academy.snapshot.sourceUpdated+'|'+names.map(n=>{const d=MetaBuilds.dataFor({champion:n});return (d?.updated||0)+':'+(d?.fetchedAt||0);}).join(',');
+  function signature(plan){
+    const names=[...new Set([...plan.queue.map(q=>q.champion),...Academy.snapshot.guides.map(g=>Academy.snapshot.champions.find(c=>c.apiName===g.mainChampion?.apiName)?.name)].filter(Boolean))];
+    return JSON.stringify(plan)+'|'+Academy.revision+'|'+Academy.live+'|'+Academy.snapshot.sourceUpdated+'|'+names.map(n=>{const d=MetaBuilds.dataFor({champion:n});return (d?.updated||0)+':'+(d?.fetchedAt||0);}).join(',');
   }
-  function get(){const key=signature();if(key!==cacheKey){cacheKey=key;const groups=DecisionPlanner.groups(state);current={groups,craft:DecisionPlanner.solve(state,groups),carousel:DecisionPlanner.carousel(state,groups)};}return current;}
+  function get(){const plan=displayPlan(state),key=signature(plan);if(key!==cacheKey){cacheKey=key;const groups=DecisionPlanner.groups(plan);current={groups,craft:DecisionPlanner.solve(plan,groups),carousel:DecisionPlanner.carousel(plan,groups)};}return current;}
   const compactItem=(id)=>`<span class="decision-item" title="${esc(byId[id].name)}" aria-label="${esc(byId[id].name)}">${icon(id)}</span>`;
   function drawPlan(){
     const result=get().craft,crafts=result.actions.flatMap(a=>a.crafts.map(id=>({id,champion:a.choice.champion,source:a.choice.source})));
@@ -3245,7 +3246,7 @@ const AnvilUI=(()=>{
   priority.className = 'augment-priority';
   const workspace = document.querySelector('.workspace');
   const shopping = document.querySelector('.shopping');
-  document.getElementById('next-build').after(panel, priority);
+  document.getElementById('owned-items-strip').after(panel, priority);
 
   function draw() {
     const openers = OpenerGuidance.forPlan(state);
@@ -3441,8 +3442,11 @@ const AnvilUI=(()=>{
   }
   function finish(commit){
     if(!drag)return;const {uid,active}=drag,ids=cards().map(c=>c.dataset.queueUid);stop();
-    const current=QueueOrder.pending(state).map(q=>q.uid);
-    if(commit&&active&&ids.length===current.length&&ids.some((id,n)=>id!==current[n]))mutate(()=>QueueOrder.apply(state,ids),'Queue reordered.');else render();
+    const current=QueueOrder.pending(displayPlan(state)).map(q=>q.uid);
+    const visible=new Set(current);
+    let index=0;
+    const ordered=QueueOrder.pending(state).map(q=>visible.has(q.uid)?ids[index++]:q.uid);
+    if(commit&&active&&ids.length===current.length&&ids.some((id,n)=>id!==current[n]))mutate(()=>QueueOrder.apply(state,ordered),'Queue reordered.');else render();
     cardFor(uid)?.querySelector('.queue-grip')?.focus({preventScroll:true});announce(commit&&active?'Queue order saved.':'Reorder cancelled.');
   }
   reset.addEventListener('click',()=>mutate(()=>QueueOrder.reset(state),'Recommended order restored.'));
@@ -3481,6 +3485,7 @@ const AnvilUI=(()=>{
     Academy, DATA, byId, CompFinder, DecisionPlanner, AugmentAdvisor, Tracker, LootTracker, componentOrder,
     getState: () => state, setState: value => { state = value; },
     render: () => render(), getRender: () => render, setRender: method => { render = method; },
+    setDisplayPlan: method => { displayPlan=method; },
     save: () => save(), getMutate: () => mutate, setMutate: method => { mutate = method; },
     getHistory: () => history, esc,
   });

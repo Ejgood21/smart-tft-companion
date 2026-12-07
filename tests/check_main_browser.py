@@ -28,7 +28,7 @@ def main():
     data["/api/assets/augments"]["augments"].append(CYBERNETIC_IMPLANTS)
     fast, reroll = data["/api/tierlist/comps"]["guides"]
     fast.update(sticker=2, mainItem={"apiName": "DA_KDA19_Emblem"}, augments=[{"apiName": implants}])
-    reroll.update(sticker=10, mainAugment={"apiName": implants}, style="1-Cost Reroll")
+    reroll.update(sticker=10, mainAugment={"apiName": implants}, augments=[{"apiName": "trade"}], style="1-Cost Reroll")
     reroll["mainChampion"]["cost"] = 1
     data["/api/tierlist/augments"] = {"augments_tierlists": [
         {"set": 19, "stage": "2-1", "augmenttier": 3, "tier": {"B": ["gold"], "A": ["combat"], "C": ["reserve"]}},
@@ -52,7 +52,10 @@ def main():
             tray.append(("DA_JeweledGauntlet", 1))
         bench = BenchReading(live.patch, tuple(tray), .98, flags.get("unread", 0)) if not flags.get("hiddenBench") else None
         draft = CarouselReading(live.patch, stage, (Candidate(GLOVES, None, .58, .43),)) if stage == "2-4" else None
-        board = BoardReading(live.patch, (("DA_JeweledGauntlet", 2), (ROD, 1)), .98, 1) if flags.get("board") else None
+        equipped = [("DA_JeweledGauntlet", 2), (ROD, 1)]
+        if flags.get("crafted"):
+            equipped.append(("DA_RabadonsDeathcap", 1))
+        board = BoardReading(live.patch, tuple(equipped), .98, 1) if flags.get("board") else None
         overlay = next((comp for comp in live.comps if comp.id == flags.get("overlay")), None)
         feed.update(hud, perf_counter(), offer=offer, shop=shop, bench=bench, carousel=draft, board=board,
                     academy_pin=(live, overlay) if overlay else None)
@@ -68,8 +71,9 @@ def main():
         server_thread.start()
         frames.start()
         chromium = Path("/usr/bin/chromium")
-        browser = playwright.chromium.launch(executable_path=str(chromium) if chromium.is_file() else None,
-                                             args=["--no-sandbox"])
+        bundled = Path(playwright.chromium.executable_path).is_file()
+        executable = str(chromium) if not bundled and chromium.is_file() else None
+        browser = playwright.chromium.launch(executable_path=executable, args=["--no-sandbox"])
         try:
             page = browser.new_page(viewport={"width": 1360, "height": 1050})
             errors = []
@@ -146,7 +150,15 @@ def main():
             expect(page.locator("#app-title")).to_have_text("High Tower Fast 9")
 
             rod = page.locator('#owned-items [data-item="DA_Component_NeedlesslyLargeRod"]')
-            expect(rod).to_contain_text("×2")
+            expect(rod).to_contain_text("×2 · 2 loose")
+            strip = page.locator("#owned-items-strip")
+            expect(strip).to_be_visible()
+            assert strip.bounding_box()["y"] < page.locator("#shopping-title").bounding_box()["y"]
+            assert strip.bounding_box()["y"] < page.locator("#queue-title").bounding_box()["y"]
+            expect(page.locator("#next-build")).to_have_count(0)
+            badge = page.locator(".shopping .panelhead #next-item-badge")
+            expect(badge).to_contain_text("Next: Rabadon's Deathcap")
+            assert badge.bounding_box()["height"] < 40
             expect(page.locator("#component-rail, #bench, #receive-open, #receive-dialog, [data-action='gain']")).to_have_count(0)
             expect(page.locator("#capture-craftable")).to_contain_text("Rabadon's Deathcap")
 
@@ -226,6 +238,13 @@ def main():
             expect(bench_count).to_be_visible()
             expect(page.locator("#completed-total")).to_have_text("3")
             expect(rod).to_contain_text("×2 · 1 equipped")
+            expect(page.locator("#queue .qcard", has_text="Jeweled Gauntlet")).to_have_count(0)
+            flags["crafted"] = True
+            observe()
+            selected[0] = feed.read()
+            expect(page.locator("#owned-items [data-item='DA_RabadonsDeathcap']")).to_contain_text("×1 · 1 equipped")
+            expect(badge).to_have_text("Queue complete")
+            expect(page.locator("#queue .qcard")).to_have_count(0)
             flags["board"] = False
             flags["hiddenBench"] = True
             observe()
@@ -256,10 +275,28 @@ def main():
             flags["offers"] = (None, "trade", "gold")
             observe()
             selected[0] = feed.read()
-            expect(page.locator("#capture-augments [data-call='take']")).to_have_count(0)
             expect(page.locator("#capture-augments .held-offer h4")).to_contain_text("Level Up!")
-            expect(page.get_by_text("Don’t take this one", exact=True)).to_have_count(0)
-            expect(page.locator("#captured-augment-verdict")).to_have_text("Hold off until the offers are clear")
+            expect(page.locator("#capture-augments article").first).to_contain_text("Couldn’t read this one")
+            expect(page.locator("#captured-augment-verdict")).not_to_be_empty()
+            expect(page.locator("#augment-recommendation-basis")).to_contain_text("No comp selected")
+
+            flags["offers"] = ("level", "trade", "gold")
+            observe()
+            selected[0] = feed.read()
+            expect(page.locator("#captured-augment-verdict")).to_have_text("Take Level Up!")
+            old_popup = selected[0]["augment"]["popup"]
+            assert feed.set_comp("loop")
+            new_plan = feed.read()
+            selected[0] = {**new_plan, "augment": {**new_plan["augment"], "popup": old_popup}}
+            expect(page.locator("#app-title")).to_have_text("Moon Reroll")
+            expect(dialog).to_be_visible()
+            expect(page.locator("#augment-recommendation-basis")).to_be_visible()
+            general = old_popup["generalVerdict"]
+            assert general["action"] == "take", general
+            expect(page.locator("#captured-augment-verdict")).to_have_text("Take " + general["name"])
+            selected[0] = new_plan
+            expect(page.locator("#augment-recommendation-basis")).to_be_hidden()
+            expect(page.locator("#captured-augment-verdict")).to_have_text("Take Trade Sector")
             page.get_by_role("button", name="Close captured augment choices").click()
             page.goto(base + "/status")
             expect(page.locator("summary", has_text="Capture and OCR diagnostics")).to_be_visible()
@@ -314,7 +351,7 @@ def main():
             expect(title).to_have_text("Moon Reroll")
             assert feed.read()["pin"] == {"id": "loop", "source": "overlay"}
             assert not errors, errors
-            print("19.1b, team codes, overrides, expiry, carousel, equipped counts, damage-fit veto, and Academy pin changes passed")
+            print("19.1b, team codes, carousel, equipped queue, owned strip, and augment pin changes passed")
         finally:
             stop.set()
             frames.join()

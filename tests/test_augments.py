@@ -291,6 +291,27 @@ class AugmentTests(unittest.TestCase):
             feed.update(closing, 104)
             self.assertEqual(feed.read()["augment"]["popup"], {"open": False})
 
+    def test_open_popup_rescores_expired_offers_after_comp_change(self):
+        source = LiveCatalog(catalog_fixture)
+        source.refresh()
+        catalog, _ = source.read()
+        feed = Feed(source)
+        feed.set_capture("fixture")
+        self.assertTrue(feed.set_comp("fast"))
+        hud = dict.fromkeys(FIELDS, Reading())
+        offer = OfferReading("2-1", catalog.patch, ("trade", "level", "gold"))
+        with patch("companion.service.perf_counter", return_value=100.2):
+            feed.update(hud, 100, offer=offer)
+            self.assertEqual(feed.read()["augment"]["popup"]["verdict"], {"action": "take", "name": "Level Up!"})
+        self.assertTrue(feed.set_comp("reroll"))
+        with patch("companion.service.perf_counter", return_value=104):
+            changed = feed.read()["augment"]["popup"]
+        self.assertTrue(changed["open"])
+        self.assertFalse(changed["fresh"])
+        self.assertEqual(changed["selectedComp"], "reroll")
+        self.assertEqual(changed["verdict"], {"action": "take", "name": "Trade Sector"})
+        self.assertEqual(changed["generalVerdict"], {"action": "take", "name": "Trade Sector"})
+
     def test_fuzzy_competitor_veto_survives_alternate_ocr_profile(self):
         from companion.hud import Word
 

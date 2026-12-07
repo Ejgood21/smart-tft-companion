@@ -24,10 +24,36 @@
 .hud-badge[data-field="xp"] { --badge-color: #9de3c2; }
 #paste-comp { white-space: nowrap; }
 .climb-layout { grid-template-columns: minmax(0, 1fr); }
-#owned-items { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12px; }
-.owned-item { display: inline-flex; align-items: center; gap: 6px; }
+#owned-items-strip {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin-bottom: 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+#owned-items-title { margin: 0; font-size: 13px; white-space: nowrap; }
+#owned-items { display: flex; flex: 1; min-width: 0; flex-wrap: wrap; gap: 5px 12px; font-size: 12px; }
+.owned-item { display: inline-flex; align-items: center; gap: 5px; }
 .owned-item small { color: var(--muted); }
-.owned-item .icon { width: 24px; height: 24px; }
+.owned-item .icon { width: 18px; height: 18px; }
+#next-item-badge {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 3px 7px;
+  border: 1px solid #655637;
+  border-radius: 5px;
+  color: #f2d384;
+  font-size: 12px;
+}
+#next-item-badge .icon { width: 17px; height: 17px; }
+#next-item-badge small { color: #c9bdab; }
+.shopping .panelhead { flex-wrap: wrap; }
 .capture-decisions { padding: 10px 12px; }
 .capture-decisions h3 { font-size: 13px; margin: 0 0 4px; }
 .capture-decisions section + section { margin-top: 8px; }

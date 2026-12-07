@@ -265,15 +265,33 @@ window.smartTftCarousel = (() => {
     }
 
     function drawOwnership() {
-      const rows = (boardInventory?.itemTotals ?? []).flatMap(row => {
+      const names = new Map(Academy.snapshot.items.map(item => [item.apiName, item.name]));
+      const rows = (boardInventory?.itemTotals ?? []).map(row => {
         const item = row.id.startsWith("DA_Component_") ? short(row.id) : Academy.itemMap.get(row.id);
-        if (!byId[item]) return [];
-        const name = esc(byId[item].name);
-        return [`<span class="owned-item" data-item="${esc(row.id)}">${icon(item)}
-          <span>${name} ×${row.count}${row.equipped ? ` <small>· ${row.equipped} equipped</small>` : ""}</span></span>`];
+        const name = byId[item]?.name ?? names.get(row.id) ?? "Unknown item";
+        const locations = [
+          row.loose && `${row.loose} loose`,
+          row.equipped && `${row.equipped} equipped`,
+          row.unresolved && `${row.unresolved} location unknown`,
+        ].filter(Boolean);
+        return `<span class="owned-item" data-item="${esc(row.id)}">${icon(item)}
+          <span>${esc(name)} ×${row.count}${locations.length ? ` <small>· ${locations.join(" · ")}</small>` : ""}</span></span>`;
       });
       put("owned-items", rows.join("") || "<small>No items yet</small>");
     }
+
+    view.setDisplayPlan(state => {
+      const counts = new Map();
+      for (const {item} of observedCompleted(state)) counts.set(item, (counts.get(item) ?? 0) + 1);
+      if (!counts.size) return state;
+      const queue = state.queue.filter(row => {
+        const available = counts.get(row.item) ?? 0;
+        if (row.done || !available) return true;
+        counts.set(row.item, available - 1);
+        return false;
+      });
+      return {...state, queue};
+    });
 
     function drawBoardItems(state) {
       const completed = el("completed");
@@ -309,6 +327,9 @@ window.smartTftCarousel = (() => {
       const state = view.getState();
       drawOwnership();
       drawBoardItems(state);
+      if (lastSnapshot?.augment.popup?.open) {
+        renderAugments(lastSnapshot, Academy.live && lastSnapshot.augment.dataStatus === "live", state);
+      }
       lastDecisionKey = undefined;
       void syncPlan();
     }
@@ -444,19 +465,23 @@ window.smartTftCarousel = (() => {
       if (dismissedAugmentRound === popup.stage) return;
       activeAugmentRound = popup.stage;
       const guide = Academy.currentGuide(state);
-      const advice = current && popup.selectedComp === (guide?.id ?? null);
-      const general = current && !guide && Boolean(popup.generalVerdict);
-      const verdict = general ? popup.generalVerdict : advice ? popup.verdict : {action: "hold"};
+      const matchingComp = current && Boolean(guide) && popup.selectedComp === guide.id;
+      const advice = matchingComp && popup.verdict.action !== "hold";
+      const conflicts = matchingComp && popup.generalVerdict?.action === "take" && popup.offers.some(
+        row => row.name === popup.generalVerdict.name && row.damageMismatch);
+      const general = current && !advice && !conflicts && Boolean(popup.generalVerdict);
+      const verdict = advice ? popup.verdict : general ? popup.generalVerdict : {action: current ? "hold" : "unavailable"};
       augmentDialog.dataset.verdict = verdict.action;
-      const lines = {pass: "Don’t take these for your comp", hold: "Hold off until the offers are clear"};
+      const lines = {pass: "Don’t take these for your comp", hold: "Wait for the remaining offers", unavailable: "Augment advice unavailable"};
       show("captured-augment-verdict", verdict.action === "take" ? "Take " + verdict.name :
         verdict.action === "reroll" ? `Reroll — ${verdict.name} is in the pool` : lines[verdict.action]);
       const basis = el("augment-recommendation-basis");
       const usingAcademy = (popup.generalOffers ?? []).some(row => row.academyTier);
-      basis.hidden = Boolean(guide) || !current;
+      basis.hidden = !general;
       show(basis.id, usingAcademy ? "No comp selected — best by Academy tier and general fit" : "No comp selected — best by general fit");
       put("capture-augments", Array.from({ length: 3 }, (_, slot) => {
-        const row = general && popup.generalOffers[slot]?.name ? popup.generalOffers[slot] : popup.offers[slot];
+        const held = popup.offers[slot];
+        const row = general ? (popup.generalOffers[slot]?.name ? popup.generalOffers[slot] : held) : held;
         const readable = row?.name && !row.held;
         let action = "";
         let label = "";
@@ -474,7 +499,7 @@ window.smartTftCarousel = (() => {
         return `<article class="capture-card${row?.held ? " held-offer" : ""}" data-call="${esc(action)}">
           <h4>${row?.name ? esc(row.name) : "—"}
             <span class="academy-tier offer-tier tier-${esc(row?.tier ?? "c")}" title="${row?.academyTier ? "TFTAcademy tier" : row?.tier ? "Companion fit tier" : "Tier unavailable"}">${esc(row?.tier ?? "?")}</span></h4>
-          ${label ? `<p class="capture-call">${label}</p>` : ""}
+          ${!readable ? "<p>Couldn’t read this one</p>" : label ? `<p class="capture-call">${label}</p>` : ""}
           ${reason ? `<p>${esc(reason)}</p>` : ""}
           ${names ? `<p>${row.damageMismatch || selectedFit ? "Other comps · " : "Fits · "}${names}</p>` : ""}</article>`;
       }).join(""));
@@ -514,7 +539,7 @@ window.smartTftCarousel = (() => {
     function renderDecisions(data) {
       const state = view.getState();
       const current = Academy.live && data.augment.dataStatus === "live";
-      const payload = [current, data.game, data.fields.stage.fresh, data.inputs.hud, data.augment.popup,
+      const payload = [current, state.activeComp?.id, data.game, data.fields.stage.fresh, data.inputs.hud, data.augment.popup,
         data.shop.slots, data.inputs.shop, data.compRecommendation.tempo, data.itemBench.fresh];
       const key = JSON.stringify(payload);
       if (key === lastDecisionKey) return;
@@ -638,7 +663,7 @@ window.smartTftCarousel = (() => {
           const observed = {}, completed = {};
           for (const row of next.inventory.itemTotals ?? []) {
             if (row.id.startsWith("DA_Component_") && row.equipped) observed[row.id] = row.equipped;
-            else if (!row.id.startsWith("DA_Component_")) completed[row.id] = row.loose + row.equipped;
+            else if (!row.id.startsWith("DA_Component_")) completed[row.id] = row.count;
           }
           boardInventory = {...next.inventory, equippedComponents: observed, observedCompleted: completed};
           if (next.inventory.fresh || next.carousel.fresh || !boardPriority.length) boardPriority = next.carousel.priority;
