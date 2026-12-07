@@ -54,6 +54,28 @@
     #item-components strong:last-child { margin-left: auto; }
     #item-suggestions small { display: block; }
     #item-bench h3 { margin: .8rem 0 .35rem; }
+    #comp-rank, #carousel-panel { margin: 1.2rem 0; }
+    #comp-rank h2, #carousel-panel h2 { margin: 0; }
+    #tempo-call { padding: .65rem .8rem; border-left: 3px solid #61718c; background: #1a2334; }
+    #tempo-call[data-action="level"] { border-color: #8ee5b9; }
+    #tempo-call[data-action="roll"] { border-color: #f4c477; }
+    #comp-ranks { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: .55rem; }
+    #comp-ranks article { padding: .65rem; background: #1a2334; border-radius: .4rem; }
+    #comp-ranks small { display: block; margin-top: .15rem; }
+    .tier { display: inline-block; padding: 0 .35em; border-radius: .25rem; background: #45546d; min-width: 1.05em; text-align: center; }
+    .tier[data-tier="S"] { background: #28594c; color: #a6f3ce; }
+    .tier[data-tier="A"] { background: #294d78; color: #b7d7ff; }
+    .tier[data-tier="B"] { background: #655027; color: #ffe4a3; }
+    .tier[data-tier="X"] { background: #584373; color: #e5ceff; }
+    #comp-standing p { margin: .35rem 0; }
+    #carousel-priority { margin: .4rem 0 .75rem; }
+    #carousel-pick { color: #a6f3ce; font-weight: 700; }
+    #carousel-map { position: relative; aspect-ratio: 16 / 7; border: 1px solid #3e506c; border-radius: .5rem; background: #182438; }
+    #carousel-map span { position: absolute; transform: translate(-50%,-50%); display: grid; place-items: center;
+                         border-radius: 50%; width: 1.45rem; height: 1.45rem; background: #45546d; font-size: .8rem; }
+    #carousel-map [data-pick="true"] { background: #8ee5b9; color: #10241c; font-weight: 750; }
+    #carousel-options { display: flex; flex-wrap: wrap; gap: .4rem .85rem; margin-top: .5rem; }
+    #carousel-options [data-pick="true"] { color: #a6f3ce; }
     @media (max-width: 600px) { #augment-offers { grid-template-columns: 1fr; } }
   </style>
 </head>
@@ -61,6 +83,14 @@
   <main>
     <h1>Smart TFT Companion</h1>
     <p id="status" role="status">Connecting to the local feed…</p>
+    <section id="comp-rank" aria-labelledby="comp-rank-title">
+      <h2 id="comp-rank-title">Comp recommendations</h2>
+      <p id="tempo-call"></p>
+      <p id="comp-rank-status"></p>
+      <div id="comp-ranks"></div>
+      <small id="comp-signals" hidden>Unit fit uses visible shop offers.</small>
+      <div id="comp-standing"></div>
+    </section>
     <section aria-labelledby="augment-title">
       <div class="augment-head">
         <h2 id="augment-title">Augment offers</h2>
@@ -93,6 +123,17 @@
         <div id="item-suggestions"></div>
       </div>
     </section>
+    <section id="carousel-panel" aria-labelledby="carousel-title">
+      <div class="shop-head">
+        <h2 id="carousel-title">Carousel</h2>
+        <small id="carousel-comp"></small>
+      </div>
+      <p id="carousel-status"></p>
+      <p id="carousel-pick" hidden></p>
+      <div id="carousel-map" aria-label="Current carousel positions" hidden></div>
+      <div id="carousel-options"></div>
+      <ol id="carousel-priority"></ol>
+    </section>
     <dl>
       <div><dt>Gold</dt><dd id="gold" aria-describedby="gold-detail">—</dd><small id="gold-detail"></small></div>
       <div><dt>HP</dt><dd id="hp" aria-describedby="hp-detail">—</dd><small id="hp-detail"></small></div>
@@ -116,6 +157,8 @@
     let offerCards = "";
     let shopCards = "";
     let itemCards = "";
+    let decisionCards = "";
+    let carouselCards = "";
     let savingComp = false;
     const messages = {
       picking: "Choose your TFT game window in the Windows capture picker.",
@@ -336,6 +379,91 @@
       }));
     }
 
+    function tierBadge(tier) {
+      const badge = document.createElement("span");
+      badge.className = "tier";
+      badge.dataset.tier = tier;
+      badge.textContent = tier;
+      return badge;
+    }
+
+    function renderDecisions(state) {
+      const key = JSON.stringify(state);
+      if (decisionCards === key) return;
+      decisionCards = key;
+      const status = byId("comp-rank-status");
+      status.hidden = state?.status === "ready";
+      status.textContent = state?.status === "waiting" ? "Waiting for confirmed match inputs." : "Comp rankings unavailable until live data is verified.";
+      const tempo = byId("tempo-call");
+      tempo.dataset.action = state?.tempo.action ?? "unavailable";
+      tempo.textContent = state?.tempo.text ?? "Level and roll guidance unavailable.";
+      byId("comp-signals").hidden = state?.status !== "ready";
+      byId("comp-ranks").replaceChildren(...(state?.top ?? []).map(comp => {
+        const card = document.createElement("article");
+        const name = document.createElement("strong");
+        const driver = document.createElement("small");
+        name.textContent = ` ${comp.name}`;
+        driver.textContent = comp.driver;
+        card.append(tierBadge(comp.tier), name, driver);
+        return card;
+      }));
+      const standings = [];
+      if (state?.pinned) {
+        const pin = document.createElement("p");
+        pin.append("Pinned ", tierBadge(state.pinned.tier),
+                   ` ${state.pinned.name} · ${state.pinned.rank ? "rank #" + state.pinned.rank : state.pinned.driver}`);
+        standings.push(pin);
+      }
+      if (state?.alternative) {
+        const other = document.createElement("p");
+        other.append("Best alternative ", tierBadge(state.alternative.tier),
+                     ` ${state.alternative.name} · ${state.alternative.change}`);
+        standings.push(other);
+      }
+      byId("comp-standing").replaceChildren(...standings);
+    }
+
+    function renderCarousel(state) {
+      const key = JSON.stringify(state);
+      if (carouselCards === key) return;
+      carouselCards = key;
+      byId("carousel-comp").textContent = state?.comp ? `${state.comp.name} · ${state.comp.tier}` : "";
+      const priority = state?.priority ?? [];
+      const list = byId("carousel-priority");
+      list.replaceChildren(...priority.filter(row => row.needed === null || row.needed).map(row => {
+        const entry = document.createElement("li");
+        entry.textContent = `${row.name}${row.needed === null ? "" : " ×" + row.needed}${row.finishes.length ? " · " + row.finishes.join(", ") : ""}`;
+        return entry;
+      }));
+      byId("carousel-status").textContent = state?.status === "unavailable" || !state ? "Carousel priority unavailable until live data is verified." :
+        state.priorityBasis === "guide-order" ? "Guide order · component bench unread." :
+        state.status === "unread" ? "Carousel visible. Waiting for readable item badges." :
+        state.status === "active" ? (priority.length ? "Current carousel choices." : "Current choices. Component priority is waiting for a confirmed bench.") :
+        (priority.length ? "Prep for the next carousel." : "Waiting for a comp and a confirmed component bench.");
+      const pick = state?.pick;
+      const choice = byId("carousel-pick");
+      choice.hidden = !pick;
+      choice.textContent = pick ? `Take option ${pick.slot} · ${pick.item}${pick.champion ? " on " + pick.champion : ""}` : "";
+      const candidates = state?.candidates ?? [];
+      const map = byId("carousel-map");
+      map.hidden = !candidates.length;
+      map.replaceChildren(...candidates.map(candidate => {
+        const dot = document.createElement("span");
+        dot.textContent = candidate.slot;
+        dot.title = candidate.item ?? "Unread item";
+        dot.dataset.pick = candidate.slot === pick?.slot;
+        dot.style.left = `${candidate.x * 100}%`;
+        dot.style.top = `${(candidate.y - .18) * 158}%`;
+        return dot;
+      }));
+      byId("carousel-options").replaceChildren(...candidates.map(candidate => {
+        const label = document.createElement("small");
+        label.dataset.pick = candidate.slot === pick?.slot;
+        label.textContent = `${candidate.slot} · ${candidate.item ?? "Unread item"} · ${candidate.champion ?? "Champion unread"}`;
+        return label;
+      }));
+    }
+
     compSelect.addEventListener("change", async () => {
       const id = compSelect.value || null;
       savingComp = true;
@@ -367,6 +495,8 @@
       renderOffers(snapshot?.augment);
       renderShop(snapshot?.shop);
       renderItemBench(snapshot?.itemBench);
+      renderDecisions(snapshot?.compRecommendation);
+      renderCarousel(snapshot?.carousel);
       render(snapshot, diagnostics);
       renderDiagnostics(diagnostics);
       setTimeout(refresh, 400);

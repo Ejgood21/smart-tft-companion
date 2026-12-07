@@ -32,6 +32,8 @@ def main(command):
         assert state["augment"]["offers"] == [], state
         assert state["shop"]["status"] == "unavailable", state
         assert state["itemBench"]["status"] == "unavailable" and state["itemBench"]["suggestions"] == [], state
+        assert state["compRecommendation"]["status"] == "unavailable", state
+        assert state["carousel"]["status"] == "unavailable" and state["carousel"]["pick"] is None, state
         slots = state["shop"]["slots"]
         assert len(slots) == 5 and all(not slot["fresh"] and slot["name"] is None for slot in slots), state
         expected = {"gold": 42, "level": 6, "hp": 86, "stage": "3-2"}
@@ -43,6 +45,7 @@ def main(command):
             assert b"Capture and OCR diagnostics" in page and b"Augment offers" in page
             assert b'id="shop-slots"' in page
             assert b'id="item-bench"' in page
+            assert b'id="comp-rank"' in page and b'id="carousel-panel"' in page
         with urlopen(ADDRESS + "/component-icons/DA_Component_RecurveBow", timeout=2) as response:
             image = response.read()
             assert response.headers.get_content_type() == "image/webp" and image[:4] == b"RIFF" and image[8:12] == b"WEBP"

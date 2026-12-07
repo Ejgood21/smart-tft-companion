@@ -4,7 +4,7 @@ A standalone Windows companion that reads your Teamfight Tactics HUD, augment of
 
 ## Test in a ranked match on Windows
 
-1. On the Slice 6 PR, open the successful **Windows executable** check for the commit you want to test. Download **Smart TFT Companion Windows x64** and unzip it. The executable bundles its OCR engine and icon references.
+1. On the Slice 7 PR, open the successful **Windows executable** check for the commit you want to test. Download **Smart TFT Companion Windows x64** and unzip it. The executable bundles its OCR engine and icon references.
 2. Start a ranked match with the English HUD visible. Keep your usual resolution, window mode, and HUD scale for the first test. Double-click `smart-tft-companion.exe` once the game window is available. In the Windows picker, select the **TFT game window** if it appears. If you select a monitor, keep TFT visible on that monitor and open the status page on another display if possible.
 3. Open the local status page and leave **Planned comp** on **Any comp**. With a full shop visible, compare the five **Shop** cards against the game. A pass means the names and prices match all five slots from left to right and the cards show no buy flags. [Local status page](http://127.0.0.1:8765/)
 4. Select a **Planned comp** and wait for a shop refresh or reroll in TFT. A pass means all five names and prices track the new shop once confirmed. Champions on the selected guide's final lineup show green **BUY** with the guide tier if you have enough gold, or **Unaffordable** if you don't. Other champions show muted **Ignore**. If the app can't confirm current gold, eligible slots show **Gold unread**. If the shop disappears, its reading becomes **Stale** and buy flags clear. A failed live data check leaves the slots unread and buy flags unavailable.
@@ -16,6 +16,12 @@ A standalone Windows companion that reads your Teamfight Tactics HUD, augment of
 1. Keep **Planned comp** on **Any comp** and check **Item bench**. Compare each icon, name, and count against the loose components on the left side of TFT. Duplicate loose components should increase the count. This view should have no craft suggestions.
 2. Choose your **Planned comp**. Open a loot orb, or check just after returning from a carousel pick. A pass means the new component appears after two agreeing reads and the craftable list reflects the guide's item order. A recipe with two identical components should only appear once both are present.
 3. Use components in game and check that the spent copies leave the count and any recipe they no longer cover disappears. When the player tray cannot be verified, the section should show **Stale** and clear craft suggestions. An unread slot contributes no ingredients. In the event of a live data failure, the UI should report that components and suggestions are unavailable.
+
+### Test the comp ranking and carousel
+
+1. Leave **Planned comp** on **Any comp**. Compare **Comp recommendations** before and after a shop refresh, loot orb, or augment choice. A pass means the ranked lines and their one-line drivers follow the visible evidence. A champion mentioned in a driver should be in the current shop. Pin a comp and verify that its standing and the best alternative appear.
+2. Check the level or roll call against current gold, HP, level, and stage. When a HUD number becomes stale, the call should show as unavailable. A call to buy XP is for one purchase toward the target level.
+3. Compare **Carousel** with the planned comp's component needs before entering a shared draft. In the carousel, check the green marker against the matching item icon on screen. A pass means it identifies the highest-priority confirmed component available, clears when the choice disappears, and leaves an unread champion portrait unnamed. When inventory is unread, the guide order is prep only. The live ranked carousel layout still needs verification on Windows.
 
 The page leaves a field blank until it confirms a value. When a confirmed field becomes unreadable or expires, the page holds its last confirmed value and marks it **Stale**. The [JSON feed](http://127.0.0.1:8765/state) reports per-field confidence, freshness, and the last confirmed value and time. See [architecture](docs/architecture.md) for the feed contract and verification.
 
