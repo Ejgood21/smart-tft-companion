@@ -11,7 +11,7 @@ from pathlib import Path
 
 from PIL import Image, ImageStat
 
-from .hud import REFERENCE_SIZE, Layout
+from .hud import REFERENCE_SIZE, Layout, edge_viewports
 from .live_data import Catalog, Comp, Item
 from .observation_labels import labels
 from .state import ConfirmReadings, Reading
@@ -69,11 +69,11 @@ def match_icon(image: Image.Image, bank: dict[str, tuple[float, ...]] | None = N
     return ident, min(1.0, score)
 
 
-def bench_strip(frame: Image.Image, layout: Layout) -> Image.Image:
-    x0, y0, x1, y1 = layout.viewport
+def bench_region(viewport: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
+    x0, y0, x1, y1 = viewport
     height = REFERENCE_SIZE[1]
-    span = min(x1 - x0, STRIP_WIDTH * (y1 - y0) / height)
-    return frame.resize((STRIP_WIDTH, height), Image.Resampling.BILINEAR, box=(x0, y0, x0 + span, y1))
+    span = min(x1 - x0, round(STRIP_WIDTH * (y1 - y0) / height))
+    return x0, y0, x0 + span, y1
 
 
 def edge_strength(pixels, left: int, top: int, size: int) -> float:
@@ -142,7 +142,7 @@ def find_grid(stripe: Image.Image, scale_hint: float, previous: Grid | None) -> 
 
 
 def read_inventory(frame: Image.Image, layout: Layout, previous: Grid | None, known: frozenset[str]):
-    stripe = bench_strip(frame, layout)
+    stripe = frame.resize((STRIP_WIDTH, REFERENCE_SIZE[1]), Image.Resampling.BILINEAR, box=bench_region(layout.viewport))
     grid, slots = find_grid(stripe, layout.scale, previous)
     if grid is None:
         return None
@@ -176,6 +176,7 @@ class ItemBenchReader:
     def __init__(self) -> None:
         self.agreement = ConfirmReadings(("bench",))
         self._grid: Grid | None = None
+        self._grid_viewport = None
         self._viewport = None
         self._catalog_key = None
         self.last_attempt: dict | None = None
@@ -192,19 +193,33 @@ class ItemBenchReader:
         if self._catalog_key != key or self._viewport != layout.viewport:
             self.reset()
             self._grid = None
+            self._grid_viewport = None
             self._catalog_key, self._viewport = key, layout.viewport
         if not own_view:
             self.agreement.update({}, captured)
+            self.last_attempt = {"visible": False, "reason": "Player HUD or carousel was not confirmed"}
             return None
 
-        inventory = read_inventory(frame, layout, self._grid, known)
+        viewports = edge_viewports(frame, layout)
+        if self._grid_viewport in viewports:
+            viewports = (self._grid_viewport, *(vp for vp in viewports if vp != self._grid_viewport))
+        regions = []
+        for viewport in viewports:
+            regions.append(bench_region(viewport))
+            previous = self._grid if self._grid_viewport == viewport else None
+            inventory = read_inventory(frame, Layout(layout.name, viewport, layout.scale), previous, known)
+            if inventory is not None:
+                if self._grid_viewport is not None and self._grid_viewport != viewport:
+                    self.reset()
+                self._grid_viewport = viewport
+                break
         if inventory is None:
             self.agreement.update({}, captured)
-            self.last_attempt = {"visible": False}
+            self.last_attempt = {"visible": False, "regions": regions, "reason": "No repeated slot grid"}
             return None
         grid, counts, score, unread, total = inventory
         self._grid = grid
-        self.last_attempt = {"visible": True, "scale": grid.scale, "slots": total, "unread": unread,
+        self.last_attempt = {"visible": True, "regions": regions, "scale": grid.scale, "slots": total, "unread": unread,
                              "candidates": dict(counts), "confidence": round(score if counts else 0, 3)}
         vote = self.agreement.update({"bench": Reading(repr((counts, unread)), score)}, captured)["bench"]
         return BenchReading(patch, counts, vote.confidence, unread) if vote.value is not None else None

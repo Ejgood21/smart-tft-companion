@@ -193,7 +193,8 @@ def carousel_state(catalog: Catalog | None, comp: Comp | None, reading: Carousel
          "x": candidate.x, "y": candidate.y}
         for pos, candidate in enumerate(reading.candidates, 1)
     ]
-    result.update(status="active" if any(row["item"] for row in candidates) else "unread", candidates=candidates)
+    result.update(status="active" if any(row["item"] for row in candidates) else "unread",
+                  candidates=candidates, stage=reading.stage)
     needs = [row["id"] for row in priority if row["needed"]]
     for ident in needs:
         pick = next((row for row in candidates if row["itemId"] == ident and row["item"]), None)

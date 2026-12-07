@@ -43,6 +43,7 @@ class Item:
     name: str
     kind: str
     recipe: tuple[str, ...] = ()
+    roles: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -63,6 +64,8 @@ class Comp:
     flex_emblems: frozenset[str] = frozenset()
     target_holders: tuple[str, ...] = ()
     component_priorities: tuple[str, ...] = ()
+    carry: str | None = None
+    alt_builds: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -152,9 +155,27 @@ def augment_id(row) -> str | None:
     return None
 
 
+# The v1 item pivot profile reads these tags from the verified Academy catalog.
+ITEM_ROLE_TAGS = {"ad": "AD", "ap": "AP", "tank": "tank"}
+ITEM_ROLE_TEXT = {
+    "mana": r"\bmana\b", "sustain": r"\b(?:heal(?:s|ing)?|omnivamp)\b",
+    "attack speed": r"\battack speed\b", "crit": r"\bcrit(?:ical)?\b",
+    "armor": r"\barmor\b", "magic defense": r"\bmagic resist\b",
+    "survival": r"\b(?:shield|non-lethal|immunity)\b", "sunder": r"\bsunder\b",
+    "shred": r"\bshred\b", "anti-heal": r"\bwound\b", "scaling": r"\bstack(?:s|ing)?\b",
+}
+
+
+def item_roles(row: dict) -> tuple[str, ...]:
+    tags = [ITEM_ROLE_TAGS[tag] for tag in row.get("filterType") or () if tag in ITEM_ROLE_TAGS]
+    description = row.get("description") or ""
+    tags.extend(label for label, pattern in ITEM_ROLE_TEXT.items() if re.search(pattern, description, re.I))
+    return tuple(dict.fromkeys(tags))
+
+
 def guide_targets(guide: dict, items: tuple[Item, ...]) -> tuple[tuple[str, str], ...]:
     """Apply the guide's Item Priority order to the actual lineup, one copy at a time."""
-    recipes = {item.id: item.recipe for item in items if item.recipe}
+    recipes = {item.id: item.recipe for item in items if item.kind != "components"}
     components = {item.id for item in items if item.kind == "components"}
     carry = (guide.get("mainChampion") or {}).get("apiName")
     units = sorted(guide["finalComp"], key=lambda unit: unit.get("apiName") != carry)
@@ -228,7 +249,9 @@ def comp_from_guide(guide: dict, items: tuple[Item, ...]) -> Comp:
                 featured_augment, tuple(filter(None, map(augment_id, guide.get("augments") or ()))), final,
                 tuple(ident for ident, _ in targets), core,
                 frozenset(u["apiName"] for u in guide.get("earlyComp") or () if isinstance(u.get("apiName"), str)),
-                gate, frozenset(primary), frozenset(flex - primary), tuple(holder for _, holder in targets), preferences)
+                gate, frozenset(primary), frozenset(flex - primary), tuple(holder for _, holder in targets), preferences,
+                carry, tuple((row["apiName"], tuple(ident for ident in row.get("items") or () if ident in by_id))
+                             for row in guide.get("altBuilds") or () if row.get("apiName") in final))
 
 
 def load_catalog(fetch=get_json) -> Catalog:
@@ -263,7 +286,8 @@ def load_catalog(fetch=get_json) -> Catalog:
     components = {row["apiName"] for row in item_rows if not row.get("disabled") and row.get("type") == "components"}
     items = tuple(
         Item(row["apiName"], row["name"], row["type"], tuple(recipe)
-             if row["type"] in ("craftables", "emblems") and len(recipe) == 2 and all(p in components for p in recipe) else ())
+             if row["type"] in ("craftables", "emblems") and len(recipe) == 2 and all(p in components for p in recipe) else (),
+             item_roles(row))
         for row in item_rows for recipe in (row.get("composition") or (),)
         if not row.get("disabled") and row.get("apiName") and row.get("name") and row.get("type")
     )

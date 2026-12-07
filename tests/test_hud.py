@@ -68,6 +68,7 @@ class HudTests(unittest.TestCase):
                     view = HudView(sample, layout, reader.ocr)
                     _, anchor, _ = reader.read_level(view)
                     self.assertIsNotNone(anchor, view.attempts["level"])
+                    self.assertEqual(reader.read_xp(view, anchor).value, "4/6", view.attempts["xp"])
                     gold = reader.read_gold(view, anchor)
                     self.assertEqual(gold.value, 47, view.attempts["gold"])
                     self.assertEqual(confirmed.update({"gold": gold})["gold"].value, None if offset == 0 else 47)
