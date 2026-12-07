@@ -172,7 +172,9 @@ class ItemBenchTests(unittest.TestCase):
         bench = reader.read(frame, layout, live, perf_counter(), True)
         readings = {key: Reading(value, .99) for key, value in {"gold": 42, "hp": 86, "level": 6, "stage": "3-2"}.items()}
         feed.update(readings, perf_counter(), bench=bench)
-        self.assertEqual(feed.read()["itemBench"]["suggestionStatus"], "read-only")
+        automatic = feed.read()
+        self.assertEqual(automatic["goal"]["source"], "auto")
+        self.assertEqual(automatic["itemBench"]["suggestionStatus"], "ready")
         self.assertTrue(feed.set_comp(live.comps[0].id))
         bench = feed.read()["itemBench"]
         self.assertEqual(bench["components"][0]["count"], 2)

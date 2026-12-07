@@ -50,7 +50,8 @@ window.smartTftCarousel = (() => {
     }[source.pathname];
     if (source.host !== "api-hc.metatft.com" || !suffix) throw new Error("Source unavailable");
     const id = source.searchParams.get(suffix === "emblem" ? "item" : "unit");
-    return fetch(`/meta/${suffix}?id=${encodeURIComponent(id)}`, { signal: options?.signal });
+    const strict = source.searchParams.get("permit_filter_adjustment") === "false" ? "&strict=1" : "";
+    return fetch(`/meta/${suffix}?id=${encodeURIComponent(id)}${strict}`, { signal: options?.signal });
   }
 
   function cleanOverrides(values) {
@@ -86,6 +87,12 @@ window.smartTftCarousel = (() => {
     )).join("");
     document.querySelector(".topright").prepend(hud);
     document.querySelector(".bench").append(el("capture-decisions").content.cloneNode(true));
+    const itemAdvice = document.createElement("section");
+    itemAdvice.id = "goal-item-advice";
+    itemAdvice.setAttribute("aria-labelledby", "goal-item-title");
+    itemAdvice.hidden = true;
+    itemAdvice.innerHTML = '<h2 id="goal-item-title">Item advice</h2><div id="goal-item-cards"></div>';
+    el("owned-items-strip").after(itemAdvice);
     const ring = document.createElement("div");
     const motion = new CarouselMotion();
     ring.id = "carousel-ring";
@@ -103,7 +110,7 @@ window.smartTftCarousel = (() => {
     let posting = false;
     let resetting = false;
     let pinVersion = 0;
-    let pendingSelection = view.getState().activeComp && !view.getState().overlayPin ? "manual" : null;
+    let pendingSelection = view.getState().activeComp && view.getState().goalSource === "manual" ? "manual" : null;
     let heldShop = [];
     let heldCrafts = [];
     let heldRing;
@@ -114,6 +121,7 @@ window.smartTftCarousel = (() => {
     let craftKey;
     let boardInventory;
     let boardPriority = [];
+    let boardPriorityGoal;
     let boardKey;
     let choosingComp = false;
 
@@ -195,8 +203,10 @@ window.smartTftCarousel = (() => {
 
     const carouselOrder = DecisionPlanner.carousel;
     DecisionPlanner.carousel = function (state, ...args) {
+      const goal = Academy.currentGuide(state);
+      if (!goal) return [];
       const rows = carouselOrder.call(this, state, ...args);
-      if (!boardPriority.length) return rows;
+      if (!boardPriority.length || boardPriorityGoal !== goal.id) return rows;
       const priority = new Map(boardPriority.map((row, index) => [short(row.id), { ...row, index }]));
       return rows.map(row => {
         const observed = priority.get(row.id);
@@ -232,12 +242,11 @@ window.smartTftCarousel = (() => {
     function applyPin(pin) {
       const state = view.getState();
       if (pin.id === (state.activeComp?.id ?? null)) {
-        const overlay = pin.source === "overlay";
-        if (state.activeComp && Boolean(state.overlayPin) !== overlay) {
-          state.overlayPin = overlay;
-          view.save();
-        }
-        return false;
+        if (!state.activeComp || state.goalSource === pin.source) return false;
+        state.goalSource = pin.source;
+        state.overlayPin = pin.source === "overlay";
+        view.save();
+        return true;
       }
       if (pin.id) {
         try {
@@ -245,13 +254,14 @@ window.smartTftCarousel = (() => {
         } catch {
           return false;
         }
-      } else if (state.overlayPin || pin.source === "manual") {
+      } else if (state.goalSource !== "manual" || pin.source === "manual") {
         delete state.activeComp;
         state.queue = state.queue.filter(row => row.done);
         state.pivotIntents = {};
       } else {
         return false;
       }
+      state.goalSource = pin.source;
       state.overlayPin = pin.source === "overlay";
       view.save();
       return true;
@@ -322,13 +332,96 @@ window.smartTftCarousel = (() => {
       show("completed-total", total);
     }
 
+    const strictBuilds = ItemAdvisor.loader(view.fetchStrictBuilds, () => renderItemAdvice());
+    let adviceRows;
+    function prepareItemAdvice(state) {
+      const guide = Academy.currentGuide(state);
+      const inventory = new Set((boardInventory?.itemTotals ?? []).map(row => row.id));
+      adviceRows = undefined;
+      if (!guide) return;
+      const targetsInQueue = new Set([...Academy.build(guide).entries.map(row => row.item),
+        ...state.queue.filter(row => !row.done).map(row => row.item)]);
+      for (const row of state.queue) {
+        if (row.done && !componentOrder.includes(row.item)) {
+          const api = Academy.itemInfo(row.item)?.apiName;
+          if (api) inventory.add(api);
+        }
+      }
+      for (const [id, count] of Object.entries(state.owned ?? {})) if (count > 0) inventory.add(componentId(id));
+      const plannedItems = new Set(targetsInQueue);
+      for (const id of targetsInQueue) {
+        for (const part of byId[id]?.recipe ?? []) plannedItems.add(part);
+      }
+      const snapshot = Academy.snapshot;
+      const items = new Map(snapshot.items.map(row => [row.apiName, row]));
+      const units = new Map(snapshot.champions.filter(row => row.cost > 0).map(row => [row.apiName, row]));
+      const possible = [...inventory].map(api => items.get(api)).filter(item => item && item.apiName !== ItemAdvisor.PLACEHOLDER
+        && !["charms", "consumables"].includes(item.type));
+      if (!possible.length) return;
+      const ranked = CompFinder.ranked(state, {allowSparse: true});
+      const targets = ranked.filter(row => !row.blocked);
+      const emblems = new Set(snapshot.items.filter(row => row.type === "emblems").map(row => row.apiName));
+      const owned = possible.flatMap(item => {
+        const emblem = item.type === "emblems" && ![guide, ...ranked.map(row => row.guide)]
+          .some(comp => Academy.emblemHolders(comp, item.apiName, emblems).length);
+        const id = item.type === "components" ? short(item.apiName) : Academy.itemMap.get(item.apiName);
+        return emblem || !plannedItems.has(id) ? [{item, emblem}] : [];
+      });
+      if (owned.length) adviceRows = {guide, targets, snapshot, owned, units, items};
+    }
+
+    function renderItemAdvice() {
+      itemAdvice.hidden = !adviceRows;
+      if (!adviceRows) {
+        put("goal-item-cards", "");
+        return;
+      }
+      const {guide, targets, snapshot, owned, units, items} = adviceRows;
+      show("goal-item-title", `Item advice for ${guide.title}`);
+      put("goal-item-cards", owned.map(({item, emblem}) => {
+        const result = ItemAdvisor.advise(item.apiName, guide, targets, emblem,
+          unit => strictBuilds(unit, snapshot), {units, items});
+        if (result.status === "unused") {
+          return `<article class="goal-item-card" data-advice-item="${esc(item.apiName)}"><p>${esc(ItemAdvisor.noUse(item.name, emblem))}</p></article>`;
+        }
+        const heading = `<h3>${esc(item.name)}</h3>`;
+        const shell = `<article class="goal-item-card" data-advice-item="${esc(item.apiName)}">${heading}`;
+        if (result.status === "loading") return shell + "<p>Checking S/A builds…</p></article>";
+        if (result.status === "unavailable") return shell + "<p>S/A builds unavailable.</p></article>";
+        const {comp, build} = result;
+        const holder = units.get(build.unit).name;
+        const names = build.items.map(id => items.get(id).name);
+        const line = comp.id === guide.id ? `Fits ${guide.title}.` : `No use found for ${guide.title}. ${holder} uses it in ${comp.title}.`;
+        const pivot = emblem && comp.id !== guide.id ? `<button type="button" data-item-pivot="${esc(comp.id)}">Pivot to ${esc(comp.title)}</button>` : "";
+        return shell + `<p><strong>${esc(holder)} · ${esc(comp.title)}</strong></p>
+          <p>${names.map(esc).join(" · ")}</p><small>${build.tier} tier · ${build.avg.toFixed(2)} average place · ${build.games.toLocaleString()} games</small>
+          <p>${esc(emblem ? `${holder} uses this emblem in an ${build.tier}-tier build for ${comp.title}.` : line)}</p>${pivot}</article>`;
+      }).join(""));
+    }
+
+    itemAdvice.addEventListener("click", event => {
+      const proposed = event.target.closest("[data-item-pivot]");
+      if (!proposed) return;
+      try {
+        view.getMutate()(() => CompFinder.choose(view.getState(), proposed.dataset.itemPivot), "Goal changed.");
+      } catch {
+        show("toast", "This goal is no longer available.");
+      }
+    });
+
     const originalRender = view.getRender();
     function draw() {
       mergeBank();
       originalRender();
       const state = view.getState();
+      const goal = Academy.currentGuide(state);
+      const sides = {"shopping-title": "Carousel priorities", "queue-title": "Build Queue",
+        "game-decisions-title": "Game decisions", "capture-shop-title": "Shop", "capture-craft-title": "Craftable items"};
+      for (const [id, label] of Object.entries(sides)) show(id, goal ? `${label} for ${goal.title}` : label);
       drawOwnership();
       drawBoardItems(state);
+      prepareItemAdvice(state);
+      renderItemAdvice();
       if (lastSnapshot?.augment.popup?.open) {
         renderAugments(lastSnapshot, Academy.live && lastSnapshot.augment.dataStatus === "live", state);
       }
@@ -348,6 +441,7 @@ window.smartTftCarousel = (() => {
         const after = view.getState();
         if (after.activeComp?.id && (after.activeComp.id !== previousPin?.id ||
             after === before && after.activeComp !== previousPin)) {
+          after.goalSource = "manual";
           after.overlayPin = false;
           selectPin("manual");
         }
@@ -378,6 +472,7 @@ window.smartTftCarousel = (() => {
       resetRing();
       lastDecisionKey = craftKey = boardKey = lastSnapshot = boardInventory = undefined;
       boardPriority = [];
+      boardPriorityGoal = undefined;
       selectPin(null);
       view.setState({ queue: [], owned: {}, pins: [], enteredComponents: {} });
       view.getHistory().length = 0;
@@ -416,6 +511,7 @@ window.smartTftCarousel = (() => {
         queueMicrotask(() => {
           const state = view.getState();
           if (state.activeComp?.id !== previous) {
+            state.goalSource = "manual";
             state.overlayPin = false;
             selectPin("manual");
           }
@@ -466,23 +562,18 @@ window.smartTftCarousel = (() => {
       if (dismissedAugmentRound === popup.stage) return;
       activeAugmentRound = popup.stage;
       const guide = Academy.currentGuide(state);
-      const matchingComp = current && Boolean(guide) && popup.selectedComp === guide.id;
-      const advice = matchingComp && popup.verdict.action !== "hold";
-      const conflicts = matchingComp && popup.generalVerdict?.action === "take" && popup.offers.some(
-        row => row.name === popup.generalVerdict.name && row.damageMismatch);
-      const general = current && !advice && !conflicts && Boolean(popup.generalVerdict);
-      const verdict = advice ? popup.verdict : general ? popup.generalVerdict : {action: current ? "hold" : "unavailable"};
+      const advice = current && Boolean(guide) && popup.selectedComp === guide.id;
+      const verdict = advice ? popup.verdict : {action: "unavailable"};
       augmentDialog.dataset.verdict = verdict.action;
-      const lines = {pass: "Don’t take these for your comp", hold: "Wait for the remaining offers", unavailable: "Augment advice unavailable"};
+      const lines = {pass: `Don’t take these for ${guide?.title}`, hold: "Wait for the remaining offers",
+        unavailable: guide ? `Waiting for advice for ${guide.title}` : "Choose a goal comp to compare these offers"};
       show("captured-augment-verdict", verdict.action === "take" ? "Take " + verdict.name :
         verdict.action === "reroll" ? `Reroll — ${verdict.name} is in the pool` : lines[verdict.action]);
       const basis = el("augment-recommendation-basis");
-      const usingAcademy = (popup.generalOffers ?? []).some(row => row.academyTier);
-      basis.hidden = !general;
-      show(basis.id, usingAcademy ? "No comp selected — best by Academy tier and general fit" : "No comp selected — best by general fit");
+      basis.hidden = !guide;
+      show(basis.id, guide ? `Goal: ${guide.title}` : "");
       put("capture-augments", Array.from({ length: 3 }, (_, slot) => {
-        const held = popup.offers[slot];
-        const row = general ? (popup.generalOffers[slot]?.name ? popup.generalOffers[slot] : held) : held;
+        const row = popup.offers[slot];
         const readable = row?.name && !row.held;
         let action = "";
         let label = "";
@@ -495,14 +586,12 @@ window.smartTftCarousel = (() => {
         }
         const selectedFit = advice && guide && readable && row.fitsSelected;
         const reason = advice && readable && row.damageMismatch ? row.reason : selectedFit ? `Fits ${guide.title}` : "";
-        const fits = row?.comps.filter(comp => !selectedFit || comp.name !== guide.title) ?? [];
-        const names = fits.map(comp => `${esc(comp.name)} <span class="academy-tier tier-${esc(comp.tier)}">${esc(comp.tier)}</span>`).join(" · ");
         return `<article class="capture-card${row?.held ? " held-offer" : ""}" data-call="${esc(action)}">
           <h4>${row?.name ? esc(row.name) : "—"}
             <span class="academy-tier offer-tier tier-${esc(row?.tier ?? "c")}" title="${row?.academyTier ? "TFTAcademy tier" : row?.tier ? "Companion fit tier" : "Tier unavailable"}">${esc(row?.tier ?? "?")}</span></h4>
           ${!readable ? "<p>Couldn’t read this one</p>" : label ? `<p class="capture-call">${label}</p>` : ""}
           ${reason ? `<p>${esc(reason)}</p>` : ""}
-          ${names ? `<p>${row.damageMismatch || selectedFit ? "Other comps · " : "Fits · "}${names}</p>` : ""}</article>`;
+          </article>`;
       }).join(""));
       if (!augmentDialog.open) augmentDialog.showModal();
     }
@@ -523,7 +612,7 @@ window.smartTftCarousel = (() => {
         const slot = data.shop.slots[index];
         if (slot?.fresh) heldShop[index] = {...slot, championId: data.inputs.shop[index]?.id};
         const known = heldShop[index];
-        let action = known && known.guide === state.activeComp?.id ? known.action ?? "" : "";
+        let action = guide && known?.guide === guide.id ? known.action ?? "" : "";
         if (current && guide && known) {
           if (!members.has(known.championId)) action = "ignore";
           else if (gold != null) action = gold >= known.cost ? "buy" : "unaffordable";
@@ -553,8 +642,10 @@ window.smartTftCarousel = (() => {
         const value = data.game?.[field] ?? data.fields[field]?.lastKnown?.value;
         show("hud-" + field, actual ? value ?? "?" : "?");
       }
-      const tempo = current && data.compRecommendation.tempo.action !== "unavailable";
+      const goalMatches = data.goal?.id && data.goal.id === state.activeComp?.id;
+      const tempo = current && goalMatches && data.compRecommendation.tempo.action !== "unavailable";
       if (tempo) show("tempo", data.compRecommendation.tempo.text);
+      else if (!goalMatches) show("tempo", "");
       el("tempo").dataset.stale = !tempo;
 
       const entered = state.enteredComponents ?? {};
@@ -563,7 +654,8 @@ window.smartTftCarousel = (() => {
       // Held counts keep the Component rail stable without promoting an unread
       // slot into a new live craft or carousel call.
       const owned = { ...read, ...entered };
-      const ready = current && Academy.currentGuide(state) && data.inventory.fresh;
+      const ready = current && goalMatches && data.inventory.fresh;
+      if (!goalMatches) heldCrafts = [];
       if (ready) {
         const next = JSON.stringify([state.queue, owned, data.boardItems?.fresh, data.inventory?.suggestions]);
         if (next !== craftKey) {
@@ -697,7 +789,10 @@ window.smartTftCarousel = (() => {
             else if (!row.id.startsWith("DA_Component_")) completed[row.id] = row.count;
           }
           boardInventory = {...next.inventory, equippedComponents: observed, observedCompleted: completed};
-          if (next.inventory.fresh || next.carousel.fresh || !boardPriority.length) boardPriority = next.carousel.priority;
+          if (next.inventory.fresh || next.carousel.fresh || boardPriorityGoal !== next.goal?.id || !boardPriority.length) {
+            boardPriority = next.carousel.priority;
+            boardPriorityGoal = next.goal?.id;
+          }
         }
         const nextBoardKey = JSON.stringify([boardInventory?.itemTotals, boardInventory?.equippedComponents,
           boardInventory?.observedCompleted, boardPriority, next.inventory.suggestions]);

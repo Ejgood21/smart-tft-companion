@@ -3,6 +3,7 @@ import json
 from threading import Event, Thread
 from time import perf_counter
 import unittest
+from unittest.mock import patch
 
 from carousel_fixture import carousel_catalog
 from companion.augment_capture import OfferReading
@@ -69,6 +70,43 @@ class FeedServerTests(unittest.TestCase):
         self.feed.set_capture("declined")
         state = json.loads(self.request()[2])
         self.assertEqual((state["status"], state["capture"], state["game"]), ("idle", "declined", None))
+
+    def test_automatic_goal_is_shared_and_only_changes_on_selection(self):
+        live = carousel_catalog()
+        source = LiveCatalog(lambda: live)
+        source.refresh()
+        self.feed._catalog = source
+        self.feed.set_capture("fixture")
+        rod = "DA_Component_NeedlesslyLargeRod"
+        shop = ShopReading(live.patch, (ShopSlot(live.champions[0], .99),))
+        self.feed.update(READINGS, perf_counter(), offer=OfferReading("3-2", live.patch, ("trade", "level", "gold")),
+                         bench=BenchReading(live.patch, ((rod, 2),), .99, 0), shop=shop)
+        first = json.loads(self.request()[2])
+        goal = first["goal"]
+        self.assertEqual(goal, {"id": "fast", "name": "High Tower Fast 9", "source": "auto"})
+        self.assertEqual(first["shop"]["comp"]["id"], goal["id"])
+        self.assertEqual(first["carousel"]["comp"]["id"], goal["id"])
+        self.assertEqual(first["augment"]["popup"]["selectedComp"], goal["id"])
+        self.assertEqual(first["itemBench"]["comp"]["id"], goal["id"])
+        self.feed.update(READINGS, perf_counter(), bench=BenchReading(live.patch, (), .99, 0))
+        self.assertEqual(json.loads(self.request()[2])["goal"], goal)
+        self.assertTrue(self.feed.set_comp("loop"))
+        self.assertEqual(json.loads(self.request()[2])["goal"]["source"], "manual")
+        self.assertEqual(json.loads(self.request()[2])["goal"]["id"], "loop")
+
+    def test_item_advisor_requests_keep_exact_ranked_filters(self):
+        source = LiveCatalog(carousel_catalog)
+        source.refresh()
+        self.feed._catalog = source
+        unit = source.read()[0].champions[0].id
+        with patch("companion.service.get_json", return_value={"unit": unit}) as lookup:
+            status, _, _ = self.request(path=f"/meta/items?id={unit}&strict=1")
+        self.assertEqual(status, 200)
+        self.assertEqual(lookup.call_args.args[1], "/tft-stat-api/unit_detail_items")
+        options = lookup.call_args.kwargs
+        self.assertEqual(options["permit_filter_adjustment"], "false")
+        self.assertEqual((options["queue"], options["days"], options["patch"], options["num_items"]),
+                         (1100, 3, "current", 3))
 
     def test_new_game_rejects_in_flight_frames_and_refreshes_catalog(self):
         live = carousel_catalog()
