@@ -200,3 +200,11 @@ The equipped detector replay reproduced a five-pixel shift between a home health
 The top ownership strip uses held inventory counts and shows where each item was seen. Confirmed completed copies cover the corresponding number of displayed targets without changing the saved plan. The first uncovered target drives the compact badge in Carousel priorities.
 
 The feed retains the last observed offer slots for the duration of the chooser. A changed guide re-scores those slots even between reads. The browser can use the general verdict while the new guide is being acknowledged. A visible selected-comp damage mismatch still vetoes a general take. An unread slot is marked on its own card.
+
+## Slice 24 carousel animation
+
+A recording from the carousel detector and feed uses labeled rotating item images, a 1,070 ms capture gap, and a taken component. Before the change, the browser stopped the markers 650 ms after the last sample. The linear 150 ms correction then moved the Rod more than twice its steady per-frame distance. The old markup cache kept unchanged polls intact, but a pick or membership change replaced every marker.
+
+The browser now retains each marker by tracker ID and moves it with a transform. When a component disappears, it removes just that marker and updates the surviving best pick during the same poll.
+
+The tracker carries forward the last shown position and velocity in ellipse coordinates. A cubic correction eases both into the new forecast over at least 420 ms. It allows more time for a large angular correction. The established rotation continues during sample gaps until the round ends. The recording covers the gap and recovery in the motion test and the browser test checks node identity, animation, and pick promotion.

@@ -1,0 +1,174 @@
+{
+  "source": "CarouselReader and Feed recording of labeled 1920x1080 fixtures with moving 2D item art",
+  "sequence": "Normal rotation, a 1070 ms capture gap, a displaced Rod sample, then Tear gone",
+  "samples": [
+    {
+      "sampleMs": 220,
+      "ageMs": 55,
+      "candidates": [
+        {
+          "itemId": "DA_Component_BFSword",
+          "item": "B.F. Sword",
+          "x": 0.5328,
+          "y": 0.2713
+        },
+        {
+          "itemId": "DA_Component_RecurveBow",
+          "item": "Recurve Bow",
+          "x": 0.2828,
+          "y": 0.4472
+        },
+        {
+          "itemId": "DA_Component_TearOfTheGoddess",
+          "item": "Tear of the Goddess",
+          "x": 0.7172,
+          "y": 0.512
+        },
+        {
+          "itemId": "DA_Component_NeedlesslyLargeRod",
+          "item": "Needlessly Large Rod",
+          "x": 0.4672,
+          "y": 0.688
+        }
+      ]
+    },
+    {
+      "sampleMs": 440,
+      "ageMs": 63,
+      "candidates": [
+        {
+          "itemId": "DA_Component_BFSword",
+          "item": "B.F. Sword",
+          "x": 0.5651,
+          "y": 0.2787
+        },
+        {
+          "itemId": "DA_Component_RecurveBow",
+          "item": "Recurve Bow",
+          "x": 0.2901,
+          "y": 0.4176
+        },
+        {
+          "itemId": "DA_Component_TearOfTheGoddess",
+          "item": "Tear of the Goddess",
+          "x": 0.7099,
+          "y": 0.5417
+        },
+        {
+          "itemId": "DA_Component_NeedlesslyLargeRod",
+          "item": "Needlessly Large Rod",
+          "x": 0.4349,
+          "y": 0.6806
+        }
+      ]
+    },
+    {
+      "sampleMs": 660,
+      "ageMs": 100,
+      "candidates": [
+        {
+          "itemId": "DA_Component_BFSword",
+          "item": "B.F. Sword",
+          "x": 0.5964,
+          "y": 0.2898
+        },
+        {
+          "itemId": "DA_Component_RecurveBow",
+          "item": "Recurve Bow",
+          "x": 0.3016,
+          "y": 0.388
+        },
+        {
+          "itemId": "DA_Component_TearOfTheGoddess",
+          "item": "Tear of the Goddess",
+          "x": 0.6974,
+          "y": 0.5713
+        },
+        {
+          "itemId": "DA_Component_NeedlesslyLargeRod",
+          "item": "Needlessly Large Rod",
+          "x": 0.4036,
+          "y": 0.6676
+        }
+      ]
+    },
+    {
+      "sampleMs": 1730,
+      "ageMs": 92,
+      "candidates": [
+        {
+          "itemId": "DA_Component_RecurveBow",
+          "item": "Recurve Bow",
+          "x": 0.4182,
+          "y": 0.2843
+        },
+        {
+          "itemId": "DA_Component_BFSword",
+          "item": "B.F. Sword",
+          "x": 0.7036,
+          "y": 0.4009
+        },
+        {
+          "itemId": "DA_Component_NeedlesslyLargeRod",
+          "item": "Needlessly Large Rod",
+          "x": 0.3078,
+          "y": 0.5824
+        },
+        {
+          "itemId": "DA_Component_TearOfTheGoddess",
+          "item": "Tear of the Goddess",
+          "x": 0.5807,
+          "y": 0.675
+        }
+      ]
+    },
+    {
+      "sampleMs": 1950,
+      "ageMs": 48,
+      "candidates": [
+        {
+          "itemId": "DA_Component_RecurveBow",
+          "item": "Recurve Bow",
+          "x": 0.4505,
+          "y": 0.275
+        },
+        {
+          "itemId": "DA_Component_BFSword",
+          "item": "B.F. Sword",
+          "x": 0.7141,
+          "y": 0.4324
+        },
+        {
+          "itemId": "DA_Component_NeedlesslyLargeRod",
+          "item": "Needlessly Large Rod",
+          "x": 0.2859,
+          "y": 0.5269
+        }
+      ]
+    },
+    {
+      "sampleMs": 2170,
+      "ageMs": 44,
+      "candidates": [
+        {
+          "itemId": "DA_Component_RecurveBow",
+          "item": "Recurve Bow",
+          "x": 0.4828,
+          "y": 0.2694
+        },
+        {
+          "itemId": "DA_Component_BFSword",
+          "item": "B.F. Sword",
+          "x": 0.7193,
+          "y": 0.4639
+        },
+        {
+          "itemId": "DA_Component_NeedlesslyLargeRod",
+          "item": "Needlessly Large Rod",
+          "x": 0.2807,
+          "y": 0.4954
+        }
+      ]
+    }
+  ]
+}
