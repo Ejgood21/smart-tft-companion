@@ -48,6 +48,14 @@ class Item:
 
 
 @dataclass(frozen=True)
+class AugmentCarry:
+    name: str
+    role: str
+    cost: int
+    board_index: int | None
+
+
+@dataclass(frozen=True)
 class Comp:
     id: str
     slug: str
@@ -68,6 +76,7 @@ class Comp:
     carry: str | None = None
     alt_builds: tuple[tuple[str, tuple[str, ...]], ...] = ()
     damage_type: str | None = None
+    augment_carries: tuple[AugmentCarry, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -233,10 +242,13 @@ def carry_damage_type(carry: str | None, units: list[dict], roles: dict[str, str
     return next(iter(damage)) if len(damage) == 1 else None
 
 
-def comp_from_guide(guide: dict, items: tuple[Item, ...], roles: dict[str, str]) -> Comp:
+def comp_from_guide(guide: dict, items: tuple[Item, ...], roles: dict[str, str], champion_assets: dict[str, dict]) -> Comp:
     units = guide["finalComp"]
     final = frozenset(u["apiName"] for u in units if isinstance(u.get("apiName"), str))
     carry = (guide.get("mainChampion") or {}).get("apiName")
+    augment_carries = tuple(AugmentCarry(asset["name"], roles.get(unit["apiName"], ""), asset["cost"], unit.get("boardIndex"))
+                            for unit in units if unit.get("items") or carry == unit.get("apiName")
+                            if (asset := champion_assets.get(unit.get("apiName"))))
     core = frozenset(u["apiName"] for u in units if u.get("apiName") in final
                      and (u["apiName"] == carry or len(u.get("items") or ()) >= 2))
     by_id = {item.id: item for item in items}
@@ -273,7 +285,7 @@ def comp_from_guide(guide: dict, items: tuple[Item, ...], roles: dict[str, str])
                 gate, frozenset(primary), frozenset(flex - primary), tuple(holder for _, holder in targets), preferences,
                 carry, tuple((row["apiName"], tuple(ident for ident in row.get("items") or () if ident in by_id))
                              for row in guide.get("altBuilds") or () if row.get("apiName") in final),
-                carry_damage_type(carry, units, roles))
+                carry_damage_type(carry, units, roles), augment_carries)
 
 
 def load_catalog(fetch=get_json) -> Catalog:
@@ -321,16 +333,15 @@ def load_catalog(fetch=get_json) -> Catalog:
     )
     roles = {c["apiName"]: c["role"].strip().casefold() for c in unit_assets
              if not c.get("disabled") and isinstance(c.get("apiName"), str) and isinstance(c.get("role"), str)}
-    comps = tuple(
-        comp_from_guide(g, items, roles)
-        for g in guides if g.get("id") and g.get("title") and g.get("tier") in COMP_TIERS
-    )
     champions = tuple(dict.fromkeys(
         Champion(c["apiName"], c["name"].strip(), c["cost"])
         for c in unit_assets if not c.get("disabled") and isinstance(c.get("apiName"), str) and c["apiName"]
         and isinstance(c.get("name"), str) and c["name"].strip()
         and type(c.get("cost")) is int and 1 <= c["cost"] <= 5
     ))
+    champion_assets = {c.id: {"name": c.name, "cost": c.cost} for c in champions}
+    comps = tuple(comp_from_guide(g, items, roles, champion_assets)
+                  for g in guides if g.get("id") and g.get("title") and g.get("tier") in COMP_TIERS)
     if not augments or not comps or not champions or not components or not any(item.recipe for item in items):
         raise ValueError("Empty Academy catalog")
     # Carousel's original v1 model normalizes these same verified API objects.

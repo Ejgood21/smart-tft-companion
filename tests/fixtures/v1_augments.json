@@ -1,0 +1,29 @@
+{
+  "augments": [
+    {"id":"level","name":"Level Up!","text":"Gain 8 XP immediately.","rarity":3},
+    {"id":"trade","name":"Trade Sector","text":"Gain a free shop refresh each round.","rarity":2},
+    {"id":"workshop","name":"Workshop","text":"Gain a free shop refresh each round.","rarity":2},
+    {"id":"rod","name":"Rod Gift","text":"Gain a Needlessly Large Rod.","rarity":1},
+    {"id":"random","name":"Parts Bin","text":"Gain a random component.","rarity":1},
+    {"id":"item","name":"Finished Item","text":"Gain a Rabadon's Deathcap.","rarity":1},
+    {"id":"power","name":"Gifted Casters","text":"Your team gains 12 Ability Power.","rarity":1},
+    {"id":"plain","name":"Plain","text":"Gain a random champion.","rarity":1},
+    {"id":"weak","name":"Weak","text":"Gain a different champion.","rarity":2},
+    {"id":"plain2","name":"Plain Two","text":"Gain a random trait.","rarity":1},
+    {"id":"delay","name":"Delayed Gift","text":"Gain a Rabadon's Deathcap after 4 rounds.","rarity":1},
+    {"id":"implants","name":"Cybernetic Implants","text":"Your champions holding an item gain 100 Health and 15% Attack Damage. Gain a B.F. Sword.","rarity":2}
+  ],
+  "cases": [
+    {"label":"featured wins","comp":"fast","offers":["rod","level","plain"],"actions":["skip","take","skip"]},
+    {"label":"partial keeps verified academy offer","comp":"fast","offers":[null,"level","plain"],"actions":["unread","take","skip"]},
+    {"label":"component still needed","comp":"fast","offers":["rod","random","plain"],"owned":{"DA_Component_NeedlesslyLargeRod":1},"actions":["take","skip","skip"]},
+    {"label":"owned covers recipe","comp":"fast","offers":["rod","random","plain"],"owned":{"DA_Component_NeedlesslyLargeRod":3,"DA_Component_SparringGloves":1},"actions":["skip","skip","skip"]},
+    {"label":"finished item already in plan","comp":"fast","offers":["item","random","plain"],"targets":[],"completed":["DA_RabadonsDeathcap"],"actions":["take","skip","skip"]},
+    {"label":"carry role fits damage","comp":"fast","offers":["plain","power","plain2"],"actions":["skip","take","skip"]},
+    {"label":"reroll precedes contextual lean","comp":"loop","offers":["rod","weak","plain"],"actions":["skip","reroll","skip"]},
+    {"label":"same round seen excludes alternatives","comp":"loop","offers":["rod","weak","plain"],"seen":["trade","workshop"],"actions":["take","skip","skip"]},
+    {"label":"urgent player favors immediate item","comp":"fast","offers":["delay","rod","plain"],"urgent":true,"actions":["skip","take","skip"]},
+    {"label":"previously held removes invalid offer","comp":"loop","offers":["trade","workshop","plain"],"held":["trade"],"actions":["unread","take","skip"]},
+    {"label":"slice 12 damage mismatch","comp":"fast","offers":["implants","plain","plain2"],"actions":["take","skip","skip"],"liveActions":["skip","skip","skip"]}
+  ]
+}

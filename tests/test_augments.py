@@ -175,6 +175,64 @@ class AugmentTests(unittest.TestCase):
         self.assertEqual(offers["stage"], "2-1")
         self.assertEqual(offers["offers"][0]["action"], "take")
 
+    def test_worker_replays_open_reroll_and_unread_transition_without_stale_calls(self):
+        live = LiveCatalog(catalog_fixture)
+        live.refresh()
+        feed = Feed(live)
+        feed.set_capture("fixture")
+        self.assertTrue(feed.set_comp("reroll"))
+        worker = CaptureWorker(feed)
+        reader = HudReader()
+        self.addCleanup(reader.close)
+        worker.offer_reader = OfferReader(reader.ocr)
+        gate = ConfirmReadings()
+
+        def replay(names):
+            frame = offer_frame(names)
+            feed.frame_received(frame.size)
+            started = perf_counter()
+            worker.analyze(reader, gate, frame, started)
+            elapsed.append(perf_counter() - started)
+            return feed.read()["augment"]["offers"]
+
+        elapsed = []
+        opened = replay(("Trade Sector", "Windfall", "Epoch+"))
+        self.assertEqual((opened[0]["name"], opened[0]["action"]), ("Trade Sector", "take"))
+        transition = replay(("Unreadable", "Windfall", "Epoch+"))
+        self.assertEqual((transition[0]["name"], transition[0]["action"]), (None, "unread"))
+        replaced = replay(("Workshop", "Windfall", "Epoch+"))
+        self.assertEqual((replaced[0]["name"], replaced[0]["action"]), ("Workshop", "take"))
+        exhausted = replay(("Fortune Reserve", "Windfall", "Epoch+"))
+        self.assertEqual(exhausted[0]["action"], "skip")
+        print("Augment replay analyze times (open, unread, reroll, seen):", [round(t, 3) for t in elapsed])
+
+    def test_fuzzy_competitor_veto_survives_alternate_ocr_profile(self):
+        from companion.hud import Word
+
+        catalog = catalog_fixture()
+        # 'Golden T1de' is a characteristic OCR miss for Tide and an edit
+        # away from Tade. The exact title from a second pass can't break the tie.
+        bases = catalog.augments
+        ambiguous = (replace(bases[0], id="tide", name="Golden Tide"),
+                     replace(bases[1], id="tade", name="Golden Tade"))
+        catalog = replace(catalog, augments=bases + ambiguous)
+        reader = OfferReader(None)
+
+        def words(_image, box, threshold):
+            if box[1] < 110:
+                return [Word("Choose One", .99, 901, 220, 100, 30)]
+            left = "Golden T1de" if threshold is None else "Golden Tide"
+            if threshold is None:
+                return [Word(left, .99, 554, 472, 140, 23), Word("Windfall", .99, 1250, 472, 90, 23)]
+            return [Word(left, .99, 554, 472, 140, 23), Word("Trade Sector", .99, 900, 472, 120, 23),
+                    Word("Windfall", .99, 1250, 472, 90, 23)]
+
+        reader.words = words
+        frame = Image.new("RGB", (1920, 1080))
+        offer = reader.read(frame, Layout("full", (0, 0, 1920, 1080)), "2-1", catalog)
+        self.assertEqual(offer.ids, (None, "trade", "gold"))
+        self.assertEqual(recommend(offer.ids, catalog, MatchContext("2-1"))[0]["action"], "unread")
+
     def test_offer_feed_and_comp_post_are_local_and_expire(self):
         fixture = catalog_fixture()
         live = LiveCatalog(lambda: fixture)

@@ -12,7 +12,7 @@ from time import perf_counter
 from typing import Literal
 from urllib.parse import parse_qs, urlsplit
 
-from .augment_advice import OFFER_STAGES, MatchContext, recommend
+from .augment_advice import OFFER_STAGES, AugmentPlan, MatchContext, recommend
 from .augment_capture import OfferReading
 from .board_items import BoardReading
 from .carousel_advice import CarouselReading, OpenerLoot, carousel_state
@@ -42,7 +42,7 @@ type CaptureStatus = Literal["picking", "capturing", "declined", "ended", "error
 
 
 def valid_plan(entry: dict) -> bool:
-    if not isinstance(entry, dict) or set(entry) - {"completedOverrides"} != {
+    if not isinstance(entry, dict) or set(entry) - {"completedOverrides", "enteredAugments", "urgent"} != {
         "id", "match", "components", "queue", "completed"
     }:
         return False
@@ -54,6 +54,11 @@ def valid_plan(entry: dict) -> bool:
     ):
         return False
     overrides = entry.get("completedOverrides", [])
+    entered_augments = entry.get("enteredAugments", [])
+    if (not isinstance(entered_augments, list) or len(entered_augments) > len(OFFER_STAGES)
+            or any(ident is not None and (not isinstance(ident, str) or len(ident) > 120) for ident in entered_augments)
+            or type(entry.get("urgent", False)) is not bool):
+        return False
     return (isinstance(queue, list) and len(queue) <= 128 and all(isinstance(row, list) and len(row) == 2
             and all(isinstance(part, str) and len(part) <= 120 for part in row) for row in queue)
             and isinstance(completed, list) and len(completed) <= 128
@@ -93,7 +98,7 @@ class Feed:
         self._held: tuple[str, tuple[tuple[str, str], ...]] | None = None
         self._loot = OpenerLoot()
         self._loot_patch: str | None = None
-        self._seen_stage: str | None = None
+        self._seen_stage: tuple[str, str | None] | None = None
         self._seen_offers: set[str] = set()
         self._last_stage: str | None = None
         self._match = 0
@@ -101,6 +106,8 @@ class Feed:
         self._queue: tuple[tuple[str, str], ...] | None = None
         self._completed: tuple[str, ...] = ()
         self._completed_overrides: frozenset[str] = frozenset()
+        self._entered_augments: tuple[str | None, ...] = ()
+        self._urgent = False
 
     def catalog(self):
         return self._catalog.read() if self._catalog is not None else (None, "unavailable")
@@ -134,6 +141,8 @@ class Feed:
             self._queue = tuple((item, holder) for item, holder in entry["queue"])
             self._completed = tuple(entry["completed"])
             self._completed_overrides = frozenset((*entry["completed"], *overrides))
+            self._entered_augments = tuple(entry.get("enteredAugments", ()))
+            self._urgent = entry.get("urgent", False)
             return True
 
     def clear_plan(self) -> None:
@@ -142,6 +151,8 @@ class Feed:
         self._queue = None
         self._completed = ()
         self._completed_overrides = frozenset()
+        self._entered_augments = ()
+        self._urgent = False
         self._board, self._board_current = None, False
 
     def set_capture(self, status: CaptureStatus, error: str | None = None) -> None:
@@ -245,9 +256,10 @@ class Feed:
                     self._loot_patch = bench.patch
                 self._loot.record(stage, captured, bench.counts)
             if self._offer is not None:
-                if self._seen_stage != offer.stage:
+                source_round = offer.stage, offer.patch
+                if self._seen_stage != source_round:
                     self._seen_offers.clear()
-                    self._seen_stage = offer.stage
+                    self._seen_stage = source_round
                 self._seen_offers.update(ident for ident in offer.ids if ident is not None)
             if attempt is not None:
                 self._analyzed += 1
@@ -270,13 +282,13 @@ class Feed:
         return value if isinstance(value, int) else None
 
     def augment_state(self, now: float, live: bool, catalog: Catalog | None, data_status: str,
-                      selected: Comp | None) -> dict:
+                      selected: Comp | None, plan: AugmentPlan) -> dict:
         comps = [] if catalog is None else [
             {"id": c.id, "name": c.name, "tier": c.tier} for c in sorted(catalog.comps, key=lambda c: c.name.casefold())
         ]
         result = {"status": "idle", "dataStatus": data_status, "patch": catalog.patch if catalog else None,
                   "stage": None, "selectedComp": selected.id if selected else None, "comps": comps, "offers": []}
-        if self._offer is None or not self.observation_current(self._offer[1], now):
+        if self._offer is None or not 0 <= now - self._offer[1] < FRESH_SECONDS:
             return result
         offer, _ = self._offer
         if offer.stage not in OFFER_STAGES:
@@ -288,7 +300,7 @@ class Feed:
 
         ctx = MatchContext(offer.stage, self.measured("gold", live), self.measured("hp", live),
                            self.measured("level", live))
-        result["offers"] = recommend(offer.ids, catalog, ctx, selected, frozenset(self._seen_offers))
+        result["offers"] = recommend(offer.ids, catalog, ctx, selected, frozenset(self._seen_offers), plan)
         result["basedOn"] = ["Academy augment fit", *[key for key, value in (
             ("gold", ctx.gold), ("HP", ctx.hp), ("level", ctx.level),
         ) if value is not None]]
@@ -324,7 +336,7 @@ class Feed:
             shop = self._shop[0] if self._shop and self.observation_current(self._shop[1], now) else None
             bench = self._bench[0] if self._bench and self.observation_current(self._bench[1], now) else None
             carousel = self._carousel[0] if self._carousel and self.observation_current(self._carousel[1], now) else None
-            offer = self._offer[0] if self._offer and self.observation_current(self._offer[1], now) else None
+            offer = self._offer[0] if self._offer and 0 <= now - self._offer[1] < FRESH_SECONDS else None
             patch = catalog.patch if catalog else None
             known_board = self._board if catalog and self._board and self._board[0].patch == patch else None
             board_fresh = bool(known_board and self._board_current and 0 <= now - known_board[1] < FRESH_SECONDS)
@@ -347,6 +359,9 @@ class Feed:
                                             bench.unread if fresh_bench else 0) if catalog and inventory_known else None)
             live_champions = set(catalog.champions) if catalog and shop else set()
             held = self._held[1] if self._held and self._held[0] == patch and (live or carousel or fresh_bench) else ()
+            augment_held = {**dict(held), **{round_: ident for round_, ident in zip(OFFER_STAGES, self._entered_augments) if ident}}
+            augment_plan = AugmentPlan(components, current_plan.item_targets if current_plan else None, completed,
+                                       tuple(augment_held.values()), self._urgent)
             offered = tuple(ident for ident in offer.ids if ident) if offer and offer.patch == patch else ()
             stage = self._readings.get("stage", Reading()).value if live else None
             evidence = MatchEvidence(
@@ -377,7 +392,7 @@ class Feed:
                 "capture": self._capture,
                 "ageMs": None if age is None else max(0, round(age * 1000)),
                 "fields": fields,
-                "augment": self.augment_state(now, live, catalog, data_status, selected),
+                "augment": self.augment_state(now, live, catalog, data_status, selected, augment_plan),
                 "shop": shop_state(shop, catalog, selected, self.measured("gold", live), data_status),
                 "itemBench": observed_bench,
                 "boardItems": {"fresh": board_fresh, "lastKnown": board_rows,
