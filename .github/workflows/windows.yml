@@ -65,7 +65,7 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: Build one-file executable
         run: |
-          python -m PyInstaller --noconfirm --onefile --name smart-tft-companion --add-data "companion/status.html:companion" --add-data "companion/item_icons.json:companion" --add-data "companion/set19_icons.json:companion" --add-binary "build/tft-capture.exe:capture" --add-binary "build/ocr/tesseract.exe:ocr" --add-data "build/ocr/tessdata:ocr/tessdata" --add-data "build/ocr/licenses:ocr/licenses" companion/__main__.py
+          python -m PyInstaller --noconfirm --onefile --name smart-tft-companion --add-data "companion/status.html:companion" --add-data "companion/item_icons.json:companion" --add-data "companion/set19_icons.json:companion" --add-data "companion/observation_labels.json:companion" --add-binary "build/tft-capture.exe:capture" --add-binary "build/ocr/tesseract.exe:ocr" --add-data "build/ocr/tessdata:ocr/tessdata" --add-data "build/ocr/licenses:ocr/licenses" companion/__main__.py
       - name: Smoke test the packaged app
         run: python tests/smoke.py dist/smart-tft-companion.exe
       - uses: actions/upload-artifact@v6
