@@ -19,6 +19,8 @@ from .state import FIELDS, HUD_FIELDS, Field, Reading
 ROOT = Path(__file__).parent.parent
 REFERENCE_SIZE = (1920, 1080)
 MIN_CONFIDENCE = 0.72
+GOLD_AGREEMENT_FLOOR = 0.40
+GOLD_AGREEMENT_BEST_MIN = 0.60
 DIGITS = "0123456789"
 LEVEL_LABEL = re.compile(r"(?:lv[l1i]?|level)\.?\s*([0-9?]{0,2})", re.IGNORECASE)
 STAGE_LABEL = re.compile(r"[1-9]-[1-9]")
@@ -483,15 +485,26 @@ class HudReader:
         aspect_correction = (y1 - y0) / ref_height * ref_width / (x1 - x0)
         left, right = (round(ref_width / 2 + offset * aspect_correction) for offset in (16, 108))
         box = (left, center_y - 20, right, center_y + 21)
+        threshold_reads = []
         for threshold in (158, 180):
             words = view.words("gold", box, 7, DIGITS, threshold, white_text=True, native_pixels=True)
-            reading = unique([
+            candidates = [
                 Reading(int(word.text), word.confidence)
                 for word in words if word.text.isascii() and word.text.isdigit() and len(word.text) <= 3
                 and 9 <= word.height <= 31 and left + 2 <= word.x and word.x + word.width <= right - 2
-            ])
+            ]
+            reading = unique(candidates)
             if reading.value is not None:
                 return reading
+            if len(candidates) == 1 and candidates[0].confidence >= GOLD_AGREEMENT_FLOOR:
+                threshold_reads.append(candidates[0])
+
+        # The same clean digits through both brightness thresholds may still
+        # be useful below the single-read bar. Frame confirmation still applies.
+        if len(threshold_reads) == 2 and threshold_reads[0].value == threshold_reads[1].value:
+            strongest = max(threshold_reads, key=lambda candidate: candidate.confidence)
+            if strongest.confidence >= GOLD_AGREEMENT_BEST_MIN:
+                return strongest
         return reading
 
     def read_hp(self, view: HudView) -> Reading:
