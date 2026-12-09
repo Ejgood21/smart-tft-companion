@@ -444,17 +444,23 @@ window.smartTftCarousel = (() => {
       show("goal-item-title", `Item advice for ${guide.title}`);
       put("goal-item-cards", owned.map(({item, emblem}) => {
         const result = ItemAdvisor.advise(item.apiName, guide, targets, emblem,
-          unit => strictBuilds(unit, snapshot), {units, items});
+          unit => strictBuilds(unit, snapshot), {units, items}, lastSnapshot?.inputs.hud.stage);
         const itemId = item.type === "components" ? short(item.apiName) : Academy.itemMap.get(item.apiName);
         const heading = `<h3 aria-label="${esc(item.name)}">${icon(itemId)}</h3>`;
         const shell = `<article class="goal-item-card" data-advice-item="${esc(item.apiName)}">${heading}`;
         if (result.status === "unused") return shell + "<p>No matching build.</p></article>";
         if (result.status === "loading") return shell + "<p>Checking builds…</p></article>";
         if (result.status === "unavailable") return shell + "<p>Builds unavailable.</p></article>";
+        if (result.status === "carry") {
+          return shell + `<p>Try ${esc(units.get(result.unit).name)}, the Academy guide’s main carry for ${esc(guide.title)}.</p></article>`;
+        }
+        if (result.status === "no-holder") {
+          return shell + `<p>No good holder found for ${esc(guide.title)}.</p></article>`;
+        }
         const {comp, build} = result;
         const renderBuild = ({comp, build}) => `<div class="holder-build"><strong>${esc(units.get(build.unit).name)} · ${esc(comp.title)}</strong>
           <div>${build.items.map(id => icon(Academy.itemMap.get(id))).join("")}</div>
-          <small>${ItemAdvisor.badge(build.tier)} · ${build.avg.toFixed(2)} average place · ${build.games.toLocaleString()} games</small></div>`;
+          <small>MetaTFT across comps · ${ItemAdvisor.badge(build.tier)} · ${build.avg.toFixed(2)} average place · ${build.games.toLocaleString()} games</small></div>`;
         const pivot = emblem && ItemAdvisor.recommended(build.tier) && comp.id !== guide.id && !CompFinder.goalLock
           ? `<button type="button" data-item-pivot="${esc(comp.id)}">Pivot to ${esc(comp.title)}</button>` : "";
         return shell + renderBuild(result) + result.alternatives.map(renderBuild).join("") + pivot + "</article>";
@@ -848,6 +854,7 @@ window.smartTftCarousel = (() => {
         if (!response.ok) throw new Error("Feed unavailable");
         const next = await response.json();
         if (resetting || match !== undefined && next.match < match) return;
+        const stageChanged = lastSnapshot?.inputs.hud.stage !== next.inputs.hud.stage;
         lastSnapshot = next;
         let redraw = false;
         if (match !== undefined && match !== next.match) {
@@ -902,6 +909,7 @@ window.smartTftCarousel = (() => {
           redraw = applyPin(next.pin) || redraw;
         }
         if (redraw) draw();
+        else if (stageChanged) renderItemAdvice();
         void syncPlan();
         renderDecisions(next);
         renderCarousel(next, true);

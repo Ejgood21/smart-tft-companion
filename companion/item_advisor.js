@@ -18,19 +18,41 @@ const ItemAdvisor = (() => {
       && build.items.every(id => id !== PLACEHOLDER && known.has(id));
   }
 
-  function matchingBuilds(comp, item, snapshots, known) {
-    const units = comp.finalComp.map(row => row.apiName).filter(id => snapshots.get(id)?.status === "ready");
-    const candidates = units.flatMap(unit => snapshots.get(unit).builds
-      .filter(build => validBuild(build, item, known)).map(build => ({...build, unit})));
+  function matchingBuilds(item, snapshots, known) {
+    const candidates = [...snapshots].flatMap(([unit, snapshot]) => snapshot.status === "ready"
+      ? snapshot.builds.filter(build => validBuild(build, item, known)).map(build => ({...build, unit}))
+      : []);
     return candidates.sort((a, b) => tiers.indexOf(a.tier) - tiers.indexOf(b.tier)
       || b.games - a.games || a.avg - b.avg || a.unit.localeCompare(b.unit));
   }
 
-  function advise(item, goal, ranked, emblem, lookup, known) {
+  function adviseGoal(item, goal, lookup, known, stage) {
+    const early = /^[1-3]-\d+$/.test(stage ?? "") ? goal.earlyComp ?? [] : [];
+    const holders = new Set([...goal.finalComp, ...early]
+      .filter(row => row.items?.length && known.units.has(row.apiName)).map(row => row.apiName));
+    const snapshots = new Map([...holders].map(unit => [unit, lookup(unit)]));
+    const builds = matchingBuilds(item, snapshots, known.items);
+    if (builds.length) {
+      const [best, ...others] = [...tiers].flatMap(tier => {
+        const build = builds.find(row => row.tier === tier);
+        return build ? [{comp: goal, build}] : [];
+      });
+      return {status: "match", ...best, alternatives: others};
+    }
+    const data = [...snapshots.values()];
+    if (data.some(row => row.status === "loading")) return {status: "loading"};
+    if (data.some(row => row.status === "unavailable")) return {status: "unavailable"};
+
+    const carry = goal.mainChampion?.apiName;
+    return known.units.has(carry) ? {status: "carry", unit: carry} : {status: "no-holder"};
+  }
+
+  function advise(item, goal, ranked, emblem, lookup, known, stage) {
     if (item === PLACEHOLDER) return {status: "unused"};
-    const ordered = emblem ? [...ranked].sort((a, b) => compTiers.indexOf(a.guide.tier) - compTiers.indexOf(b.guide.tier)
-      || b.fitScore - a.fitScore || a.guide.title.localeCompare(b.guide.title)).map(row => row.guide)
-      : [goal, ...ranked.map(row => row.guide).filter(comp => comp.id !== goal.id)];
+    if (!emblem) return adviseGoal(item, goal, lookup, known, stage);
+
+    const ordered = [...ranked].sort((a, b) => compTiers.indexOf(a.guide.tier) - compTiers.indexOf(b.guide.tier)
+      || b.fitScore - a.fitScore || a.guide.title.localeCompare(b.guide.title)).map(row => row.guide);
     const references = new Map();
     const bestReference = () => [...tiers].map(tier => references.get(tier)).find(Boolean);
     let unavailable = false;
@@ -43,7 +65,7 @@ const ItemAdvisor = (() => {
       const units = new Set(comp.finalComp.map(row => row.apiName).filter(id => known.units.has(id)));
       const snapshots = new Map([...units].map(unit => [unit, lookup(unit)]));
       const data = [...snapshots.values()];
-      const builds = matchingBuilds(comp, item, snapshots, known.items);
+      const builds = matchingBuilds(item, snapshots, known.items);
       for (const build of builds) {
         if (!references.has(build.tier)) references.set(build.tier, {comp, build});
       }

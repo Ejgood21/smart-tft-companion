@@ -152,13 +152,13 @@ def main():
                 unit = params["id"][0]
                 response = {**data[f"/tft-stat-api/unit_detail_{endpoint}"], "unit": unit}
                 if endpoint == "items" and params.get("strict") == ["1"]:
-                    owned = {"DA_19_Ahri": [EMBLEM, CROSS_ITEM], "DA_Zeri19": [ARTIFACT]}.get(unit, [])
+                    owned = {"DA_19_Ahri": [EMBLEM, CROSS_ITEM], "DA_Annie19": [ARTIFACT], "DA_Zeri19": [CROSS_ITEM]}.get(unit, [])
                     response["builds"] = [
                         {"places": [70, 30, 0, 0, 0, 0, 0, 0],
                          "buildNames": f"{item}|DA_RabadonsDeathcap|DA_SpearOfShojin"}
                         for item in [*owned, "TFT_Emblem_CHANGEME"]
                     ]
-                    if unit == "DA_Zeri19":
+                    if unit == "DA_Annie19":
                         cap, shojin, gauntlet, giant = "DA_RabadonsDeathcap", "DA_SpearOfShojin", "DA_JeweledGauntlet", "DA_GiantSlayer"
                         for parts, fifth in (
                             ((cap, gauntlet), 10), ((cap, giant), 20),  # S
@@ -507,11 +507,14 @@ def main():
             expect(emblem).not_to_contain_text("Arcanist Emblem")
             expect(cards.locator(f'[data-advice-item="{UNUSED_EMBLEM}"]')).to_have_text("No matching build.")
             artifact = cards.locator(f'[data-advice-item="{ARTIFACT}"]')
-            expect(artifact).to_contain_text("Zeri · Moon Reroll")
+            expect(artifact).to_contain_text("Annie · Moon Reroll")
+            expect(artifact).to_contain_text("MetaTFT across comps")
             expect(artifact.locator(".meta-tier b")).to_have_text(list("SABCD"))
             expect(artifact.locator('[data-recommended="true"] b')).to_have_text(list("SA"))
             expect(artifact.locator('[data-recommended="false"] b')).to_have_text(list("BCD"))
-            expect(cards.locator(f'[data-advice-item="{CROSS_ITEM}"]')).to_contain_text("Ahri · High Tower Fast 9")
+            fallback = cards.locator(f'[data-advice-item="{CROSS_ITEM}"]')
+            expect(fallback).to_have_text("Try Annie, the Academy guide’s main carry for Moon Reroll.")
+            expect(fallback.locator(".holder-build, .meta-tier")).to_have_count(0)
             below = cards.locator(f'[data-advice-item="{UNUSED_ITEM}"]')
             expect(below.locator('.holder-build img[title="Forbidden Idol"]')).to_be_visible()
             expect(below.locator('.meta-tier[data-recommended="false"] b')).to_have_text("B")
@@ -558,6 +561,52 @@ def main():
             restore = overlay_page.locator("#completed [data-action='restore']").first
             expect(restore).to_be_visible()
             expect(overlay_page.locator("#completed .completeitem").first).to_have_attribute("title", re.compile(re.escape(marked)))
+            holder = overlay_page.locator("#completed .completed-holder").first
+            viewport = overlay_page.viewport_size
+            for width, height in ((1440, 900), (3440, 1440)):
+                overlay_page.set_viewport_size({"width": width, "height": height})
+                holder.click()
+                holder_dialog = overlay_page.get_by_role("dialog", name="Item holder")
+                select = holder_dialog.locator("#holder-select")
+                choice = select.input_value() or "Unassigned"
+                # A full final lineup must scroll; the pinned fixture only has two units.
+                select.evaluate("""el => {
+                  for (let i = 0; i < 9; i++) el.add(new Option('Fixture champion ' + i), 1);
+                }""")
+                holder_dialog.get_by_role("button", name="Item holder", exact=True).press("ArrowDown")
+                search = holder_dialog.get_by_role("searchbox", name="Search item holder")
+                expect(search).to_be_focused()
+                popup = holder_dialog.locator(".icon-select-popup")
+                assign = holder_dialog.get_by_role("button", name="Assign item")
+                bounds = holder_dialog.bounding_box()
+                for box in (popup.bounding_box(), assign.bounding_box()):
+                    assert bounds["y"] <= box["y"] and box["y"] + box["height"] <= bounds["y"] + bounds["height"]
+                expect(search).to_be_in_viewport(ratio=1)
+                expect(assign).to_be_in_viewport(ratio=1)
+                options = holder_dialog.get_by_role("group", name="Item holder options")
+                last_option = options.get_by_role("button").last
+                search.press("End")
+                expect(last_option).to_be_focused()
+                expect(last_option).to_be_in_viewport(ratio=1)
+                assert options.evaluate("el => el.scrollTop") > 0
+                search.fill(choice)
+                expect(options.get_by_role("button")).to_have_count(1)
+                search.press("Enter")
+                assign.click()
+                expect(holder_dialog).to_have_count(0)
+            overlay_page.set_viewport_size(viewport)
+            overlay_page.locator("#position-board .board-champion").first.click()
+            reference = overlay_page.locator("#meta-reference")
+            expect(reference).to_be_visible()
+            for label in ("Champion", "Containing item"):
+                reference.get_by_role("button", name=label, exact=True).click()
+                search = reference.get_by_role("searchbox", name=f"Search {label.lower()}")
+                expect(search).to_be_in_viewport(ratio=1)
+                popup = reference.locator(".icon-select-popup:visible").bounding_box()
+                box = reference.bounding_box()
+                assert box["y"] <= popup["y"] and popup["y"] + popup["height"] <= box["y"] + box["height"]
+                search.press("Escape")
+            reference.get_by_role("button", name="Close builds").click()
             restore.click()
             expect(overlay_page.locator("#queue .qcard h3", has_text=marked).first).to_be_visible()
             expect(strips.first).to_be_empty()
