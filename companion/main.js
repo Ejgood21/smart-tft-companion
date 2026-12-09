@@ -93,6 +93,25 @@ window.smartTftCarousel = (() => {
     itemAdvice.hidden = true;
     itemAdvice.innerHTML = '<h2 id="goal-item-title">Item advice</h2><div id="goal-item-cards"></div>';
     el("owned-items-strip").after(itemAdvice);
+    const scan = document.createElement("div");
+    scan.className = "item-scan";
+    scan.innerHTML = '<button type="button" id="analyze-items">Analyze items now</button><p id="item-scan-note" role="status"></p>';
+    el("owned-items-strip").prepend(scan);
+    let itemScanId = null;
+    const scanButton = el("analyze-items");
+    scanButton.addEventListener("click", async () => {
+      scanButton.disabled = true;
+      show("item-scan-note", "Checking items…");
+      if (el("owned-empty")) el("owned-empty").hidden = true;
+      try {
+        const response = await fetch("/analyze-items", {method: "POST", signal: AbortSignal.timeout(2000)});
+        if (!response.ok) throw new Error("Scan unavailable");
+        itemScanId = (await response.json()).id;
+      } catch {
+        show("item-scan-note", "Couldn’t read any items. Try from your board during planning.");
+        scanButton.disabled = false;
+      }
+    });
     const ring = document.createElement("div");
     const motion = new CarouselMotion();
     ring.id = "carousel-ring";
@@ -128,7 +147,7 @@ window.smartTftCarousel = (() => {
 
     const componentId = key => "DA_Component_" + key;
     const short = id => id.replace(/^DA_Component_/, "");
-    const icon = id => byId[id]?.icon ? `<img class="icon" src="${esc(byId[id].icon)}" alt="">` : "";
+    const icon = id => byId[id]?.icon ? `<img class="icon" src="${esc(byId[id].icon)}" alt="${esc(byId[id].name)}" title="${esc(byId[id].name)}">` : "";
     const bank = state => ({ ...captured, ...state.enteredComponents });
     const idMap = () => new Map(Academy.snapshot.items.map(item => [Academy.itemMap.get(item.apiName), item.apiName]));
     const completedCounts = state => state.queue.reduce((counts, row) => {
@@ -283,15 +302,23 @@ window.smartTftCarousel = (() => {
 
     function drawOwnership() {
       const names = new Map(Academy.snapshot.items.map(item => [item.apiName, item.name]));
-      const columns = [["loose", "Bench components"], ["equipped", "Equipped items"]];
-      put("owned-items", columns.map(([place, label]) => {
-        const rows = Object.entries(boardInventory?.ownedStrip?.[place] ?? {}).map(([id, count]) => {
+      const completed = new Map((boardInventory?.itemTotals ?? []).filter(row => !row.id.startsWith("DA_Component_")).map(row => [row.id, row.count]));
+      for (const [item, count] of Object.entries(completedCounts(view.getState()))) {
+        const id = Academy.itemInfo(item)?.apiName;
+        if (id) completed.set(id, Math.max(count, completed.get(id) ?? 0));
+      }
+      const loose = Object.entries(boardInventory?.ownedStrip?.loose ?? {});
+      const columns = [["loose", "Bench components", loose], ["equipped", "Completed items", [...completed]]];
+      put("owned-items", columns.map(([place, label, entries]) => {
+        const rows = entries.map(([id, count]) => {
           const item = place === "loose" ? short(id) : Academy.itemMap.get(id);
           const name = byId[item]?.name ?? names.get(id) ?? "Unknown item";
           return `<span class="owned-item" role="listitem" data-item="${esc(id)}" aria-label="${esc(name)} ×${count}" title="${esc(name)}">${icon(item)}<span>×${count}</span></span>`;
         });
         return `<div class="owned-column" data-place="${place}" role="list" aria-label="${label}">${rows.join("")}</div>`;
-      }).join(""));
+      }).join("") + (!loose.length && !completed.size ? '<p id="owned-empty">No items detected yet.</p>' : ''));
+      const empty = el("owned-empty");
+      if (empty) empty.hidden = Boolean(el("item-scan-note").textContent);
     }
 
     function displayPlan(state) {
@@ -381,22 +408,19 @@ window.smartTftCarousel = (() => {
       put("goal-item-cards", owned.map(({item, emblem}) => {
         const result = ItemAdvisor.advise(item.apiName, guide, targets, emblem,
           unit => strictBuilds(unit, snapshot), {units, items});
-        if (result.status === "unused") {
-          return `<article class="goal-item-card" data-advice-item="${esc(item.apiName)}"><p>${esc(ItemAdvisor.noUse(item.name, emblem))}</p></article>`;
-        }
-        const heading = `<h3>${esc(item.name)}</h3>`;
+        const itemId = item.type === "components" ? short(item.apiName) : Academy.itemMap.get(item.apiName);
+        const heading = `<h3 aria-label="${esc(item.name)}">${icon(itemId)}</h3>`;
         const shell = `<article class="goal-item-card" data-advice-item="${esc(item.apiName)}">${heading}`;
-        if (result.status === "loading") return shell + "<p>Checking S/A builds…</p></article>";
-        if (result.status === "unavailable") return shell + "<p>S/A builds unavailable.</p></article>";
+        if (result.status === "unused") return shell + "<p>No matching build.</p></article>";
+        if (result.status === "loading") return shell + "<p>Checking builds…</p></article>";
+        if (result.status === "unavailable") return shell + "<p>Builds unavailable.</p></article>";
         const {comp, build} = result;
-        const holder = units.get(build.unit).name;
-        const names = build.items.map(id => items.get(id).name);
-        const line = comp.id === guide.id ? `Fits ${guide.title}.` : `No use found for ${guide.title}. ${holder} uses it in ${comp.title}.`;
-        const pivot = emblem && comp.id !== guide.id && !CompFinder.goalLock
+        const renderBuild = ({comp, build}) => `<div class="holder-build"><strong>${esc(units.get(build.unit).name)} · ${esc(comp.title)}</strong>
+          <div>${build.items.map(id => icon(Academy.itemMap.get(id))).join("")}</div>
+          <small>${ItemAdvisor.badge(build.tier)} · ${build.avg.toFixed(2)} average place · ${build.games.toLocaleString()} games</small></div>`;
+        const pivot = emblem && ItemAdvisor.recommended(build.tier) && comp.id !== guide.id && !CompFinder.goalLock
           ? `<button type="button" data-item-pivot="${esc(comp.id)}">Pivot to ${esc(comp.title)}</button>` : "";
-        return shell + `<p><strong>${esc(holder)} · ${esc(comp.title)}</strong></p>
-          <p>${names.map(esc).join(" · ")}</p><small>${build.tier} tier · ${build.avg.toFixed(2)} average place · ${build.games.toLocaleString()} games</small>
-          <p>${esc(emblem ? `${holder} uses this emblem in an ${build.tier}-tier build for ${comp.title}.` : line)}</p>${pivot}</article>`;
+        return shell + renderBuild(result) + result.alternatives.map(renderBuild).join("") + pivot + "</article>";
       }).join(""));
     }
 
@@ -468,6 +492,9 @@ window.smartTftCarousel = (() => {
       captured = {};
       bag = {};
       autoAugments = {};
+      itemScanId = null;
+      scanButton.disabled = false;
+      show("item-scan-note", "");
       CompFinder.goalLock = null;
       heldShop = [];
       heldCrafts = [];
@@ -675,8 +702,7 @@ window.smartTftCarousel = (() => {
         }
       }
       el("capture-craftable").dataset.stale = !ready;
-      put("capture-craftable", heldCrafts.map(item => `<span>${icon(item.id)}
-        ${esc(byId[item.id]?.name)}${item.onBoard ? " · Finish on board" : ""}</span>`).join(""));
+      put("capture-craftable", heldCrafts.map(item => `<span>${icon(item.id)}${item.onBoard ? " Finish on board" : ""}</span>`).join(""));
     }
 
     function ringArt(row) {
@@ -799,6 +825,12 @@ window.smartTftCarousel = (() => {
         }
         if (match !== next.match) savedPlan = "";
         match = next.match;
+        if (itemScanId !== null && next.itemScan?.id >= itemScanId && next.itemScan.status !== "pending") {
+          show("item-scan-note", next.itemScan.status === "read" ? "" : "Couldn’t read any items. Try from your board during planning.");
+          scanButton.disabled = false;
+          itemScanId = null;
+          redraw = true;
+        }
         if (next.inputs.catalogRevision) {
           const observed = {}, completed = {};
           for (const row of next.inventory.itemTotals ?? []) {
@@ -809,6 +841,9 @@ window.smartTftCarousel = (() => {
           boardPriority = next.carousel.priority;
           boardPriorityGoal = next.goal?.id;
           boardPriorityQueue = JSON.stringify(next.carousel.queue);
+        } else if (next.itemBench.fresh) {
+          const loose = Object.fromEntries(next.itemBench.components.map(row => [row.id, row.count]));
+          boardInventory = {...boardInventory, ownedStrip: {loose}};
         }
         const lock = next.compRecommendation.lock ?? null;
         if (JSON.stringify(CompFinder.goalLock ?? null) !== JSON.stringify(lock)) {

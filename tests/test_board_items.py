@@ -4,6 +4,7 @@ from io import BytesIO
 from time import perf_counter
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -28,19 +29,24 @@ WIDE = Layout("Centered 16:9 viewport", (440, 0, 3000, 1440))
 
 
 def planning_frame(width, *, enemy=False, scout=False, far_ally=False, hidden=False, shift=0, unread=False,
-                   all_unread=False, stocked=False, item_row=None):
+                   all_unread=False, stocked=False, item_row=None, deployment=False, hud_scale=1.0):
     """A labeled capture-style fixture with framed, actual bundled item art."""
     image = Image.new("RGB", (1920, 1080), "#414a54")
     draw = ImageDraw.Draw(image)
     if width:
         draw.rectangle((730, 44, 1175, 52), fill="#131a20")
         draw.rectangle((1175 - width, 45, 1174, 51), fill=(88, 207, 221))
+    if deployment:
+        slash = ((1033, 231), (1060, 231), (991, 319), (960, 319))
+        draw.polygon([(round(960 + (x - 960) * hud_scale), round(275 + (y - 275) * hud_scale))
+                      for x, y in slash], fill="#242b34")
 
     def health(x, y, color, items=(), rail=64, side=25):
+        rail, side = round(rail * hud_scale), round(side * hud_scale)
         draw.rectangle((x - 2, y - 2, x + rail + 1, y + 8), fill="#101317")
         draw.rectangle((x, y, x + rail - 1, y + 3), fill=color)
         for i, ident in enumerate(items):
-            left, top = x - 6 + i * side, y + 10
+            left, top = x - round(6 * hud_scale) + i * side, y + round(10 * hud_scale)
             draw.rectangle((left, top, left + side - 1, top + side - 1), fill="#101317")
             if ident == "unknown":
                 draw.rectangle((left + 1, top + 1, left + side - 2, top + side - 2), fill="#ff44ee")
@@ -102,6 +108,66 @@ class BoardItemTests(unittest.TestCase):
                 result = self.read(reader, 4, 315, **layout)
                 self.assertIsNotNone(result, reader.last_attempt)
                 self.assertEqual(dict(result.counts), {ROD: 2, GAUNTLET: 1})
+
+    def test_ultrawide_deployment_recovers_before_any_observed_round_transition(self):
+        size = (3440, 1440)
+        layout = Layout("Full frame", (0, 0, *size), 1.15)
+        for manual in (False, True):
+            for scene in ({"deployment": True}, {"deployment": True, "scout": True},
+                          {"deployment": True, "enemy": True}, {"deployment": False}):
+                with self.subTest(manual=manual, scene=scene):
+                    reader = BoardItemReader()
+                    # A reducing cyan timer alone can belong to combat. The
+                    # visual fallback needs the marker and the existing home checks.
+                    for captured, width in ((1, 310), (2, 295)):
+                        standard = planning_frame(width, hud_scale=1.15, **scene)
+                        frame = Image.new("RGB", size, "#394142")
+                        frame.paste(standard.resize((2560, 1440), Image.Resampling.BICUBIC), (440, 0))
+                        result = reader.read(frame, layout, self.catalog, "4-6", captured,
+                                             home_shop=True, overlay=False, manual=manual)
+                    self.assertEqual(reader.window.reason, "No consecutive planning round observed")
+                    if scene == {"deployment": True}:
+                        self.assertIsNotNone(result, reader.last_attempt)
+                        self.assertIn((GAUNTLET, 1), result.counts)
+                    else:
+                        self.assertIsNone(result)
+                        self.assertFalse(reader.home_view)
+
+    def test_clicked_scan_reads_bench_and_board_and_empty_scan_holds_inventory(self):
+        source = LiveCatalog(lambda: self.catalog)
+        source.refresh()
+        feed = Feed(source)
+        feed.set_capture("fixture")
+        worker = CaptureWorker(feed)
+        worker.board_reader, worker.item_reader = BoardItemReader(), ItemBenchReader()
+        shop = ShopReading(self.catalog.patch, (ShopSlot(self.catalog.champions[0], .99),))
+        worker.shop_reader = SimpleNamespace(read=lambda *_: shop)
+        votes = ConfirmReadings()
+        size = (3440, 1440)
+        layout = Layout("Full frame", (0, 0, *size), 1.15)
+        hud = {name: Reading(value) for name, value in {"gold": 15, "level": 7, "stage": "4-6", "hp": None}.items()}
+        observation = Observation(layout, {}, hud, [], "4-6")
+
+        def replay(scene, tray):
+            frame = Image.new("RGB", size, "#394142")
+            frame.paste(scene.resize((2560, 1440), Image.Resampling.BICUBIC), (440, 0))
+            frame.paste(bench_frame(tray, size, 1.15).crop((0, 0, 187, 1440)), (0, 0))
+            for _ in range(2):
+                worker.analyze(SimpleNamespace(observe=lambda _: observation), votes, frame, perf_counter())
+
+        requested = feed.request_item_scan()
+        replay(planning_frame(None, deployment=True, item_row=(GAUNTLET,), hud_scale=1.15), [ROD])
+        state = feed.read()
+        strip = {"loose": {ROD: 1}, "equipped": {GAUNTLET: 1}}
+        self.assertEqual(state["inventory"]["ownedStrip"], strip)
+        self.assertEqual(state["itemScan"], {"id": requested, "status": "read"})
+        requested = feed.request_item_scan()
+        replay(planning_frame(None, deployment=True, hidden=True, hud_scale=1.15), [])
+        self.assertEqual(feed.read()["inventory"]["ownedStrip"], strip)
+        with patch("companion.service.perf_counter", return_value=requested + 6):
+            state = feed.read()
+        self.assertEqual(state["itemScan"], {"id": requested, "status": "empty"})
+        self.assertEqual(state["inventory"]["ownedStrip"], strip)
 
     def test_vetoes_scouting_visitors_foreign_bars_and_overlays(self):
         for scene, expected in (({"scout": True}, "Return Home control visible"),

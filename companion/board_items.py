@@ -5,13 +5,14 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import lru_cache
 from io import BytesIO
+from itertools import product
 
 import numpy as np
 from PIL import Image
 
 from .carousel_capture import ArtMatcher, artwork, carousel_round, viewport_frame
 from .comp_recommendation import round_number
-from .hud import Layout
+from .hud import Layout, REFERENCE_SIZE
 from .live_data import Catalog
 from .state import ConfirmReadings, FRESH_SECONDS, Reading
 
@@ -86,6 +87,36 @@ def return_home(pixels: np.ndarray) -> bool:
              and a <= 215 <= b]
     return any(33 <= y2 - y1 <= 87 and abs(a1 - a2) <= 4 and abs(b1 - b2) <= 4
                for n, (y1, a1, b1) in enumerate(edges) for y2, a2, b2 in edges[n + 1:])
+
+
+@lru_cache(maxsize=1)
+def capacity_samples() -> tuple[np.ndarray, ...]:
+    # The tall, skewed slash in the painted unit-capacity display is shown
+    # during deployment. Its stroke stays centered and scales with height.
+    x, y, h, slope, width = np.asarray(list(product(
+        range(994, 1107, 3), range(195, 268, 3), (64, 72, 80, 88, 96, 104, 112),
+        (-.55, -.66, -.77), (15, 19, 23, 28, 32),
+    ))).T[:, :, None]
+
+    def indices(fractions, offset):
+        row = np.rint(y + h * np.asarray(fractions)).astype(np.int32)
+        col = np.rint(x + slope * (row - y) + offset).astype(np.int32)
+        return row * REFERENCE_SIZE[0] + col
+
+    side = (.10, .22, .34, .46, .58, .70, .82, .90)
+    return (indices(side, -4), indices(side, 4), indices(side, width + 4), indices(side, width - 4),
+            indices((-.06, 1.06), width / 2), indices((.08, .93), width / 2))
+
+
+def deployment_marker(image: Image.Image) -> bool:
+    shade = np.asarray(image.convert("L"), dtype=np.int16).ravel()
+    outer_l, inner_l, outer_r, inner_r, caps, inside = capacity_samples()
+    closed = np.all(shade[caps] - shade[inside] >= 8, axis=1)
+    # A sharp, consistently dark edge on both sides and both caps rules out
+    # single diagonals in arena scenery, health bars, and the combat timer.
+    left_edges = np.sum(shade[outer_l[closed]] - shade[inner_l[closed]] >= 12, axis=1)
+    right_edges = np.sum(shade[outer_r[closed]] - shade[inner_r[closed]] >= 12, axis=1)
+    return bool(np.any((left_edges >= 6) & (right_edges >= 6)))
 
 
 @dataclass
@@ -296,7 +327,8 @@ class BoardItemReader:
         self.home_view = False
 
     def read(self, frame: Image.Image, layout: Layout, catalog: Catalog | None, stage: str | None, captured: float,
-             *, home_shop: bool, overlay: bool, verify_shop: Callable[[], bool] | None = None) -> BoardReading | None:
+             *, home_shop: bool, overlay: bool, verify_shop: Callable[[], bool] | None = None,
+             manual: bool = False) -> BoardReading | None:
         self.home_view = False
         if layout != self.layout or (catalog and catalog.patch) != self.patch:
             self.reset()
@@ -306,9 +338,13 @@ class BoardItemReader:
         width = planning_bar(pixels)
         reason = "planning countdown unconfirmed"
         phase = self.window.observe(stage, width, captured)
-        if phase and return_home(pixels):
+        # A click requires current deployment evidence. Automatic reads can
+        # also recover a home planning view if capture missed the round start.
+        marker = not overlay and (manual or not phase) and deployment_marker(image)
+        gate = marker if manual else phase or marker
+        if gate and return_home(pixels):
             reason = "Return Home control visible"
-        elif phase and not overlay and (home_shop or (verify_shop is not None and verify_shop())):
+        elif gate and not overlay and (home_shop or (verify_shop is not None and verify_shop())):
             bars = health_bars(pixels)
             own = tuple(b for b in bars if not b.enemy and BOARD_Y[0] <= b.y < BOARD_Y[1])
             if any(b.enemy for b in bars) or any(b.y < BOARD_Y[0] or BOARD_Y[1] <= b.y < 649 for b in bars):
@@ -322,18 +358,19 @@ class BoardItemReader:
                         or len(own) != len(previous[0])
                         or any(abs(a.x - b.x) > 3 or abs(a.y - b.y) > 3 for a, b in zip(own, previous[0]))):
                     self.agreement.reset()
-                    self.last_attempt = {"reason": "board changed between frames", "timerPx": width}
+                    self.last_attempt = {"reason": "board changed between frames", "timerPx": width,
+                                         "deploymentMarker": marker}
                     return None
                 self.home_view = True
                 if catalog is None:
-                    self.last_attempt = {"reason": "item catalog unavailable", "timerPx": width}
+                    self.last_attempt = {"reason": "item catalog unavailable", "timerPx": width, "deploymentMarker": marker}
                     return None
                 allowed = frozenset(item.id for item in catalog.items
                                     if item.kind not in ("consumables", "charms"))
                 rows = []
                 counts, confidence, unread = scan_items(image, pixels, own, allowed, rows)
                 self.last_attempt = {"timerPx": width, "bars": len(own), "rows": rows,
-                                     "counts": dict(counts), "unread": unread}
+                                     "counts": dict(counts), "unread": unread, "deploymentMarker": marker}
                 if unread and not counts:
                     self.agreement.reset()
                     self.last_attempt["reason"] = "equipped items unread"
@@ -341,8 +378,10 @@ class BoardItemReader:
                 result = self.agreement.update({"board": Reading(repr(counts), confidence)}, captured)["board"]
                 self.last_attempt["reason"] = "confirmed" if result.value is not None else "awaiting another frame"
                 return BoardReading(catalog.patch, counts, result.confidence, unread) if result.value is not None else None
-        elif phase:
+        elif gate:
             reason = "home shop unconfirmed or overlay visible"
+        elif manual:
+            reason = "No visible deployment marker"
         self.reset()
-        self.last_attempt = {"reason": reason, "timerPx": width}
+        self.last_attempt = {"reason": reason, "timerPx": width, "deploymentMarker": marker}
         return None

@@ -71,6 +71,14 @@ class FeedServerTests(unittest.TestCase):
         state = json.loads(self.request()[2])
         self.assertEqual((state["status"], state["capture"], state["game"]), ("idle", "declined", None))
 
+    def test_item_scan_requires_matching_local_origin(self):
+        self.feed.set_capture("fixture")
+        self.assertEqual(self.request("POST", "/analyze-items")[0], 403)
+        self.assertEqual(self.request("POST", "/analyze-items", {"Origin": CAROUSEL_ORIGIN})[0], 403)
+        status, _, body = self.request("POST", "/analyze-items", {"Origin": f"http://127.0.0.1:{self.server.server_port}"})
+        self.assertEqual(status, 202)
+        self.assertEqual(self.feed.read()["itemScan"], {**json.loads(body), "status": "pending"})
+
     def test_automatic_goal_is_shared_and_only_changes_on_selection(self):
         live = carousel_catalog()
         source = LiveCatalog(lambda: live)

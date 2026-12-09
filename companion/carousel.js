@@ -850,13 +850,13 @@ module.exports = function createDecisionPlanner({Academy, MetaBuilds, PlanAdviso
     subtract(ids,owned){const out=[...ids];for(const id of owned){let at=out.indexOf(id);if(at<0)at=out.findIndex(x=>Academy.itemMatches(x,id));if(at<0)return null;out.splice(at,1);}return out;},
     commitments(plan,name){const pending=this.pending(plan,name).map(q=>q.item);return (plan.pivotIntents?.[Academy.normalizeName(name)]||[]).filter(id=>pending.includes(id));},
     missing(ids,pool){let n=0;pool={...pool};for(const id of ids)for(const c of byId[id].recipe){if(pool[c]>0)pool[c]--;else n++;}return n;},
-    builds(plan,name,{item='',allowSpecial=false,keepIntents=true}={}){
+    builds(plan,name,{item='',allowSpecial=false,keepIntents=true,includeBelow=false}={}){
       const data=MetaBuilds.dataFor({champion:name}),unit=MetaBuilds.champion(name);
       if(!unit||data?.unit!==unit.apiName||!MetaBuilds.isCompatible(data))return [];
       const equipped=this.equipped(plan,name),pending=this.pending(plan,name).map(q=>q.item),intents=keepIntents?this.commitments(plan,name):[];
       const seen=new Set(),result=[];
       for(const b of data.builds){
-        if(!['S','A'].includes(b.tier)||b.games<100)continue;
+        if(!includeBelow&&(!['S','A'].includes(b.tier)||b.games<100))continue;
         const ids=b.items.map(id=>Academy.itemMap.get(id));if(ids.some(id=>!byId[id]))continue;
         if(ids.reduce((n,id)=>n+CompFinder.slotCost(id),0)>3)continue;
         const rest=this.subtract(ids,equipped);if(!rest||!rest.length||!MetaBuilds.fits(rest,intents)||item&&!rest.includes(item))continue;
@@ -868,14 +868,15 @@ module.exports = function createDecisionPlanner({Academy, MetaBuilds, PlanAdviso
       // Keep evidence important without making every tiny statistical difference
       // more important than several missing components or an existing plan.
       const urgent=plan.tempo==='urgent';
-      const utility=b=>({S:12,A:9}[b.tier])+Math.max(-1,Math.min(1,b.score))*4+b.retained*1.8-b.missing*(urgent?2.2:.65);
-      return result.sort((a,b)=>utility(b)-utility(a)||b.games-a.games||a.items.join().localeCompare(b.items.join()));
+      const utility=b=>({S:12,A:9,B:6,C:3,D:0}[b.tier])+Math.max(-1,Math.min(1,b.score))*4+b.retained*1.8-b.missing*(urgent?2.2:.65);
+      return result.sort((a,b)=>Number('SA'.includes(b.tier))-Number('SA'.includes(a.tier))
+        || utility(b)-utility(a)||b.games-a.games||a.items.join().localeCompare(b.items.join()));
     },
-    pivot(plan,name,id){
+    pivot(plan,name,id,includeBelow=false){
       if(!byId[id])return null;
       // The newly selected item is an additional commitment beside equipment.
       // Existing unfinished intentions may be replaced by this explicit pivot.
-      return this.builds(plan,name,{item:id,allowSpecial:true,keepIntents:false})[0]||null;
+      return this.builds(plan,name,{item:id,allowSpecial:true,keepIntents:false,includeBelow})[0]||null;
     },
     applyBuild(plan,choice){
       const pending=this.pending(plan,choice.champion),pool=[...pending],replacements=choice.remaining.map(id=>{
@@ -887,7 +888,7 @@ module.exports = function createDecisionPlanner({Academy, MetaBuilds, PlanAdviso
       plan.queue=plan.queue.filter(q=>!oldIds.has(q.uid));plan.queue.splice(at<0?plan.queue.length:at,0,...replacements);
     },
     applyPivot(plan,name,id,mode='plan'){
-      const choice=this.pivot(plan,name,id);if(!choice)return false;
+      const choice=this.pivot(plan,name,id,true);if(!choice)return false;
       if(mode==='craft'&&!OfflineTracker.canCraft(plan.owned,byId[id]))return false;
       const owned=mode==='owned'?plan.queue.find(q=>q.done&&q.item===id&&!q.champion):null;
       if(mode==='owned'&&!owned)return false;
@@ -1272,8 +1273,8 @@ module.exports = function createMetaBuilds({DATA, byId, Academy, OfflineTracker,
     referenceBuilds(name,data=this.find(name,true)?.entry){
       if(!this.isCurrentSet(data)||data.unit!==this.champion(name)?.apiName)return [];
       const seen=new Set();
-      return data.builds.filter(b=>['S','A'].includes(b.tier))
-        .sort((a,b)=>'SA'.indexOf(a.tier)-'SA'.indexOf(b.tier)||b.score-a.score||b.games-a.games)
+      return [...data.builds]
+        .sort((a,b)=>'SABCD'.indexOf(a.tier)-'SABCD'.indexOf(b.tier)||b.score-a.score||b.games-a.games)
         .flatMap(b=>{
           const ids=b.items.map(id=>Academy.itemMap.get(id));
           if(ids.some(id=>!byId[id]))return [];
@@ -1716,9 +1717,10 @@ module.exports = function createPivotPlanner(model) {
     }
     return copies;
   }
-  function replace(state,uid,id,items,built=false){
+  function replace(state,uid,id,items,mode='plan'){
     const q=state.queue.find(q=>q.uid===uid),item=items.find(i=>i.id===id);
     if(!q||q.done||!item||q.item===id)return false;
+    const built=mode==='built';
     if(built&&!Tracker.canCraft(state.owned,item))return false;
     const holder=model.Academy.normalizeName(q.champion||'');
     const existing=!holder&&state.queue.find(row=>!row.done&&row.item===id&&
@@ -1726,10 +1728,12 @@ module.exports = function createPivotPlanner(model) {
     if(existing){
       state.queue=state.queue.filter(row=>row!==q);
       if(built)Tracker.complete(state,existing,item);
+      if(mode==='mark')Tracker.markBuilt(existing);
       return true;
     }
     q.academyItem||=q.item;q.planSource='manual';q.pivotFrom=q.item;q.item=id;delete q.earlyChampion;q.used={};q.done=false;
     if(built)Tracker.complete(state,q,item);
+    if(mode==='mark')Tracker.markBuilt(q);
     return true;
   }
   return {roles,labels,profile,register,available,candidate,suggest,addedQueueCopies,replace};
@@ -2120,6 +2124,12 @@ module.exports = function createTracker({LootTracker}) {
       q.done = true;
       return true;
     },
+    markBuilt(q) {
+      q.done = true;
+      q.received = true;
+      q.used = {};
+      q.usedSources = {};
+    },
     restore(state, q) {
       const h=LootTracker.ensure(state);
       for (const [id, n] of Object.entries(q.used || {})) {for(let k=0;k<n;k++)h.loose[id].push(q.usedSources?.[id]?.[k]||'other');state.owned[id] = (state.owned[id] || 0) + n;}
@@ -2208,7 +2218,7 @@ let state={queue:[],owned:{},pins:[]},history=[],storageOK=true;
 try {const saved=JSON.parse(localStorage.getItem(KEY));if(saved){state=OfflineTracker.cleanState(saved); state.enteredComponents=live.cleanOverrides(saved.enteredComponents); state.enteredCompleted=live.cleanCompleted(saved.enteredCompleted); state.overlayPin=saved.overlayPin===true; state.goalSource=['auto','overlay','manual'].includes(saved.goalSource)?saved.goalSource:state.overlayPin?'overlay':'manual';}} catch(e){storageOK=false;}
 LootTracker.ensure(state);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const icon=(id,cls='')=>`<img class="icon ${cls}" src="${byId[id].icon}" alt="" width="38" height="38">`;
+const icon=(id,cls='')=>`<img class="icon ${cls}" src="${byId[id].icon}" alt="${esc(byId[id].name)}" title="${esc(byId[id].name)}" width="38" height="38">`;
 const btn=(action,id,label,text,cls='',disabled=false)=>`<button data-action="${action}" data-id="${id}" data-focus="${action}-${id}" aria-label="${esc(label)}" title="${esc(label)}" class="${cls}" ${disabled?'disabled':''}>${text}</button>`;
 document.getElementById('app').innerHTML=`<header class="topbar"><div class="brand"><span id="pinned-comp-icon" hidden></span><svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M16 2 29 9v14l-13 7L3 23V9Z" stroke="currentColor" stroke-width="1.8"/><path d="m16 8 7 4v8l-7 4-7-4v-8Z" stroke="currentColor" stroke-width="1.8"/></svg><div><h1 id="app-title">Carousel</h1><div id="comp-fit" hidden></div><small>Ctrl + V anywhere to import</small></div></div><div class="topright"></div></header><main class="wrap"><div class="pagehead"><div class="actions"><button data-action="undo" id="undo" class="quiet" disabled>↶ Undo</button><button data-action="reset" class="quiet">New game</button></div></div><div id="storage-warning"></div><div class="climb-layout"><div class="climb-plan"><section id="owned-items-strip" aria-label="Owned items"><div id="owned-items"></div></section><div class="workspace"><section class="centercol" aria-labelledby="queue-title"><div class="queuehead"><div><h2 id="queue-title">Build Queue</h2></div></div><div id="queue"></div><div id="completed"></div></section><aside class="rightcol panel shopping" aria-labelledby="shopping-title"><div class="panelhead"><h2 id="shopping-title">Carousel priorities</h2><div id="next-item-badge" hidden></div></div><p class="shoppingintro">The components your builds still need.</p><div id="shopping" class="shoppinglist"></div><div class="shoppingfoot">★ Pins break ties in the queue.</div></aside></div></div></div><section class="bench panel" aria-labelledby="game-decisions-title"><div class="panelhead"><h2 id="game-decisions-title">Game decisions</h2></div></section><footer class="footer"><span id="saved">Saved in this browser</span><span>Bundled recipes · Patch ${esc(DATA.patch)} · verified ${esc(DATA.curatedAt)} · <a href="https://tftacademy.com/api/assets/items?set=${DATA.set}" target="_blank" rel="noopener">${esc(DATA.source)}</a><span id="recipe-freshness"> · may be stale</span></span></footer></main><div class="toast" id="toast" role="status" aria-live="polite"></div>`;
 let displayPlan=plan=>plan;
@@ -2225,7 +2235,7 @@ function render(){
    badgeText=`${icon(item.id)}<strong>Next: ${esc(item.name)}</strong><small>${status}</small>`;
  }
  if(badge.innerHTML!==badgeText)badge.innerHTML=badgeText;
- document.getElementById('queue').innerHTML=a.rows.map((q,n)=>{const i=byId[q.item],ready=i.recipe.length===2&&q.slots.every(c=>c.have);return `<article class="qcard" data-queue-uid="${q.uid}" aria-label="${esc(i.name)} · ${esc(q.champion||'Unassigned')}"><div class="qtop"><button class="queue-grip" aria-label="Reorder ${esc(i.name)}" aria-describedby="queue-drag-help" aria-pressed="false" data-focus="drag-${q.uid}">⠿</button>${icon(i.id)}<div class="itemtitle"><h3>${esc(i.name)}</h3>${q.champion?`<small class="item-owner">For ${q.earlyChampion&&q.earlyChampion!==q.champion?`${IconUI.championLabel(q.earlyChampion)} → `:''}${IconUI.championLabel(q.champion)}</small>`:'<small class="item-owner">Unassigned</small>'}</div><div class="recipe">${q.slots.map((c,idx)=>`${idx?'<span class="plus">+</span>':''}${c.have?`<span class="componentpill have" title="${esc(byId[c.id].name)} reserved for this item">${icon(c.id)}<span aria-hidden="true">✓</span></span>`:`<span class="componentpill" title="Needs ${esc(byId[c.id].name)}">${icon(c.id)}</span>`}`).join('')}</div>${btn('remove',q.uid,`Remove ${i.name}`,'×','remove')}</div><div class="qbottom"></div></article>`;}).join('')||(state.activeComp?'':`<div class="empty"><div class="emptyicon" aria-hidden="true">${done.length?'✓':'+'}</div><h3>${done.length?'Every build, checked off.':'No items queued yet'}</h3><p>${done.length?'Your completed items are tracked above.':'Choose a comp in Explore builds or paste an Academy team code.'}</p></div>`);
+ document.getElementById('queue').innerHTML=a.rows.map((q,n)=>{const i=byId[q.item],ready=i.recipe.length===2&&q.slots.every(c=>c.have);return `<article class="qcard" data-queue-uid="${q.uid}" aria-label="${esc(i.name)} · ${esc(q.champion||'Unassigned')}"><div class="qtop"><button class="queue-grip" aria-label="Reorder ${esc(i.name)}" aria-describedby="queue-drag-help" aria-pressed="false" data-focus="drag-${q.uid}">⠿</button>${icon(i.id)}<div class="itemtitle"><h3>${esc(i.name)}</h3>${q.champion?`<small class="item-owner">For ${q.earlyChampion&&q.earlyChampion!==q.champion?`${IconUI.championLabel(q.earlyChampion)} → `:''}${IconUI.championLabel(q.champion)}</small>`:'<small class="item-owner">Unassigned</small>'}</div><div class="recipe">${q.slots.map((c,idx)=>`${idx?'<span class="plus">+</span>':''}${c.have?`<span class="componentpill have" title="${esc(byId[c.id].name)} reserved for this item">${icon(c.id)}<span aria-hidden="true">✓</span></span>`:`<span class="componentpill" title="Needs ${esc(byId[c.id].name)}">${icon(c.id)}</span>`}`).join('')}</div>${btn('remove',q.uid,`Remove ${i.name}`,'×','remove')}</div><div class="qbottom">${btn('mark-built',q.uid,"Mark as built","Mark as built","quiet")}</div></article>`;}).join('')||(state.activeComp?'':`<div class="empty"><div class="emptyicon" aria-hidden="true">${done.length?'✓':'+'}</div><h3>${done.length?'Every build, checked off.':'No items queued yet'}</h3><p>${done.length?'Your completed items are tracked above.':'Choose a comp in Explore builds or paste an Academy team code.'}</p></div>`);
  document.getElementById('completed').innerHTML=done.map(q=>`<div class="completeitem" role="listitem" title="${esc(byId[q.item].name)}${q.champion?' · '+esc(q.champion):''}" aria-label="${esc(byId[q.item].name)}${q.champion?' for '+esc(q.champion):''}">${icon(q.item)}${btn('restore',q.uid,`Restore ${byId[q.item].name}${q.champion?' for '+q.champion:''} to queue and return its tracked ingredients`,'Restore','quiet')}</div>`).join('');
  const needs=Object.entries(a.needs).sort(([x,v],[y,w])=>(Number(state.pins.includes(y))-Number(state.pins.includes(x)))||v.rank-w.rank||Academy.componentPreference(state,x)-Academy.componentPreference(state,y)||w.count-v.count||LootTracker.compare(state,x,y)||componentOrder.indexOf(x)-componentOrder.indexOf(y));
  document.getElementById('shopping').innerHTML=needs.map(([id,n])=>`<div class="need ${state.pins.includes(id)?'pinned':''}"><div class="needtop">${icon(id)}<div class="needname">${esc(byId[id].name)}<small title="${esc(n.items.join(', '))}">For ${esc(n.items[0])}${n.items.length>1?` +${n.items.length-1}`:''}</small></div><span class="needed" aria-label="${n.count} needed">×${n.count}</span></div><div class="needactions"><button class="pin ${state.pins.includes(id)?'active':''}" data-action="pin" data-id="${id}" data-focus="pin-${id}" aria-label="Prioritize ${esc(byId[id].name)}" aria-pressed="${state.pins.includes(id)}">${state.pins.includes(id)?'★':'☆'}</button></div></div>`).join('')||`<div class="shopempty" style="grid-column:1/-1"><b>${a.rows.some(q=>byId[q.item].special)?'No components left to chase.':a.rows.length?'You have the ingredients.':done.length?'All planned items made.':'Your shopping list starts here.'}</b>${a.rows.length?'Check off your items as you make them.':'Add a build to see which components to collect.'}</div>`;
@@ -2290,6 +2300,7 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-action]');
  }
  if(action==='pin')mutate(()=>state.pins=state.pins.includes(id)?state.pins.filter(x=>x!==id):[...state.pins,id],`${byId[id].name} priority changed.`);
  if(action==='remove'&&q)mutate(()=>state.queue=state.queue.filter(x=>x.uid!==id),`${byId[q.item].name} removed. Undo to bring it back.`);
+ if(action==='mark-built'&&q&&!q.done)mutate(()=>Tracker.markBuilt(q));
  if(action==='restore'&&q&&q.done)mutate(()=>Tracker.restore(state,q),`${byId[q.item].name} returned to queue${Object.values(q.used||{}).some(Boolean)?'; recorded ingredients returned to bench':''}.`);
 });
 render();
@@ -2304,7 +2315,7 @@ render();
   function drawCandidates(){
     const target=state.queue.find(q=>q.uid===targetId&&!q.done);
     if(!target){if(dialog.open)dialog.close();return;}
-    document.getElementById('pivot-original').innerHTML=`${icon(target.item)}<div><small>Pivot${target.champion?' · '+IconUI.championLabel(target.champion):''}</small><h2 id="pivot-title">${esc(byId[target.item].name)}</h2></div>`;
+    document.getElementById('pivot-original').innerHTML=`${icon(target.item)}<div><small>Pivot${target.champion?' · '+IconUI.championLabel(target.champion):''}</small><h2 id="pivot-title">Replacement</h2></div>`;
     const pool=PivotPlanner.available(state,targetId,DATA.items);
     const sourceType=Academy.itemInfo(target.item)?.type;
     const results=PivotPlanner.suggest(state,targetId,DATA.items,{role:'all'}).filter(r=>
@@ -2315,8 +2326,8 @@ render();
     if(target.champion)results.sort((a,b)=>(ranks.get(a.item.id)?.order??999)-(ranks.get(b.item.id)?.order??999));
     const candidates=results.map(r=>{
       const i=r.item,costs={...pool};
-      const recipe=i.recipe.map(c=>{const have=(costs[c]||0)>0;if(have)costs[c]--;return `<span class="pivot-ingredient ${have?'have':''}" aria-label="${esc(byId[c].name)} ${have?'owned':'needed'}">${icon(c)}<span>${shortNames[c]}${have?' ✓':''}</span></span>`;}).join('<b>+</b>');
-      return `<article class="pivot-option"><div class="pivot-itemhead">${icon(i.id)}<h3>${esc(i.name)}</h3>${ranks.has(i.id)?`<small class="pivot-meta-tier">MetaTFT ${ranks.get(i.id).tier}${ranks.get(i.id).rankFilter==='ALL'?' · all ranks':''}</small>`:''}</div><div class="pivot-recipe">${recipe||'Received item'}<small>${esc(r.reasons.filter(reason=>reason.points).map(reason=>reason.text).join(' · '))}</small></div><div class="pivot-actions"><button data-pivot-item="${i.id}" data-pivot-kind="plan">Plan instead</button>${i.recipe.length===2?`<button class="primary" data-pivot-item="${i.id}" data-pivot-kind="built" ${Tracker.canCraft(state.owned,i)?'':'disabled title="Track both recipe components first"'}>Build instead</button>`: ''}</div></article>`;
+      const recipe=i.recipe.map(c=>{const have=(costs[c]||0)>0;if(have)costs[c]--;return `<span class="pivot-ingredient ${have?'have':''}" aria-label="${esc(byId[c].name)} ${have?'owned':'needed'}">${icon(c)}${have?'✓':''}</span>`;}).join('<b>+</b>');
+      return `<article class="pivot-option"><div class="pivot-itemhead">${icon(i.id)}${ranks.has(i.id)?ItemAdvisor.badge(ranks.get(i.id).tier):''}</div><div class="pivot-recipe">${recipe||'Received item'}<small>${esc(r.reasons.filter(reason=>reason.points).map(reason=>reason.text).join(' · '))}</small></div><div class="pivot-actions"><button data-pivot-item="${i.id}" data-pivot-kind="mark">Mark as built</button><button data-pivot-item="${i.id}" data-pivot-kind="plan">Plan instead</button>${i.recipe.length===2?`<button class="primary" data-pivot-item="${i.id}" data-pivot-kind="built" ${Tracker.canCraft(state.owned,i)?'':'disabled title="Track both recipe components first"'}>Build instead</button>`: ''}</div></article>`;
     }).join('')||'<p class="emptysearch">No matching items.</p>';
     if(candidates!==lastCandidates){
       document.getElementById('pivot-results').innerHTML=candidates;
@@ -2331,10 +2342,10 @@ render();
   dialog.addEventListener('click',e=>{
     const b=e.target.closest('[data-pivot-item]');if(!b)return;
     const target=state.queue.find(q=>q.uid===targetId&&!q.done);if(!target){dialog.close();return;}
-    const id=b.dataset.pivotItem,built=b.dataset.pivotKind==='built',original=byId[target.item].name;
+    const id=b.dataset.pivotItem,mode=b.dataset.pivotKind,built=mode==='built',original=byId[target.item].name;
     if(!Academy.canEquip(state,target.champion,id)||built&&!Tracker.canCraft(state.owned,byId[id]))return;
-    applyItemPivot(next=>PivotPlanner.replace(next,target.uid,id,DATA.items,built),
-      `${byId[id].name} ${built?'built':'planned'} instead of ${original}.`,()=>dialog.close());
+    applyItemPivot(next=>PivotPlanner.replace(next,target.uid,id,DATA.items,mode),
+      `${byId[id].name} ${mode==='plan'?'planned':'built'} instead of ${original}.`,()=>dialog.close());
   });
   const oldRender=render;
   render=function(){
@@ -2544,8 +2555,8 @@ const AcademyUI=(() => {
       const choice=MetaBuilds.suggest(state,uid,data);if(!choice)continue;
       const el=document.createElement('div');el.className='inline-pivot';
       const context=choice.source==='meta'?'<span class="pivot-build-context" aria-label="Ranked build: '+esc(choice.build.map(id=>byId[id].name).join(', '))+'">'+choice.build.map(id=>icon(id)).join('')+'</span>':'';
-      const source=choice.source==='meta'?`<a href="https://www.metatft.com/units/${encodeURIComponent(q.champion)}" target="_blank" rel="noopener noreferrer">MetaTFT <b>${choice.tier}</b> build${choice.rankFilter==='ALL'?' · all ranks':''}</a>`:'<span>Similar item</span>';
-      el.innerHTML=`<div class="inline-pivot-label">Build instead <span class="pivot-source">${source}${context}</span></div><button class="inline-pivot-build" data-ready-pivot="${esc(choice.item.id)}" data-queue-uid="${esc(uid)}" aria-label="Build ${esc(choice.item.name)} instead of ${esc(byId[q.item].name)}${q.champion?' for '+esc(q.champion):''}">${icon(choice.item.id)}<strong>${esc(choice.item.name)}</strong><span class="inline-pivot-recipe">${choice.item.recipe.map(id=>icon(id)).join('<span>+</span>')}</span><span class="inline-build-label">Build</span></button>`;
+      const source=choice.source==='meta'?`<a href="https://www.metatft.com/units/${encodeURIComponent(q.champion)}" target="_blank" rel="noopener noreferrer">MetaTFT build${choice.rankFilter==='ALL'?' · all ranks':''}</a>`:'<span>Similar item</span>';
+      el.innerHTML=`<div class="inline-pivot-label">Build instead <span class="pivot-source">${source}${choice.source==='meta'?ItemAdvisor.badge(choice.tier):''}${context}</span></div><button class="inline-pivot-build" data-ready-pivot="${esc(choice.item.id)}" data-queue-uid="${esc(uid)}" aria-label="Build ${esc(choice.item.name)} instead of ${esc(byId[q.item].name)}${q.champion?' for '+esc(q.champion):''}">${icon(choice.item.id)}<span class="inline-pivot-recipe">${choice.item.recipe.map(id=>icon(id)).join('<span>+</span>')}</span><span class="inline-build-label">Build</span></button>`;
       card.append(el);
     }
     if(AcademyUI.isChecking()||[...pending.values()].includes(Academy.revision)){
@@ -2623,7 +2634,7 @@ const AcademyUI=(() => {
     const choice=MetaBuilds.suggest(state,q.uid,MetaBuilds.dataFor(q));
     if(!choice||choice.item.id!==b.dataset.readyPivot||!OfflineTracker.canCraft(state.owned,choice.item)){draw();return;}
     const name=byId[q.item].name;
-    applyItemPivot(next=>PivotPlanner.replace(next,q.uid,choice.item.id,DATA.items,true),`${choice.item.name} built instead of ${name}.`);
+    applyItemPivot(next=>PivotPlanner.replace(next,q.uid,choice.item.id,DATA.items,"built"),`${choice.item.name} built instead of ${name}.`);
   });
   render();
 })();
@@ -2632,7 +2643,7 @@ const AcademyUI=(() => {
 (() => {
   document.querySelector('.shoppingfoot').textContent='★ Pin to put first';
   const makeDialog=(id,html)=>{const d=document.createElement('dialog');d.id=id;d.innerHTML=html;document.body.append(d);return d;};
-  const reference=makeDialog('meta-reference','<div class="modal-heading"><h2 id="reference-title">MetaTFT · S/A item builds</h2><button data-close="meta-reference" aria-label="Close builds">×</button></div><div class="reference-controls"><label>Champion <select id="reference-champion"></select></label><label>Containing item <select id="reference-item"><option value="">Any item</option></select></label></div><div class="reference-options"><label><input type="checkbox" id="reference-equipped" checked> Match completed items</label><button id="reference-pivot">Pivot to an item…</button><button id="reference-site">Open MetaTFT here ↗</button></div><div id="reference-owned" class="reference-owned"></div><div class="reference-hint"><span>Green ✓ = completed on this champion</span><button id="reference-clear">Clear item filter</button></div><details class="reference-data"><summary id="reference-data-summary">Data details</summary><p id="reference-date" class="reference-date"></p></details><div class="reference-table-heading"><span>Build</span><span>Tier</span><span>Avg place</span><span>Games</span></div><div id="reference-results"></div>');
+  const reference=makeDialog('meta-reference','<div class="modal-heading"><h2 id="reference-title">MetaTFT item builds</h2><button data-close="meta-reference" aria-label="Close builds">×</button></div><div class="reference-controls"><label>Champion <select id="reference-champion"></select></label><label>Containing item <select id="reference-item"><option value="">Any item</option></select></label></div><div class="reference-options"><label><input type="checkbox" id="reference-equipped" checked> Match completed items</label><button id="reference-pivot">Pivot to an item…</button><button id="reference-site">Open MetaTFT here ↗</button></div><div id="reference-owned" class="reference-owned"></div><div class="reference-hint"><span>Green ✓ = completed on this champion</span><button id="reference-clear">Clear item filter</button></div><details class="reference-data"><summary id="reference-data-summary">Data details</summary><p id="reference-date" class="reference-date"></p></details><div class="reference-table-heading"><span>Build</span><span>Tier</span><span>Avg place</span><span>Games</span></div><div id="reference-results"></div>');
   reference.setAttribute('aria-labelledby','reference-title');
   const site=makeDialog('meta-site','<div class="modal-heading"><h2 id="site-title">MetaTFT</h2><a id="site-external" target="_blank" rel="noopener noreferrer">Open in new tab ↗</a><button data-close="meta-site" aria-label="Close MetaTFT page">×</button></div><p class="frame-note">If the page stays blank or embedding is blocked, use the new-tab link.</p><iframe id="meta-frame" title="MetaTFT champion page" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox" referrerpolicy="strict-origin-when-cross-origin"></iframe>');
   site.setAttribute('aria-labelledby','site-title');
@@ -2640,7 +2651,7 @@ const AcademyUI=(() => {
   let selected='',itemFilter='',matchEquipped=true,opener=null,lastSnapshot;
   const champPicker=IconUI.picker(champSelect,'champion','Champion'),itemPicker=IconUI.picker(itemSelect,'item','Containing item');
   reference.querySelector('.reference-options').insertAdjacentHTML('afterend',
-    '<p class="finder-note">S/A are relative within this champion (top builds rescaled)</p>');
+    '<p class="finder-note">S and A are recommended. B, C and D are below the recommendation threshold.</p>');
   function champions(){
     lastSnapshot=Academy.snapshot;
     const all=[...new Map(Academy.snapshot.champions.filter(c=>c.name).map(c=>[c.name,c])).values()].sort((a,b)=>a.name.localeCompare(b.name));
@@ -2662,7 +2673,7 @@ const AcademyUI=(() => {
     });
     document.getElementById('reference-date').textContent=MetaBuilds.isCurrentSet(data)?`${filtered.length} builds · ${data.rankFilter==='ALL'?'All ranks':'Platinum+'} · patch ${data.patch||'?'} · snapshot ${new Date(data.updated).toLocaleDateString()} · ranked by MetaTFT score${MetaBuilds.isCompatible(data)?'':' · stale data · reference only'}`:'No rankings available for this champion in the loaded set.';
     const connection=MetaBuilds.connection(selected);document.getElementById('reference-date').textContent+=' · '+connection.source+(connection.error?' · refresh failed: '+connection.error:'');
-    document.getElementById('reference-title').innerHTML=IconUI.champion(selected)+'<span>'+esc(selected)+' <small>MetaTFT · S/A builds</small></span>';
+    document.getElementById('reference-title').innerHTML=IconUI.champion(selected)+'<span>'+esc(selected)+' <small>MetaTFT builds</small></span>';
     document.getElementById('reference-data-summary').textContent=`${filtered.length} builds · ${connection.source}${data&&!MetaBuilds.isCompatible(data)?' · stale data · reference only':''}${connection.error?' · refresh unavailable':''}`;
     document.getElementById('reference-owned').innerHTML=equipped.length?'<span>Equipped</span>'+equipped.map(id=>`<span class="equipped-chip" title="${esc(byId[id].name)}">${icon(id)}<b>✓</b></span>`).join(''):'<span>No completed items assigned to this champion</span>';
     document.getElementById('reference-pivot').disabled=!MetaBuilds.isCompatible(data);
@@ -2670,10 +2681,10 @@ const AcademyUI=(() => {
     document.getElementById('reference-results').innerHTML=filtered.map(b=>{
       const copies=[...equipped];
       const cells=b.ids.map(id=>{const at=copies.findIndex(x=>Academy.itemMatches(id,x)),owned=at>=0;if(owned)copies.splice(at,1);
-        return `<button class="build-item ${owned?'equipped':''} ${itemFilter===id?'filter-selected':''}" data-reference-filter="${esc(id)}" title="${esc(byId[id].name)}${owned?' · completed on '+esc(selected):' · not completed on '+esc(selected)} · click to filter" aria-label="${esc(byId[id].name)}${owned?', completed on '+esc(selected):', not completed on '+esc(selected)}. Filter builds containing this item">${icon(id)}${owned?'<b class="equipped-check">✓</b>':''}<span class="build-item-name">${esc(byId[id].name)}</span></button>`;
+        return `<button class="build-item ${owned?'equipped':''} ${itemFilter===id?'filter-selected':''}" data-reference-filter="${esc(id)}" title="${esc(byId[id].name)}${owned?' · completed on '+esc(selected):' · not completed on '+esc(selected)} · click to filter" aria-label="${esc(byId[id].name)}${owned?', completed on '+esc(selected):', not completed on '+esc(selected)}. Filter builds containing this item">${icon(id)}${owned?'<b class="equipped-check">✓</b>':''}</button>`;
       }).join('');
-      return `<article class="reference-build"><div class="reference-items">${cells}</div><b class="build-tier tier-${b.tier}">${b.tier}</b><span class="build-average">${Number(b.avg).toFixed(2)}</span><span class="build-games">${Number(b.games).toLocaleString()}</span></article>`;
-    }).join('')||'<div class="reference-empty">No matching S/A builds.<br>Clear the item filter or turn off “Match completed items”. The live page may have newer data.</div>';
+      return `<article class="reference-build"><div class="reference-items">${cells}</div>${ItemAdvisor.badge(b.tier)}<span class="build-average">${Number(b.avg).toFixed(2)}</span><span class="build-games">${Number(b.games).toLocaleString()}</span></article>`;
+    }).join('')||'<div class="reference-empty">No matching builds.<br>Clear the item filter or turn off “Match completed items”. The live page may have newer data.</div>';
     document.getElementById('reference-site').innerHTML=IconUI.champion(selected)+'<span>MetaTFT page ↗</span>';
   }
 
@@ -2699,7 +2710,7 @@ const AcademyUI=(() => {
     LootTracker.ensure(state);oldRender();
     for(const card of document.querySelectorAll('#queue .qcard')){
       const q=state.queue.find(q=>q.uid===card.dataset.queueUid),owner=card.querySelector('.item-owner');if(!q?.champion||!owner)continue;
-      const b=document.createElement('button');b.className='queue-champion';b.dataset.championBuilds=q.champion;b.innerHTML=owner.innerHTML;b.setAttribute('aria-label',q.champion+' S/A builds');b.setAttribute('aria-haspopup','dialog');b.setAttribute('aria-expanded','false');owner.replaceChildren(b);
+      const b=document.createElement('button');b.className='queue-champion';b.dataset.championBuilds=q.champion;b.innerHTML=owner.innerHTML;b.setAttribute('aria-label',q.champion+' item builds');b.setAttribute('aria-haspopup','dialog');b.setAttribute('aria-expanded','false');owner.replaceChildren(b);
     }
     if(reference.open){
       if(lastSnapshot!==Academy.snapshot)champions();
@@ -2722,7 +2733,7 @@ const AcademyUI=(() => {
   assign.setAttribute('aria-labelledby','holder-title');
   const holderPicker=IconUI.picker(document.getElementById('holder-select'),'champion','Item holder');
   function champNames(){return [...new Set([...(Academy.guide(state)?.finalComp||[]).map(c=>Academy.snapshot.champions.find(u=>u.apiName===c.apiName)?.name),...state.queue.map(q=>q.champion)].filter(Boolean))];}
-  function openHolder(uid){const q=state.queue.find(q=>q.uid===uid&&q.done);if(!q)return;assignmentUid=uid;document.getElementById('holder-title').innerHTML=IconUI.itemLabel(q.item)+'<span> · holder</span>';const s=document.getElementById('holder-select');s.innerHTML='<option value="">Unassigned</option>'+champNames().map(n=>`<option value="${esc(n)}">${esc(n)}</option>`).join('');s.value=Academy.equipment(state).get(uid)||'';holderPicker.refresh();holderPicker.close();assign.showModal();}
+  function openHolder(uid){const q=state.queue.find(q=>q.uid===uid&&q.done);if(!q)return;assignmentUid=uid;document.getElementById('holder-title').innerHTML=icon(q.item)+'<span>Item holder</span>';const s=document.getElementById('holder-select');s.innerHTML='<option value="">Unassigned</option>'+champNames().map(n=>`<option value="${esc(n)}">${esc(n)}</option>`).join('');s.value=Academy.equipment(state).get(uid)||'';holderPicker.refresh();holderPicker.close();assign.showModal();}
   document.getElementById('holder-save').addEventListener('click',()=>{const q=state.queue.find(q=>q.uid===assignmentUid&&q.done);const name=document.getElementById('holder-select').value;
     if(q&&!Academy.canEquip(state,name,q.item,q.uid)){toast(name+' has no room for this item.');return;}
     if(q)mutate(()=>{q.champion=name;},'Item holder updated.');assign.close();});
@@ -3007,7 +3018,7 @@ const DecisionUI = (()=>{
       const first=DecisionPlanner.pending(state,action.choice.champion)[0];if(!first)continue;
       const card=[...document.querySelectorAll('#queue .qcard')].find(el=>el.querySelector('[data-action="remove"]')?.dataset.id===first.uid);if(!card)continue;
       const box=document.createElement('div');box.className='inline-pivot decision-pivot';
-      box.innerHTML=`<span>Compatible ${esc(action.choice.tier)} pivot</span><div>${action.crafts.map(compactItem).join('')}</div><button data-batch-champion="${esc(action.choice.champion)}">Build & adjust</button>`;card.append(box);
+      box.innerHTML=`<span>Compatible pivot ${ItemAdvisor.badge(action.choice.tier)}</span><div>${action.crafts.map(compactItem).join('')}</div><button data-batch-champion="${esc(action.choice.champion)}">Build & adjust</button>`;card.append(box);
     }
   }
   function carouselIcon(target){
@@ -3031,12 +3042,12 @@ const DecisionUI = (()=>{
   function drawPivot(){
     document.getElementById('champion-pivot-title').innerHTML=IconUI.champion(pivotChampion)+'<span>Pivot '+esc(pivotChampion)+'</span>';
     const query=Academy.normalizeName(pivotQuery),rows=[];
-    for(const i of DATA.items){if(!Academy.normalizeName(i.name).includes(query))continue;const choice=DecisionPlanner.pivot(state,pivotChampion,i.id);if(choice)rows.push({item:i,choice,ready:OfflineTracker.canCraft(state.owned,i)});}
-    rows.sort((a,b)=>Number(b.ready)-Number(a.ready)||'SA'.indexOf(a.choice.tier)-'SA'.indexOf(b.choice.tier)||b.choice.score-a.choice.score||a.item.name.localeCompare(b.item.name));
+    for(const i of DATA.items){if(!Academy.normalizeName(i.name).includes(query))continue;const choice=DecisionPlanner.pivot(state,pivotChampion,i.id,true);if(choice)rows.push({item:i,choice,ready:OfflineTracker.canCraft(state.owned,i)});}
+    rows.sort((a,b)=>'SABCD'.indexOf(a.choice.tier)-'SABCD'.indexOf(b.choice.tier)||Number(b.ready)-Number(a.ready)||b.choice.score-a.choice.score||a.item.name.localeCompare(b.item.name));
     document.getElementById('champion-pivot-results').innerHTML=rows.map(({item:i,choice:b,ready})=>{
       const owned=state.queue.some(q=>q.done&&q.item===i.id&&!q.champion);
-      return `<article class="decision-row"><div class="decision-primary">${icon(i.id)}<div><strong>${esc(i.name)}</strong><small>MetaTFT ${b.tier} · ${b.games.toLocaleString()} games</small></div></div><div class="pivot-combination">${b.items.map(id=>`<span class="${DecisionPlanner.equipped(state,pivotChampion).some(x=>Academy.itemMatches(id,x))?'is-equipped':''}">${compactItem(id)}</span>`).join('')}</div><div class="decision-actions"><button data-plan-pivot="${esc(i.id)}">Plan pivot</button>${ready?`<button data-build-pivot="${esc(i.id)}">Build now</button>`:''}${owned?`<button data-owned-pivot="${esc(i.id)}">Use owned</button>`:''}</div></article>`;
-    }).join('')||'<p class="decision-note">No supported S/A combination contains that item alongside your completed items. Your current plan stays intact.</p>';
+      return `<article class="decision-row"><div class="decision-primary">${icon(i.id)}<div>${ItemAdvisor.badge(b.tier)}<small>${b.games.toLocaleString()} games</small></div></div><div class="pivot-combination">${b.items.map(id=>`<span class="${DecisionPlanner.equipped(state,pivotChampion).some(x=>Academy.itemMatches(id,x))?'is-equipped':''}">${compactItem(id)}</span>`).join('')}</div><div class="decision-actions"><button data-plan-pivot="${esc(i.id)}">Plan pivot</button>${ready?`<button data-build-pivot="${esc(i.id)}">Build now</button>`:''}${owned?`<button data-owned-pivot="${esc(i.id)}">Use owned</button>`:''}</div></article>`;
+    }).join('')||'<p class="decision-note">No supported combination contains that item alongside your completed items. Your current plan stays intact.</p>';
   }
   function openPivot(name){pivotChampion=name;pivotQuery='';document.getElementById('champion-pivot-search').value='';drawPivot();pivot.showModal();MetaBuilds.request(name);document.getElementById('champion-pivot-search').focus();}
   function draw(){

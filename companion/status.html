@@ -259,6 +259,8 @@
         lines.push("", "BOARD ITEMS", `  ${board.reason} · planning timer ${board.timerPx ?? "unread"}`);
         if (board.window) lines.push(`  ${board.window} · stage ${board.stage ?? "unread"} · home shop ${board.homeShop}` +
           ` · home view ${board.homeView} · overlay ${board.overlay}`);
+        if (board.deploymentMarker != null) lines.push(`  Deployment marker ${board.deploymentMarker ? "found" : "unconfirmed"}` +
+          (board.scanRequested ? " · scan requested" : ""));
         if (board.shopEvidence) lines.push(`  ${board.shopEvidence}`);
         lines.push(...(attempt.attempts.homeShop ?? []).map(formatCrop));
         if (board.bars != null) lines.push(`  ${board.bars} anonymous health bars · ${JSON.stringify(board.counts)}`);
