@@ -103,6 +103,36 @@ class HudTests(unittest.TestCase):
                 without_gold = HudView(frame, layout, reader.ocr)
                 self.assertIsNone(reader.read_gold(without_gold, anchor).value, without_gold.attempts["gold"])
 
+    def test_ultrawide_gold_requires_two_clear_matching_threshold_reads_below_gate(self):
+        reader = HudReader()
+        self.addCleanup(reader.close)
+        frame = Image.new("RGB", (3440, 1440))
+        layouts = (Layout("Full frame", (0, 0, 3440, 1440)),
+                   Layout("Centered 16:9 viewport", (440, 0, 3000, 1440), 1.15))
+        anchor = Word("Lvl. 3", .95, 350, 883, 44, 15)
+        first = Word("47", .642, 1000, 883, 16, 17)
+        second = Word("47", .434, 1001, 883, 16, 16)
+        cases = (
+            ("Windows confidence pair", [first], [second], 47),
+            ("one threshold only", [first], [], None),
+            ("different digits", [first], [Word("17", .66, 1001, 883, 16, 16)], None),
+            ("competing words", [first], [second, Word("2", .50, 982, 883, 9, 16)], None),
+            ("low confidence", [first], [Word("47", .39, 1001, 883, 16, 16)], None),
+            ("neither threshold has a strong enough read", [Word("47", .50, 1000, 883, 16, 17)], [second], None),
+            ("outside the gold badge", [first], [Word("47", .65, 1110, 883, 16, 17)], None),
+            ("unreadable", [], [], None),
+        )
+        for layout in layouts:
+            view = HudView(frame, layout, Mock())
+            for name, darker, brighter, expected in cases:
+                with self.subTest(layout=layout.name, attempt=name):
+                    view.words = Mock(side_effect=[darker, brighter])
+                    gold = reader.read_gold(view, anchor)
+                    self.assertEqual(gold.value, expected)
+                    if expected == 47:
+                        self.assertEqual(gold.confidence, first.confidence)
+                    self.assertEqual([call.args[4] for call in view.words.call_args_list], [158, 180])
+
     def test_non_widescreen_capture_and_padded_viewport(self):
         with Image.open(FIXTURE_DIRECTORY / "standard.png") as source:
             padded = Image.new("RGB", (2560, 1080))
