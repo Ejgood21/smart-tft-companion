@@ -206,8 +206,14 @@
         `(${size}), ${diagnostics.framesAnalyzed} analyzed, ${diagnostics.framesSkipped} skipped.` + receipt + skipped + error;
       const attempt = diagnostics.lastAttempt;
       const details = byId("ocr-attempts");
-      details.hidden = attempt == null;
-      if (!attempt) return;
+      const scan = diagnostics.lastItemScan;
+      const scanLines = scan ? ["", "ON-DEMAND ITEM SCAN", `  ${scan.boardItems.reason} · ${scan.frameAgeAtCompletionMs} ms old`,
+        `  Equipped ${JSON.stringify(scan.boardItems.counts ?? {})} · tray ${JSON.stringify(scan.itemBench?.candidates ?? {})}`] : [];
+      details.hidden = !attempt && !scan;
+      if (!attempt) {
+        details.textContent = scanLines.join("\n");
+        return;
+      }
       const lines = [attempt.layout + ` [${attempt.viewport.join(", ")}] · ${Math.round(attempt.hudScaleTried * 100)}% text crop profile`,
         `Frame ${attempt.frameSize.join(" × ")}, ${attempt.frameAgeAtCompletionMs} ms old when OCR completed.`, ""];
       if (attempt.layoutChanged) lines.push("Capture layout changed. Frame agreement restarted.", "");
@@ -274,7 +280,7 @@
           (entry.frameAdmitted ? ` · tray ${JSON.stringify(entry.trayCounts)} · board ${JSON.stringify(entry.boardCounts)}` : " · frame expired"));
         lines.push(`  Manual inventory ${JSON.stringify(diagnostics.manualInventory)}`);
       }
-      details.textContent = lines.join("\n");
+      details.textContent = [...lines, ...scanLines].join("\n");
     }
 
     function render(snapshot, diagnostics) {

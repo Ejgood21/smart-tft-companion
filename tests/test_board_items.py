@@ -29,7 +29,7 @@ WIDE = Layout("Centered 16:9 viewport", (440, 0, 3000, 1440))
 
 
 def planning_frame(width, *, enemy=False, scout=False, far_ally=False, hidden=False, shift=0, unread=False,
-                   all_unread=False, stocked=False, item_row=None, deployment=False, hud_scale=1.0):
+                   all_unread=False, stocked=False, item_row=None, deployment=False, hud_scale=1.0, faint=False):
     """A labeled capture-style fixture with framed, actual bundled item art."""
     image = Image.new("RGB", (1920, 1080), "#414a54")
     draw = ImageDraw.Draw(image)
@@ -39,7 +39,7 @@ def planning_frame(width, *, enemy=False, scout=False, far_ally=False, hidden=Fa
     if deployment:
         slash = ((1033, 231), (1060, 231), (991, 319), (960, 319))
         draw.polygon([(round(960 + (x - 960) * hud_scale), round(275 + (y - 275) * hud_scale))
-                      for x, y in slash], fill="#242b34")
+                      for x, y in slash], fill="#373f49" if faint else "#242b34")
 
     def health(x, y, color, items=(), rail=64, side=25):
         rail, side = round(rail * hud_scale), round(side * hud_scale)
@@ -109,65 +109,68 @@ class BoardItemTests(unittest.TestCase):
                 self.assertIsNotNone(result, reader.last_attempt)
                 self.assertEqual(dict(result.counts), {ROD: 2, GAUNTLET: 1})
 
-    def test_ultrawide_deployment_recovers_before_any_observed_round_transition(self):
+    def test_automatic_ultrawide_deployment_recovers_before_any_observed_round_transition(self):
         size = (3440, 1440)
         layout = Layout("Full frame", (0, 0, *size), 1.15)
-        for manual in (False, True):
-            for scene in ({"deployment": True}, {"deployment": True, "scout": True},
-                          {"deployment": True, "enemy": True}, {"deployment": False}):
-                with self.subTest(manual=manual, scene=scene):
-                    reader = BoardItemReader()
-                    # A reducing cyan timer alone can belong to combat. The
-                    # visual fallback needs the marker and the existing home checks.
-                    for captured, width in ((1, 310), (2, 295)):
-                        standard = planning_frame(width, hud_scale=1.15, **scene)
-                        frame = Image.new("RGB", size, "#394142")
-                        frame.paste(standard.resize((2560, 1440), Image.Resampling.BICUBIC), (440, 0))
-                        result = reader.read(frame, layout, self.catalog, "4-6", captured,
-                                             home_shop=True, overlay=False, manual=manual)
-                    self.assertEqual(reader.window.reason, "No consecutive planning round observed")
-                    if scene == {"deployment": True}:
-                        self.assertIsNotNone(result, reader.last_attempt)
-                        self.assertIn((GAUNTLET, 1), result.counts)
-                    else:
-                        self.assertIsNone(result)
-                        self.assertFalse(reader.home_view)
+        for scene in ({"deployment": True}, {"deployment": True, "scout": True},
+                      {"deployment": True, "enemy": True}, {"deployment": False}):
+            with self.subTest(scene=scene):
+                reader = BoardItemReader()
+                for captured in (1, 2):
+                    standard = planning_frame(None, hud_scale=1.15, faint=True, **scene)
+                    frame = Image.new("RGB", size, "#394142")
+                    frame.paste(standard.resize((2560, 1440), Image.Resampling.BICUBIC), (440, 0))
+                    result = reader.read(frame, layout, self.catalog, "4-6", captured,
+                                         home_shop=True, overlay=False)
+                self.assertEqual(reader.window.reason, "No consecutive planning round observed")
+                self.assertIsNone(reader.last_attempt["timerPx"])
+                if scene == {"deployment": True}:
+                    self.assertIsNotNone(result, reader.last_attempt)
+                    self.assertIn((GAUNTLET, 1), result.counts)
+                else:
+                    self.assertIsNone(result)
+                    self.assertFalse(reader.home_view)
 
-    def test_clicked_scan_reads_bench_and_board_and_empty_scan_holds_inventory(self):
+    def test_clicked_scan_reads_bench_and_board_and_blocked_scan_holds_inventory(self):
         source = LiveCatalog(lambda: self.catalog)
         source.refresh()
         feed = Feed(source)
         feed.set_capture("fixture")
         worker = CaptureWorker(feed)
         worker.board_reader, worker.item_reader = BoardItemReader(), ItemBenchReader()
-        shop = ShopReading(self.catalog.patch, (ShopSlot(self.catalog.champions[0], .99),))
-        worker.shop_reader = SimpleNamespace(read=lambda *_: shop)
         votes = ConfirmReadings()
         size = (3440, 1440)
-        layout = Layout("Full frame", (0, 0, *size), 1.15)
-        hud = {name: Reading(value) for name, value in {"gold": 15, "level": 7, "stage": "4-6", "hp": None}.items()}
-        observation = Observation(layout, {}, hud, [], "4-6")
+        hud = SimpleNamespace(item_scan_shop_visible=HudReader().item_scan_shop_visible,
+                              observe=lambda _: self.fail("The manual scan must precede regular HUD OCR"))
 
         def replay(scene, tray):
             frame = Image.new("RGB", size, "#394142")
             frame.paste(scene.resize((2560, 1440), Image.Resampling.BICUBIC), (440, 0))
             frame.paste(bench_frame(tray, size, 1.15).crop((0, 0, 187, 1440)), (0, 0))
-            for _ in range(2):
-                worker.analyze(SimpleNamespace(observe=lambda _: observation), votes, frame, perf_counter())
+            ImageDraw.Draw(frame).text((923, 1259), "Buy XP", anchor="lm", fill="#f6ede0",
+                                       font=ImageFont.load_default(size=27))
+            worker.analyze(hud, votes, frame, perf_counter())
 
         requested = feed.request_item_scan()
         replay(planning_frame(None, deployment=True, item_row=(GAUNTLET,), hud_scale=1.15), [ROD])
         state = feed.read()
         strip = {"loose": {ROD: 1}, "equipped": {GAUNTLET: 1}}
-        self.assertEqual(state["inventory"]["ownedStrip"], strip)
         self.assertEqual(state["itemScan"], {"id": requested, "status": "read"})
-        requested = feed.request_item_scan()
-        replay(planning_frame(None, deployment=True, hidden=True, hud_scale=1.15), [])
-        self.assertEqual(feed.read()["inventory"]["ownedStrip"], strip)
-        with patch("companion.service.perf_counter", return_value=requested + 6):
-            state = feed.read()
-        self.assertEqual(state["itemScan"], {"id": requested, "status": "empty"})
         self.assertEqual(state["inventory"]["ownedStrip"], strip)
+        self.assertIsNone(worker.board_reader.window.stage)
+
+        failures = (
+            ({"deployment": True, "hidden": True}, "No readable icons on your units or tray."),
+            ({"deployment": False, "scout": True}, "Return to your board to scan items."),
+            ({"deployment": True, "enemy": True}, "Items can’t be read during combat or on another board."),
+            ({"deployment": False}, "No home board visible during prep."),
+        )
+        for scene, message in failures:
+            with self.subTest(scene=scene):
+                requested = feed.request_item_scan()
+                replay(planning_frame(None, hud_scale=1.15, **scene), [])
+                self.assertEqual(feed.read()["itemScan"], {"id": requested, "status": "empty", "message": message})
+                self.assertEqual(feed.read()["inventory"]["ownedStrip"], strip)
 
     def test_vetoes_scouting_visitors_foreign_bars_and_overlays(self):
         for scene, expected in (({"scout": True}, "Return Home control visible"),

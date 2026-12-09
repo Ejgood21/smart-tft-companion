@@ -19,6 +19,7 @@ REFRESH_SECONDS = 120
 DATA_TTL_SECONDS = 300
 RANKS = "CHALLENGER,DIAMOND,EMERALD,GRANDMASTER,MASTER,PLATINUM"
 COMP_TIERS = ("S", "A", "B", "X", "C", "D")
+AUGMENT_TYPES = frozenset(("ITEMS", "ECON", "COMBAT", "EMBLEM", "HERO"))
 DAY_MS = 86_400_000
 
 
@@ -56,6 +57,13 @@ class AugmentCarry:
 
 
 @dataclass(frozen=True)
+class LevelUpUnit:
+    id: str
+    items: tuple[str, ...]
+    predecessors: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class Comp:
     id: str
     slug: str
@@ -77,6 +85,8 @@ class Comp:
     alt_builds: tuple[tuple[str, tuple[str, ...]], ...] = ()
     damage_type: str | None = None
     augment_carries: tuple[AugmentCarry, ...] = ()
+    augment_types: tuple[str, ...] = ()
+    level_up_units: tuple[LevelUpUnit, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -279,6 +289,9 @@ def comp_from_guide(guide: dict, items: tuple[Item, ...], roles: dict[str, str],
             gate = "emblem", next(iter(base))
     preferences = tuple(row["apiName"] for row in guide.get("carousel") or ()
                         if row.get("apiName") in by_id and by_id[row["apiName"]].kind == "components")
+    level_up = tuple(LevelUpUnit(row["apiName"], tuple(ident for ident in row.get("items") or () if ident in by_id),
+                                tuple(value for value in row.get("predecessors") or () if isinstance(value, str)))
+                     for row in guide.get("levelUpUnits") or () if isinstance(row.get("apiName"), str))
     return Comp(str(guide["id"]), guide.get("compSlug") or "", guide["title"], guide["tier"], guide.get("style") or "",
                 featured_augment, tuple(filter(None, map(augment_id, guide.get("augments") or ()))), final,
                 tuple(ident for ident, _ in targets), core,
@@ -286,7 +299,9 @@ def comp_from_guide(guide: dict, items: tuple[Item, ...], roles: dict[str, str],
                 gate, frozenset(primary), frozenset(flex - primary), tuple(holder for _, holder in targets), preferences,
                 carry, tuple((row["apiName"], tuple(ident for ident in row.get("items") or () if ident in by_id))
                              for row in guide.get("altBuilds") or () if row.get("apiName") in final),
-                carry_damage_type(carry, units, roles), augment_carries)
+                carry_damage_type(carry, units, roles), augment_carries,
+                augment_types=tuple(kind for kind in guide.get("augmentTypes") or ()
+                                    if isinstance(kind, str) and kind in AUGMENT_TYPES), level_up_units=level_up)
 
 
 def academy_augment_tiers(fetch, game_set: int) -> tuple[tuple[str, int, str, str], ...]:

@@ -44,8 +44,28 @@ def main():
     data["/api/assets/augments"]["augments"].append({**transform, "apiName": HERO, "name": "Lifeguard on Duty", "stages": ["4-2"],
         "description": "Gain a Renekton. Your strongest Renekton becomes an Attack Fighter."})
     fast, reroll = data["/api/tierlist/comps"]["guides"]
+    ordered_augments = [
+        ("DA_PandorasItemsIIPlus", "Pandora's Items II+"),
+        ("DA_ExpectedUnexpectedness", "Expected Unexpectedness"),
+        ("DA_Swiftstriker19_DeathByAThousandCuts", "Death by a Thousand Cuts"),
+        ("DA_Choreographer19_DanceParty", "Dance Party"),
+        ("DA_DemonVision19_Deathbringer", "Deathbringer"),
+        ("DA_DemonVision19_RockAllNite", "Rock All Nite"),
+        ("DA_Heavenscale19_TheImmortalJourney", "The Immortal Journey"),
+        ("DA_19_ArcanistCrown", "Arcanist Crown"),
+        ("DA_19_ChoreographerCrown", "Choreographer Crown"),
+    ]
+    data["/api/assets/augments"]["augments"].extend(
+        {**transform, "apiName": ident, "name": name} for ident, name in ordered_augments
+    )
     fast.update(sticker=2, mainItem={"apiName": "DA_KDA19_Emblem"}, mainAugment={"apiName": HERO},
-                augments=[{"apiName": implants}, {"apiName": "level"}])
+                augments=[{"apiName": ident} for ident, _ in ordered_augments] +
+                         [{"apiName": implants}, {"apiName": "level"}],
+                augmentTypes=["ITEMS", "ECON", "COMBAT"],
+                earlyComp=[{"apiName": "DA_19_Ahri", "items": ["DA_RabadonsDeathcap"]}],
+                levelUpUnits=[{"apiName": "DA_Zeri19", "items": [ROD], "predecessors": ["TFT_Flex_Lv9"]}],
+                altBuilds=[{"apiName": "DA_19_Ahri", "items": ["DA_RabadonsDeathcap"]},
+                           {"apiName": "DA_Annie19", "items": [GLOVES], "trait": "TFT_Flex_Lv10"}])
     reroll.update(sticker=10, mainAugment={"apiName": implants}, augments=[{"apiName": "trade"}], style="1-Cost Reroll")
     reroll["mainChampion"]["cost"] = 1
     data["/api/tierlist/augments"] = {"augments_tierlists": [
@@ -61,6 +81,9 @@ def main():
     data["/api/assets/items"]["items"].append({"apiName": STONEPLATE, "name": "Gargoyle Stoneplate",
         "type": "craftables", "set": 19, "composition": [VEST, CLOAK]})
     live = load_catalog(lambda host, path, **query: data[path])
+    normalized = next(comp for comp in live.comps if comp.id == "fast")
+    assert normalized.augment_types == ("ITEMS", "ECON", "COMBAT")
+    assert normalized.level_up_units[0].id == "DA_Zeri19"
     source = LiveCatalog(lambda: live)
     source.refresh()
     feed = Feed(source)
@@ -89,9 +112,15 @@ def main():
         equipped = flags.get("equipped", equipped)
         board = BoardReading(live.patch, tuple(equipped), .98, 1) if flags.get("board") else None
         overlay = next((comp for comp in live.comps if comp.id == flags.get("overlay")), None)
+        if manual is not None:
+            scan_failure = flags.get("scanFailure")
+            feed.finish_item_scan(manual, captured, board if not scan_failure else None,
+                                  bench if not scan_failure else None, scan_failure,
+                                  {"boardItems": {"reason": "Return Home control visible"}})
+            return
         feed.update(hud, captured, offer=offer, shop=shop, bench=bench, carousel=draft, board=board,
                     academy_pin=(live, overlay) if overlay else None,
-                    held=(live.patch, (("4-2", HERO),)) if flags.get("heroTaken") else None, manual_scan=manual)
+                    held=(live.patch, (("4-2", HERO),)) if flags.get("heroTaken") else None)
 
     def replay_frames():
         while not stop.wait(.12):
@@ -176,6 +205,26 @@ def main():
             expect(page.locator("#app-title")).to_have_text("Goal: High Tower Fast 9")
             expect(page.locator("#pinned-comp-icon .comp-sticker")).to_have_attribute("aria-label", "Rising")
             expect(page.locator(".brand > svg")).to_be_hidden()
+            guide_panel = page.get_by_role("region", name="Academy build")
+            expect(guide_panel).to_be_visible()
+            augment_icons = guide_panel.locator(".academy-build-augment")
+            expect(augment_icons).to_have_count(8)
+            for index, (ident, name) in enumerate(ordered_augments[:8]):
+                expect(augment_icons.nth(index)).to_have_attribute("title", name)
+                image = augment_icons.nth(index).locator("img")
+                expect(image).to_have_attribute("src", "/augment-icons/" + ident)
+                expect(image).to_be_visible()
+            expect(guide_panel.locator("#academy-augment-types")).to_have_text("Items › Econ › Combat")
+            expected_units = [
+                ("early", "Ahri", "Rabadon's Deathcap"), ("flex", "Zeri", "Needlessly Large Rod"),
+                ("flex", "Annie", "Sparring Gloves"), ("alternate", "Ahri", "Rabadon's Deathcap"),
+                ("alternate", "Annie", "Sparring Gloves"),
+            ]
+            for group, champion, item in expected_units:
+                unit = guide_panel.locator(f"[data-guide-group='{group}'] li", has_text=champion)
+                expect(unit.locator(f'img[title="{item}"]')).to_be_visible()
+                expect(unit).not_to_contain_text(item)
+            expect(guide_panel.locator('[data-guide-group="flex"] li', has_text="Zeri")).to_contain_text("Lv. 9")
             expect(page.locator("#position-board .hex-row")).to_have_count(4)
             expect(page.locator("#position-board .hex-row > .board-cell")).to_have_count(28)
             expect(page.locator("#position-board .hex-row").nth(3).locator(".board-cell").nth(3)).to_contain_text("Ahri")
@@ -520,17 +569,16 @@ def main():
             expect(overlay_page.locator('#completed .completeitem[title^="Giant Slayer"] [data-action="restore"]')).to_be_visible()
 
             scan = overlay_page.get_by_role("button", name="Analyze items now")
-            with overlay_page.expect_response(lambda response: response.url.endswith("/analyze-items")) as request:
-                scan.click()
-            token = request.value.json()["id"]
-            flags["equipped"] = []
-            observe()
-            with patch("companion.service.perf_counter", return_value=token + 6):
-                expect(overlay_page.locator("#item-scan-note")).to_have_text("Couldn’t read any items. Try from your board during planning.")
-            expect(strips.last.locator(f'[data-item="{STONEPLATE}"]')).to_have_text("×1")
+            flags["scanFailure"] = "Return to your board to scan items."
             with overlay_page.expect_response(lambda response: response.url.endswith("/analyze-items")):
                 scan.click()
+            observe()
+            expect(overlay_page.locator("#item-scan-note")).to_have_text("Return to your board to scan items.")
+            expect(strips.last.locator(f'[data-item="{STONEPLATE}"]')).to_have_text("×1")
+            flags.pop("scanFailure")
             flags["equipped"] = [(STONEPLATE, 2)]
+            with overlay_page.expect_response(lambda response: response.url.endswith("/analyze-items")):
+                scan.click()
             observe()
             expect(strips.last.locator(f'[data-item="{STONEPLATE}"]')).to_have_text("×2")
             expect(overlay_page.locator("#item-scan-note")).to_be_empty()

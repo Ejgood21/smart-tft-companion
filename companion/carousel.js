@@ -95,8 +95,10 @@ module.exports = function createAcademy({DATA, ACADEMY_BUNDLED, byId, PivotPlann
       if(!g||!Array.isArray(g.finalComp))return null;
       const text=v=>String(v||'').slice(0,4000);
       const unit=c=>({apiName:text(c.apiName),items:(c.items||[]).filter(i=>typeof i==='string').slice(0,6),boardIndex:Number.isInteger(c.boardIndex)&&c.boardIndex>=0&&c.boardIndex<28?c.boardIndex:null,stars:Math.max(1,Math.min(3,Number(c.stars)||1))});
+      const flexUnit=c=>({...unit(c),trait:typeof c.trait==='string'?text(c.trait):null,
+        predecessors:(Array.isArray(c.predecessors)?c.predecessors:[]).filter(p=>typeof p==='string').slice(0,8).map(text)});
       const gatedBy=this.gate(g,items);
-      return {gatedBy,id:text(g.id),title:text(g.title),compSlug:text(g.compSlug),tier:text(g.tier),set:Number(g.set),updated:text(g.updated),mainChampion:{apiName:text(g.mainChampion?.apiName),cost:Number.isInteger(g.mainChampion?.cost)?g.mainChampion.cost:null},sticker:Number.isInteger(g.sticker)?g.sticker:null,mainItem:g.mainItem?.apiName?{apiName:text(g.mainItem.apiName)}:null,mainAugment:g.mainAugment?.apiName&&!g.mainAugment.disabled?{apiName:text(g.mainAugment.apiName)}:null,style:text(g.style),difficulty:text(g.difficulty),altBuilds:(g.altBuilds||[]).slice(0,40).map(unit),carousel:(g.carousel||[]).slice(0,30).map(p=>({apiName:text(p.apiName)})),earlyComp:(g.earlyComp||[]).slice(0,28).map(unit),finalComp:g.finalComp.slice(0,28).map(unit),augments:(g.augments||[]).filter(a=>a&&!a.disabled&&typeof a.apiName==='string').slice(0,60).map(a=>({apiName:text(a.apiName)})),augmentsTip:text(g.augmentsTip),tips:(g.tips||[]).slice(0,12).map(t=>({stage:text(t.stage),tip:text(t.tip)}))};
+      return {gatedBy,id:text(g.id),title:text(g.title),compSlug:text(g.compSlug),tier:text(g.tier),set:Number(g.set),updated:text(g.updated),mainChampion:{apiName:text(g.mainChampion?.apiName),cost:Number.isInteger(g.mainChampion?.cost)?g.mainChampion.cost:null},sticker:Number.isInteger(g.sticker)?g.sticker:null,mainItem:g.mainItem?.apiName?{apiName:text(g.mainItem.apiName)}:null,mainAugment:g.mainAugment?.apiName&&!g.mainAugment.disabled?{apiName:text(g.mainAugment.apiName)}:null,style:text(g.style),difficulty:text(g.difficulty),altBuilds:(g.altBuilds||[]).slice(0,40).map(flexUnit),levelUpUnits:(g.levelUpUnits||[]).slice(0,28).map(flexUnit),augmentTypes:(g.augmentTypes||[]).filter(t=>['ITEMS','ECON','COMBAT','EMBLEM','HERO'].includes(t)),carousel:(g.carousel||[]).slice(0,30).map(p=>({apiName:text(p.apiName)})),earlyComp:(g.earlyComp||[]).slice(0,28).map(unit),finalComp:g.finalComp.slice(0,28).map(unit),augments:(g.augments||[]).filter(a=>a&&!a.disabled&&typeof a.apiName==='string').slice(0,60).map(a=>({apiName:text(a.apiName)})),augmentsTip:text(g.augmentsTip),tips:(g.tips||[]).slice(0,12).map(t=>({stage:text(t.stage),tip:text(t.tip)}))};
     },
     gate(guide,items=this.snapshot.items){
       const gate=guide.gatedBy;
@@ -3265,37 +3267,21 @@ const AnvilUI=(()=>{
 })();
 
 (() => {
-  const priorities = {
-    fast9: ['Econ › Item › Combat', 'Item › Combat › Econ', 'Combat › Item › Econ'],
-    reroll: ['Item › Combat › Econ', 'Combat › Item › Econ', 'Combat › Item › Econ'],
-    flex: ['Item › Combat › Econ', 'Item › Combat › Econ', 'Item › Combat › Econ']
-  };
   const panel = document.createElement('section');
   panel.className = 'opener-banner';
   panel.setAttribute('aria-label', OpenerGuidance.label);
   panel.innerHTML = `<h2><a href="${OpenerGuidance.source}" target="_blank" rel="noopener">${OpenerGuidance.label}</a></h2><ul></ul>`;
   const rules = panel.querySelector('ul');
-  const priority = document.createElement('p');
-  priority.id = 'augment-priority';
-  priority.className = 'augment-priority';
   const workspace = document.querySelector('.workspace');
   const shopping = document.querySelector('.shopping');
-  document.getElementById('owned-items-strip').after(panel, priority);
+  document.getElementById('owned-items-strip').after(panel);
 
   function draw() {
     const openers = OpenerGuidance.forPlan(state);
     panel.hidden = !openers.length;
     rules.innerHTML = openers.map(text => `<li>${esc(text)} <small>Patch ${OpenerGuidance.patch}</small></li>`).join('');
-    priority.hidden = !state.activeComp;
     if (state.activeComp) {
-      // Reviewing the chooser does not advance the next unrecorded round.
-      const next = AugmentAdvisor.slots(state).findIndex(id => !id);
-      const round = next === -1 ? AugmentAdvisor.stages.length - 1 : next;
-      const guide = Academy.currentGuide(state) || Academy.guide(state);
-      const style = guide?.style || guide?.title || '';
-      const archetype = /reroll/i.test(style) ? 'reroll' : /fast\s*9\b/i.test(style) ? 'fast9' : 'flex';
-      priority.textContent = AugmentAdvisor.stages[round] + ': ' + priorities[archetype][round];
-      if (shopping.nextElementSibling !== priority) priority.before(shopping);
+      if (panel.nextElementSibling !== shopping) panel.after(shopping);
     } else if (shopping.previousElementSibling !== workspace) {
       workspace.after(shopping);
     }

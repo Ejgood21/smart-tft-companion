@@ -459,6 +459,22 @@ class HudReader:
         label = re.sub(r"[^a-z]", "", "".join(word.text for word in words).casefold())
         return label == "buyxp" and min(word.confidence for word in words) >= .70
 
+    def item_scan_shop_visible(self, viewport: Image.Image) -> bool:
+        """Identify the local shop controls on a height-normalized arena frame."""
+        try:
+            words = self.ocr.words(viewport, (212, 904, 510, 1040), psm=11, threshold=145, white_text=True)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return False
+        nearby = sorted((w for w in words if w.confidence >= .66 and 9 <= w.height <= 30), key=lambda w: w.x)
+        for word in nearby:
+            label = re.sub(r"[^a-z]", "", word.text.casefold())
+            if label in ("buyxp", "reroll", "refresh"):
+                return True
+            if label == "buy" and any(other.text.casefold() == "xp" and abs(other.y - word.y) <= 6
+                                      and 0 <= other.x - word.x - word.width <= 20 for other in nearby):
+                return True
+        return False
+
     def read_ultrawide_gold(self, view: HudView, center_y: int) -> Reading:
         # Horizontal HUD gaps do not stretch with an ultrawide viewport. Use the screen
         # center for the gold badge and the level label only for its height.

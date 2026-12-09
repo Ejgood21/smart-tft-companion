@@ -120,7 +120,8 @@ class Feed:
         self._ring_only = False
         self._held: tuple[str, tuple[tuple[str, str], ...]] | None = None
         self._hero_lock: tuple[str, str] | None = None
-        self._item_scan: tuple[float, str] | None = None
+        self._item_scan: tuple[float, str, str | None] | None = None
+        self._last_item_scan: dict | None = None
         self._loot = OpenerLoot()
         self._loot_patch: str | None = None
         self._seen_stage: tuple[str, str | None] | None = None
@@ -143,21 +144,61 @@ class Feed:
             if self._item_scan and self.item_scan_result(perf_counter())["status"] == "pending":
                 return self._item_scan[0]
             token = perf_counter()
-            self._item_scan = token, "pending" if self._capture in ("capturing", "fixture") else "empty"
+            self._item_scan = ((token, "pending", None) if self._capture in ("capturing", "fixture")
+                               else (token, "empty", "No game capture is active."))
             return token
 
     def item_scan_result(self, now: float) -> dict | None:
         if self._item_scan is None:
             return None
-        token, status = self._item_scan
+        token, status, message = self._item_scan
         if status == "pending" and now - token >= ITEM_SCAN_SECONDS:
-            status = "empty"
-        return {"id": token, "status": status}
+            status, message = "empty", "No fresh game frame arrived."
+        result = {"id": token, "status": status}
+        if message is not None:
+            result["message"] = message
+        return result
 
     def pending_item_scan(self, captured: float) -> float | None:
         with self._lock:
             scan = self.item_scan_result(perf_counter())
             return scan["id"] if scan and scan["status"] == "pending" and captured >= scan["id"] else None
+
+    def finish_item_scan(self, token: float, captured: float, board: BoardReading | None, bench: BenchReading | None,
+                         message: str | None, attempt: dict) -> None:
+        with self._lock:
+            now = perf_counter()
+            if (self.item_scan_result(now) != {"id": token, "status": "pending"}
+                    or captured < token or self._capture not in ("capturing", "fixture")):
+                return
+            self._last_item_scan = {**attempt, "frameAgeAtCompletionMs": round((now - captured) * 1000)}
+            if not 0 <= now - captured < FRESH_SECONDS:
+                self._item_scan = token, "empty", "The game frame was too old to scan."
+                return
+            board = board if board and board.counts else None
+            bench = bench if bench and bench.counts else None
+            if board or bench:
+                self._record_inventory(bench, board, captured)
+                self._item_scan = token, "read", message
+            else:
+                self._item_scan = token, "empty", message or "No readable items on your board or tray."
+
+    def _record_inventory(self, bench: BenchReading | None, board: BoardReading | None, captured: float) -> None:
+        self._bench = (bench, captured) if bench is not None else None
+        if bench and (bench.counts or not bench.unread):
+            self._bench_known = bench
+        self._board_current = board is not None
+        if board is not None:
+            self._board = board, captured
+        if bench is None and board is None:
+            return
+        patch = bench.patch if bench is not None else board.patch
+        catalog, _ = self.catalog()
+        recipes = ({item.id: item.recipe for item in catalog.items if item.recipe}
+                   if catalog and catalog.patch == patch else {})
+        self._locations.record(patch, Counter(dict(bench.counts)) if bench is not None else None,
+                               Counter(dict(board.counts)) if board is not None and board.patch == patch else None,
+                               recipes)
 
     def lock_hero_goal(self, catalog: Catalog | None) -> None:
         if self._hero_lock or catalog is None:
@@ -242,6 +283,7 @@ class Feed:
         self._entered_augments = ()
         self._hero_lock = None
         self._item_scan = None
+        self._last_item_scan = None
         self._urgent = False
         self._board, self._board_current = None, False
         self._bench_known = None
@@ -335,6 +377,7 @@ class Feed:
                 "lastFrameReceivedAgeMs": None if self._received_at is None else round((now - self._received_at) * 1000),
                 "lastSkip": self._last_skip,
                 "lastAttempt": self._last_attempt,
+                "lastItemScan": self._last_item_scan,
                 "itemHistory": list(self._item_history),
                 "manualInventory": {"components": self._entered.copy(), "completed": dict(Counter(self._completed)),
                                     "completedOverrides": sorted(self._completed_overrides)},
@@ -347,8 +390,7 @@ class Feed:
                bench: BenchReading | None = None, carousel: CarouselReading | None = None,
                held: tuple[str, tuple[tuple[str, str], ...]] | None = None,
                board: BoardReading | None = None, academy_pin: tuple[Catalog, Comp] | None = None,
-               *, ring_only: bool = False, opener_bench: BenchReading | None = None,
-               manual_scan: float | None = None) -> None:
+               *, ring_only: bool = False, opener_bench: BenchReading | None = None) -> None:
         with self._lock:
             if self._reset_at is not None and captured < self._reset_at:
                 return
@@ -395,29 +437,8 @@ class Feed:
                         self._chooser_misses += 1
                         if self._chooser_misses >= 2:
                             self.close_chooser()
-            if manual_scan is not None:
-                scan = self.item_scan_result(completed)
-                accepted = active and scan == {"id": manual_scan, "status": "pending"} and captured >= manual_scan
-                bench = bench if accepted and bench and bench.counts else None
-                board = board if accepted and board and board.counts else None
-                if bench or board:
-                    self._item_scan = manual_scan, "read"
             self._shop = (shop, captured) if active and shop is not None else None
-            self._bench = (bench, captured) if active and bench is not None else None
-            if self._bench and (bench.counts or not bench.unread):
-                self._bench_known = bench
-            self._board_current = bool(active and board is not None)
-            if self._board_current:
-                self._board = board, captured
-            if self._bench or self._board_current:
-                patch = bench.patch if self._bench else board.patch
-                matching_board = self._board_current and board.patch == patch
-                catalog, _ = self.catalog()
-                recipes = ({item.id: item.recipe for item in catalog.items if item.recipe}
-                           if catalog and catalog.patch == patch else {})
-                self._locations.record(patch, Counter(dict(bench.counts)) if self._bench else None,
-                                       Counter(dict(board.counts)) if matching_board else None,
-                                       recipes)
+            self._record_inventory(bench if active else None, board if active else None, captured)
             self._carousel = (carousel, captured) if active and carousel is not None else None
             if active and held:
                 self._held = held
