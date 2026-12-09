@@ -228,7 +228,7 @@ def main():
             expect(page.locator("#position-board .hex-row")).to_have_count(4)
             expect(page.locator("#position-board .hex-row > .board-cell")).to_have_count(28)
             expect(page.locator("#position-board .hex-row").nth(3).locator(".board-cell").nth(3)).to_contain_text("Ahri")
-            expect(page.locator("#position-board .board-stars").first).to_have_text("★★")
+            expect(page.locator("#position-board .board-stars")).to_have_count(0)
             expect(page.locator("#position-board .board-item").first).to_be_visible()
             expect(page.locator("#position-board .unplaced-units")).to_contain_text("Position not supplied by Academy")
             expect(page.locator("#position-board .unplaced-units")).to_contain_text("Annie")
@@ -459,7 +459,7 @@ def main():
             overlay_page.goto(base)
             title = overlay_page.locator("#app-title")
             expect(title).to_have_text("Goal: High Tower Fast 9")
-            expect(overlay_page.locator("#position-board .board-stars").first).to_be_visible()
+            expect(overlay_page.locator('#position-board [aria-label="Ahri, Academy target 2 stars"]')).to_be_visible()
             expect(overlay_page.locator("#queue .qcard").first).to_be_visible()
             flags["overlay"] = "loop"
             observe()
@@ -590,6 +590,31 @@ def main():
             unavailable["augment"]["dataStatus"] = "unavailable"
             overlay_page.route("**/state", lambda route: route.fulfill(json=unavailable))
             expect(overlay_page.get_by_role("region", name="Academy build")).to_have_count(0)
+
+            def serve_mixed_board(route):
+                response = route.fetch()
+                snapshot = response.json()
+                guide = next(guide for guide in snapshot["guides"] if guide["id"] == "fast")
+                guide["finalComp"][1]["boardIndex"] = 1
+                guide["finalComp"].append({"apiName": "DA_Zeri19", "stars": 3, "boardIndex": 22, "items": []})
+                route.fulfill(response=response, json=snapshot)
+
+            mixed_page = browser.new_page()
+            mixed_page.route("**/catalog", serve_mixed_board)
+            mixed_page.route("**/meta/**", serve_meta)
+            mixed_page.goto(base)
+            board = mixed_page.locator("#position-board")
+            for label, stars in (("Annie, Academy target 1 star", 1), ("Ahri, Academy target 2 stars", 2),
+                                 ("Zeri, Academy target 3 stars", 3)):
+                cell = board.locator(f'.hex-row .unit-cell[aria-label="{label}"]')
+                expect(cell).to_be_visible()
+                banner = cell.locator(".board-stars")
+                if stars == 3:
+                    expect(banner).to_be_visible()
+                    expect(banner).to_have_text("★★★")
+                else:
+                    expect(banner).to_have_count(0)
+            expect(board.locator(".board-stars")).to_have_count(1)
             assert not errors, errors
             print("Goal-scoped decisions, item holder cards, and explicit emblem pivot passed")
         finally:
