@@ -584,6 +584,12 @@ def main():
             expect(overlay_page.locator("#item-scan-note")).to_be_empty()
             overlay_page.evaluate(paste, PARITY["codes"]["loop01"].replace("TFTSet18", "TFTSet19"))
             expect(title).to_have_text("Goal: High Tower Fast 9")
+            expect(overlay_page.get_by_role("region", name="Academy build")).to_be_visible()
+            unavailable = feed.read()
+            unavailable["inputs"]["catalogRevision"] = None
+            unavailable["augment"]["dataStatus"] = "unavailable"
+            overlay_page.route("**/state", lambda route: route.fulfill(json=unavailable))
+            expect(overlay_page.get_by_role("region", name="Academy build")).to_have_count(0)
             assert not errors, errors
             print("Goal-scoped decisions, item holder cards, and explicit emblem pivot passed")
         finally:

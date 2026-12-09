@@ -481,7 +481,7 @@ window.smartTftCarousel = (() => {
         "game-decisions-title": "Game decisions", "capture-shop-title": "Shop", "capture-craft-title": "Craftable items"};
       for (const [id, label] of Object.entries(sides)) show(id, goal ? `${label} for ${goal.title}` : label);
       drawOwnership();
-      drawAcademyBuild(goal || Academy.guide(state));
+      drawAcademyBuild(goal);
       drawBoardItems(state);
       prepareItemAdvice(state);
       renderItemAdvice();
