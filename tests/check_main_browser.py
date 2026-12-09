@@ -1,6 +1,7 @@
 """Verify the vendored Carousel view and its local capture bridge in Chromium."""
 import json
 from pathlib import Path
+import re
 from threading import Event, Thread
 from time import perf_counter
 from unittest.mock import patch
@@ -69,6 +70,8 @@ def main():
     stop = Event()
 
     def observe():
+        captured = perf_counter()
+        manual = feed.pending_item_scan(captured)
         stage = flags["round"]
         hud = {"gold": Reading(20, .98), "hp": Reading(), "level": Reading(4, .98),
                "stage": Reading(stage, .98), "xp": Reading("4/6", .98)}
@@ -86,9 +89,9 @@ def main():
         equipped = flags.get("equipped", equipped)
         board = BoardReading(live.patch, tuple(equipped), .98, 1) if flags.get("board") else None
         overlay = next((comp for comp in live.comps if comp.id == flags.get("overlay")), None)
-        feed.update(hud, perf_counter(), offer=offer, shop=shop, bench=bench, carousel=draft, board=board,
+        feed.update(hud, captured, offer=offer, shop=shop, bench=bench, carousel=draft, board=board,
                     academy_pin=(live, overlay) if overlay else None,
-                    held=(live.patch, (("4-2", HERO),)) if flags.get("heroTaken") else None)
+                    held=(live.patch, (("4-2", HERO),)) if flags.get("heroTaken") else None, manual_scan=manual)
 
     def replay_frames():
         while not stop.wait(.12):
@@ -126,6 +129,17 @@ def main():
                          "buildNames": f"{item}|DA_RabadonsDeathcap|DA_SpearOfShojin"}
                         for item in [*owned, "TFT_Emblem_CHANGEME"]
                     ]
+                    if unit == "DA_Zeri19":
+                        cap, shojin, gauntlet, giant = "DA_RabadonsDeathcap", "DA_SpearOfShojin", "DA_JeweledGauntlet", "DA_GiantSlayer"
+                        for parts, fifth in (
+                            ((cap, gauntlet), 10), ((cap, giant), 20),  # S
+                            ((shojin, gauntlet), 47), ((shojin, giant), 62),  # A and B
+                            ((gauntlet, giant), 74), ((giant, STONEPLATE), 95),  # C and D
+                        ):
+                            response["builds"].append({"places": [0, 0, 0, 100 - fifth, fifth, 0, 0, 0],
+                                "buildNames": "|".join((ARTIFACT, *parts))})
+                        response["builds"].append({"places": [0, 0, 0, 38, 62, 0, 0, 0],
+                            "buildNames": f"{UNUSED_ITEM}|{cap}|{shojin}"})
                 route.fulfill(json=response)
 
             page.route("**/meta/**", serve_meta)
@@ -201,7 +215,7 @@ def main():
             expect(badge).to_contain_text("Next: Rabadon's Deathcap")
             assert badge.bounding_box()["height"] < 40
             expect(page.locator("#component-rail, #bench, #receive-open, #receive-dialog, [data-action='gain']")).to_have_count(0)
-            expect(page.locator("#capture-craftable")).to_contain_text("Rabadon's Deathcap")
+            expect(page.locator('#capture-craftable img[title="Rabadon\'s Deathcap"]')).to_be_visible()
 
             selectors = ("#position-board", "#shopping", "#owned-items", "#queue", "#shop-slots", "#capture-augments")
             stop.set()
@@ -311,7 +325,7 @@ def main():
             expect(bench_count).to_be_visible()
             expect(page.locator("#completed-total")).to_have_text("3")
             expect(rod).to_have_count(0)
-            expect(page.locator('#owned-items [data-item="DA_JeweledGauntlet"]')).to_have_text("×2")
+            expect(page.locator('#owned-items [data-item="DA_JeweledGauntlet"]')).to_have_text("×3")
             expect(page.locator("#queue .qcard", has_text="Jeweled Gauntlet")).to_have_count(0)
             flags["crafted"] = True
             observe()
@@ -430,6 +444,7 @@ def main():
             expect(title).to_have_text("Choose a goal comp")
             expect(overlay_page.locator("#hud-gold")).to_have_text("?")
             expect(overlay_page.locator("#undo")).to_be_disabled()
+            expect(overlay_page.locator("#owned-empty")).to_have_text("No items detected yet.")
             observe()
             observe()
             expect(title).to_have_text("Goal: Moon Reroll")
@@ -439,12 +454,18 @@ def main():
             cards = overlay_page.locator("#goal-item-cards")
             emblem = cards.locator(f'[data-advice-item="{EMBLEM}"]')
             expect(emblem).to_contain_text("Ahri · High Tower Fast 9")
-            expect(emblem).to_contain_text("Arcanist Emblem · Rabadon's Deathcap · Spear of Shojin")
-            expect(cards.locator(f'[data-advice-item="{UNUSED_EMBLEM}"]')).to_have_text(
-                "No S/A build uses K/DA Emblem yet this patch.")
-            expect(cards.locator(f'[data-advice-item="{ARTIFACT}"]')).to_contain_text("Zeri · Moon Reroll")
+            expect(emblem.locator('.holder-build img[title="Arcanist Emblem"]')).to_be_visible()
+            expect(emblem).not_to_contain_text("Arcanist Emblem")
+            expect(cards.locator(f'[data-advice-item="{UNUSED_EMBLEM}"]')).to_have_text("No matching build.")
+            artifact = cards.locator(f'[data-advice-item="{ARTIFACT}"]')
+            expect(artifact).to_contain_text("Zeri · Moon Reroll")
+            expect(artifact.locator(".meta-tier b")).to_have_text(list("SABCD"))
+            expect(artifact.locator('[data-recommended="true"] b')).to_have_text(list("SA"))
+            expect(artifact.locator('[data-recommended="false"] b')).to_have_text(list("BCD"))
             expect(cards.locator(f'[data-advice-item="{CROSS_ITEM}"]')).to_contain_text("Ahri · High Tower Fast 9")
-            expect(cards.locator(f'[data-advice-item="{UNUSED_ITEM}"]')).to_have_text("No S/A build uses Forbidden Idol.")
+            below = cards.locator(f'[data-advice-item="{UNUSED_ITEM}"]')
+            expect(below.locator('.holder-build img[title="Forbidden Idol"]')).to_be_visible()
+            expect(below.locator('.meta-tier[data-recommended="false"] b')).to_have_text("B")
             expect(title).to_have_text("Goal: Moon Reroll")
             for ident, label in (("shopping-title", "Carousel priorities"), ("queue-title", "Build Queue"),
                                  ("capture-shop-title", "Shop"), ("goal-item-title", "Item advice")):
@@ -478,6 +499,41 @@ def main():
             expect(strips.last.locator(f'[data-item="{STONEPLATE}"]')).to_have_text("×1")
             expect(strips.last.locator("img")).to_have_count(1)
             expect(overlay_page.get_by_text("location unknown", exact=False)).to_have_count(0)
+
+            # No bench contents are recorded. The queue still completes the
+            # selected copy and Restore returns it without adding components.
+            queued = overlay_page.locator("#queue .qcard").first
+            expect(queued).to_be_visible()
+            marked = queued.locator("h3").inner_text()
+            queued.get_by_role("button", name="Mark as built", exact=True).click()
+            restore = overlay_page.locator("#completed [data-action='restore']").first
+            expect(restore).to_be_visible()
+            expect(overlay_page.locator("#completed .completeitem").first).to_have_attribute("title", re.compile(re.escape(marked)))
+            restore.click()
+            expect(overlay_page.locator("#queue .qcard h3", has_text=marked).first).to_be_visible()
+            expect(strips.first).to_be_empty()
+            queued.locator(".pivot-trigger").click()
+            replacement = overlay_page.locator("#pivot-dialog")
+            replacement.locator("#pivot-search").fill("Giant Slayer")
+            off_list = replacement.locator('.pivot-option', has=overlay_page.locator('img[title="Giant Slayer"]'))
+            off_list.get_by_role("button", name="Mark as built", exact=True).click()
+            expect(overlay_page.locator('#completed .completeitem[title^="Giant Slayer"] [data-action="restore"]')).to_be_visible()
+
+            scan = overlay_page.get_by_role("button", name="Analyze items now")
+            with overlay_page.expect_response(lambda response: response.url.endswith("/analyze-items")) as request:
+                scan.click()
+            token = request.value.json()["id"]
+            flags["equipped"] = []
+            observe()
+            with patch("companion.service.perf_counter", return_value=token + 6):
+                expect(overlay_page.locator("#item-scan-note")).to_have_text("Couldn’t read any items. Try from your board during planning.")
+            expect(strips.last.locator(f'[data-item="{STONEPLATE}"]')).to_have_text("×1")
+            with overlay_page.expect_response(lambda response: response.url.endswith("/analyze-items")):
+                scan.click()
+            flags["equipped"] = [(STONEPLATE, 2)]
+            observe()
+            expect(strips.last.locator(f'[data-item="{STONEPLATE}"]')).to_have_text("×2")
+            expect(overlay_page.locator("#item-scan-note")).to_be_empty()
             overlay_page.evaluate(paste, PARITY["codes"]["loop01"].replace("TFTSet18", "TFTSet19"))
             expect(title).to_have_text("Goal: High Tower Fast 9")
             assert not errors, errors

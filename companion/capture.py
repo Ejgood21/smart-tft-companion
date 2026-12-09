@@ -176,6 +176,7 @@ class CaptureWorker:
         self._match = match
         if self.analyze_ring(reader, image, timestamp):
             return
+        manual_scan = self.feed.pending_item_scan(timestamp)
         if self.ring_mode:
             self.ring_mode = None
             self.carousel_reader.reset()
@@ -245,19 +246,20 @@ class CaptureWorker:
         board_attempt = None
         opener_home = False
         if self.board_reader:
-            local_hud = own_view and observation.readings["gold"].value is not None
+            local_hud = own_view or observation.readings["gold"].value is not None
             named_shop = bool(local_hud and shop and any(slot.champion for slot in shop.slots))
             shop_evidence = "Confirmed shop slot" if named_shop else None
 
             def verify_shop() -> bool:
                 nonlocal shop_evidence
                 if shop_evidence is None and observation.level_anchor is not None and reader.buy_xp_visible(image, observation):
-                    shop_evidence = "Buy XP label with local level and gold"
+                    shop_evidence = "Buy XP label on the local shop"
                 return shop_evidence is not None
 
             board = self.board_reader.read(image, observation.layout, catalog, observation.visible_stage, timestamp,
                                            home_shop=named_shop, overlay=chooser_open or carousel is not None,
-                                           verify_shop=verify_shop if local_hud and observation.level_anchor is not None else None)
+                                           verify_shop=verify_shop if local_hud and observation.level_anchor is not None else None,
+                                           manual=manual_scan is not None)
             if (not self.board_reader.home_view and self.item_reader and catalog is not None and local_hud
                     and observation.visible_stage in ("1-1", *PVE_OPENER) and not chooser_open and carousel is None):
                 # The empty tray at 1-1 predates the first planning transition.
@@ -267,6 +269,7 @@ class CaptureWorker:
             board_attempt = {**(self.board_reader.last_attempt or {}), "homeShop": shop_evidence is not None,
                              "homeView": self.board_reader.home_view, "shopEvidence": shop_evidence, "stage": observation.visible_stage,
                              "viewport": observation.layout.viewport, "window": self.board_reader.window.reason,
+                             "scanRequested": manual_scan is not None,
                              "overlay": chooser_open or carousel is not None}
         home_planning = bool(self.board_reader and self.board_reader.home_view)
         tray = self.item_reader.read(image, observation.layout, catalog, timestamp,
@@ -302,7 +305,7 @@ class CaptureWorker:
             "carouselCandidates": len(carousel.candidates) if carousel else None,
         }, offer, shop, tray if home_planning else None, carousel, (catalog.patch, held) if catalog and held else None,
             board, academy_pin=(catalog, overlay_comp) if catalog and overlay_comp else None,
-            opener_bench=tray if opener_home else None)
+            opener_bench=tray if opener_home else None, manual_scan=manual_scan)
 
     def native(self, reader: HudReader, confirmed: ConfirmReadings) -> None:
         packaged = ROOT / "capture" / "tft-capture.exe"

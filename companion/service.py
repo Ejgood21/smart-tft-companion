@@ -28,6 +28,7 @@ from .state import FRESH_SECONDS, HUD_FIELDS, ConfirmReadings, Field, Reading, V
 
 LOOPBACK = "127.0.0.1"
 FEED_PORT = 8765
+ITEM_SCAN_SECONDS = 5.0
 STATUS_PAGE = Path(__file__).with_name("status.html")
 VIEW_FILES = {
     "/": ("main.html", "text/html; charset=utf-8"),
@@ -119,6 +120,7 @@ class Feed:
         self._ring_only = False
         self._held: tuple[str, tuple[tuple[str, str], ...]] | None = None
         self._hero_lock: tuple[str, str] | None = None
+        self._item_scan: tuple[float, str] | None = None
         self._loot = OpenerLoot()
         self._loot_patch: str | None = None
         self._seen_stage: tuple[str, str | None] | None = None
@@ -135,6 +137,27 @@ class Feed:
 
     def catalog(self):
         return self._catalog.read() if self._catalog is not None else (None, "unavailable")
+
+    def request_item_scan(self) -> float:
+        with self._lock:
+            if self._item_scan and self.item_scan_result(perf_counter())["status"] == "pending":
+                return self._item_scan[0]
+            token = perf_counter()
+            self._item_scan = token, "pending" if self._capture in ("capturing", "fixture") else "empty"
+            return token
+
+    def item_scan_result(self, now: float) -> dict | None:
+        if self._item_scan is None:
+            return None
+        token, status = self._item_scan
+        if status == "pending" and now - token >= ITEM_SCAN_SECONDS:
+            status = "empty"
+        return {"id": token, "status": status}
+
+    def pending_item_scan(self, captured: float) -> float | None:
+        with self._lock:
+            scan = self.item_scan_result(perf_counter())
+            return scan["id"] if scan and scan["status"] == "pending" and captured >= scan["id"] else None
 
     def lock_hero_goal(self, catalog: Catalog | None) -> None:
         if self._hero_lock or catalog is None:
@@ -218,6 +241,7 @@ class Feed:
         self._completed_overrides = frozenset()
         self._entered_augments = ()
         self._hero_lock = None
+        self._item_scan = None
         self._urgent = False
         self._board, self._board_current = None, False
         self._bench_known = None
@@ -323,7 +347,8 @@ class Feed:
                bench: BenchReading | None = None, carousel: CarouselReading | None = None,
                held: tuple[str, tuple[tuple[str, str], ...]] | None = None,
                board: BoardReading | None = None, academy_pin: tuple[Catalog, Comp] | None = None,
-               *, ring_only: bool = False, opener_bench: BenchReading | None = None) -> None:
+               *, ring_only: bool = False, opener_bench: BenchReading | None = None,
+               manual_scan: float | None = None) -> None:
         with self._lock:
             if self._reset_at is not None and captured < self._reset_at:
                 return
@@ -370,6 +395,13 @@ class Feed:
                         self._chooser_misses += 1
                         if self._chooser_misses >= 2:
                             self.close_chooser()
+            if manual_scan is not None:
+                scan = self.item_scan_result(completed)
+                accepted = active and scan == {"id": manual_scan, "status": "pending"} and captured >= manual_scan
+                bench = bench if accepted and bench and bench.counts else None
+                board = board if accepted and board and board.counts else None
+                if bench or board:
+                    self._item_scan = manual_scan, "read"
             self._shop = (shop, captured) if active and shop is not None else None
             self._bench = (bench, captured) if active and bench is not None else None
             if self._bench and (bench.counts or not bench.unread):
@@ -680,6 +712,7 @@ class Feed:
                               "observedCompleted": dict(automatic),
                               "displayBoardItems": shown_equipped,
                               "displayBenchItems": {i: n for i, n in shown_loose.items() if kinds[i] != "components"}},
+                "itemScan": self.item_scan_result(now),
                 "compRecommendation": decisions,
                 "plan": pinned_plan(catalog, selected, evidence.components, fresh_bench) if selected else None,
                 "carousel": ring,
@@ -734,6 +767,12 @@ def make_server(feed: Feed, port: int = FEED_PORT, restart_capture=None) -> Thre
                 self.respond(403, "text/plain", b"Forbidden")
                 return
             parsed = urlsplit(self.path)
+            if parsed.path == "/analyze-items" and self.command == "POST":
+                if origin != location:
+                    self.respond(403, "text/plain", b"Forbidden")
+                    return
+                self.respond(202, "application/json", json.dumps({"id": feed.request_item_scan()}).encode())
+                return
             if parsed.path == "/new-game" and self.command == "POST":
                 if origin != location:
                     self.respond(403, "text/plain", b"Forbidden")

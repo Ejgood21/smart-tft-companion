@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const {advise, noUse, PLACEHOLDER} = require('../companion/item_advisor.js');
+const {advise, badge, PLACEHOLDER} = require('../companion/item_advisor.js');
 
 const EMBLEM = 'DA_Arcanist19_Emblem';
 const ITEM = 'DA_Artifact_InfinityForce';
@@ -16,7 +16,7 @@ const ranked = [
 ];
 const build = (item, tier = 'S', games = 91) => ({items: [item, ...BASE], games, tier, avg: 2.72});
 const results = {
-  local: [build(ITEM, 'A'), build(PLACEHOLDER)],
+  local: [build(ITEM, 'A'), build(ITEM, 'B', 999), build(ITEM, 'C'), build(ITEM, 'D'), build(PLACEHOLDER)],
   local2: [build(ITEM, 'S', 46)],
   other: [build(ITEM, 'S', 130), build(EMBLEM), build(UNUSED, 'B')],
   carrier: [build(EMBLEM, 'S', 80)],
@@ -29,6 +29,7 @@ const lookups = [];
 const inGoal = advise(ITEM, goal, ranked, false, unit => { lookups.push(unit); return read(unit); }, known);
 assert.equal(inGoal.comp, goal);
 assert.equal(inGoal.build.unit, 'local2');
+assert.deepEqual(inGoal.alternatives.map(row => row.build.tier), ['A', 'B', 'C', 'D']);
 assert.deepEqual(lookups, ['local', 'local2']);
 
 results.local = [build(PLACEHOLDER)];
@@ -40,9 +41,16 @@ const emblem = advise(EMBLEM, goal, ranked, true, read, known);
 assert.equal(emblem.comp, pivot);
 assert.equal(emblem.build.unit, 'carrier');
 assert.deepEqual(emblem.build.items, [EMBLEM, ...BASE]);
-assert.equal(advise(UNUSED, goal, ranked, true, read, known).status, 'unused');
-assert.equal(advise(UNUSED, goal, ranked, false, read, known).status, 'unused');
-assert.equal(noUse('K/DA Emblem', true), 'No S/A build uses K/DA Emblem yet this patch.');
-assert.equal(noUse('Forbidden Idol', false), 'No S/A build uses Forbidden Idol.');
-assert.equal(advise(UNUSED, goal, ranked, false, unit => unit === 'local' ? {status: 'unavailable'} : read(unit), known).status, 'unavailable');
-console.log('Item advice passed for exact S/A matches, goal preference, emblem pivots, and no-use verdicts.');
+assert.equal(advise(UNUSED, goal, ranked, true, read, known).build.tier, 'B');
+assert.equal(advise(UNUSED, goal, ranked, false, read, known).build.tier, 'B');
+results.local = [build(ITEM, 'B', 999)];
+const strongerElsewhere = advise(ITEM, goal, ranked, false, read, known);
+assert.equal(strongerElsewhere.comp, regular);
+assert.equal(strongerElsewhere.build.tier, 'S');
+assert.deepEqual(strongerElsewhere.alternatives.map(row => row.build.tier), ['B']);
+for (const tier of 'SABCD') {
+  assert.match(badge(tier), new RegExp(`<b>${tier}</b>${'SA'.includes(tier) ? 'Recommended' : 'Below threshold'}`));
+}
+assert.equal(advise(ITEM, goal, ranked, false, unit => unit === 'other' ? {status: 'loading'} : read(unit), known).build.tier, 'B');
+assert.equal(advise('no matching item', goal, ranked, false, unit => unit === 'local' ? {status: 'unavailable'} : read(unit), known).status, 'unavailable');
+console.log('Item advice passed for exact matches, all five tiers, and the S/A recommendation threshold.');

@@ -2,47 +2,60 @@
 
 const ItemAdvisor = (() => {
   const PLACEHOLDER = "TFT_Emblem_CHANGEME";
-  const tierIndex = {S: 0, A: 1, B: 2, X: 3};
+  const tiers = "SABCD";
+  const compTiers = "SABX";
+  const recommended = tier => tier === "S" || tier === "A";
+
+  function badge(tier) {
+    if (typeof tier !== "string" || tier.length !== 1 || !tiers.includes(tier)) return "";
+    const strong = recommended(tier);
+    return `<span class="meta-tier" data-tier="${tier}" data-recommended="${strong}"><b>${tier}</b>${strong ? "Recommended" : "Below threshold"}</span>`;
+  }
 
   function validBuild(build, item, known) {
-    return ["S", "A"].includes(build.tier) && build.items.length === 3 && build.items.includes(item)
+    return typeof build.tier === "string" && build.tier.length === 1 && tiers.includes(build.tier)
+      && build.items.length === 3 && build.items.includes(item)
       && build.items.every(id => id !== PLACEHOLDER && known.has(id));
   }
 
-  function bestBuild(comp, item, snapshots, known) {
-    const units = comp.finalComp.map(row => row.apiName).filter(id => snapshots.has(id));
+  function matchingBuilds(comp, item, snapshots, known) {
+    const units = comp.finalComp.map(row => row.apiName).filter(id => snapshots.get(id)?.status === "ready");
     const candidates = units.flatMap(unit => snapshots.get(unit).builds
       .filter(build => validBuild(build, item, known)).map(build => ({...build, unit})));
-    return candidates.sort((a, b) => tierIndex[a.tier] - tierIndex[b.tier]
-      || b.games - a.games || a.avg - b.avg || a.unit.localeCompare(b.unit))[0];
+    return candidates.sort((a, b) => tiers.indexOf(a.tier) - tiers.indexOf(b.tier)
+      || b.games - a.games || a.avg - b.avg || a.unit.localeCompare(b.unit));
   }
 
   function advise(item, goal, ranked, emblem, lookup, known) {
     if (item === PLACEHOLDER) return {status: "unused"};
-    const inspect = comps => {
-      for (const comp of comps) {
-        const units = new Set(comp.finalComp.map(row => row.apiName).filter(id => known.units.has(id)));
-        const snapshots = new Map([...units].map(unit => [unit, lookup(unit)]));
-        const data = [...snapshots.values()];
-        if (data.some(row => row.status === "loading")) return {status: "loading"};
-        if (data.some(row => row.status === "unavailable")) return {status: "unavailable"};
-        const build = bestBuild(comp, item, snapshots, known.items);
-        if (build) return {status: "match", comp, build};
-      }
-      return {status: "unused"};
+    const ordered = emblem ? [...ranked].sort((a, b) => compTiers.indexOf(a.guide.tier) - compTiers.indexOf(b.guide.tier)
+      || b.fitScore - a.fitScore || a.guide.title.localeCompare(b.guide.title)).map(row => row.guide)
+      : [goal, ...ranked.map(row => row.guide).filter(comp => comp.id !== goal.id)];
+    const references = new Map();
+    const bestReference = () => [...tiers].map(tier => references.get(tier)).find(Boolean);
+    let unavailable = false;
+    const match = primary => {
+      const alternatives = [...references.values()].filter(row => row !== primary)
+        .sort((a, b) => tiers.indexOf(a.build.tier) - tiers.indexOf(b.build.tier));
+      return {status: "match", ...primary, alternatives};
     };
-
-    if (emblem) {
-      const ordered = [...ranked].sort((a, b) => tierIndex[a.guide.tier] - tierIndex[b.guide.tier]
-        || b.fitScore - a.fitScore || a.guide.title.localeCompare(b.guide.title));
-      return inspect(ordered.map(row => row.guide));
+    for (const comp of ordered) {
+      const units = new Set(comp.finalComp.map(row => row.apiName).filter(id => known.units.has(id)));
+      const snapshots = new Map([...units].map(unit => [unit, lookup(unit)]));
+      const data = [...snapshots.values()];
+      const builds = matchingBuilds(comp, item, snapshots, known.items);
+      for (const build of builds) {
+        if (!references.has(build.tier)) references.set(build.tier, {comp, build});
+      }
+      if (builds.length && recommended(builds[0].tier)) return match(references.get(builds[0].tier));
+      unavailable ||= data.some(row => row.status === "unavailable");
+      if (data.some(row => row.status === "loading")) {
+        const reference = bestReference();
+        return reference ? match(reference) : {status: "loading"};
+      }
     }
-    const local = inspect([goal]);
-    return local.status === "unused" ? inspect(ranked.filter(row => row.guide.id !== goal.id).map(row => row.guide)) : local;
-  }
-
-  function noUse(name, emblem) {
-    return `No S/A build uses ${name}${emblem ? " yet this patch." : "."}`;
+    const fallback = bestReference();
+    return fallback ? match(fallback) : {status: unavailable ? "unavailable" : "unused"};
   }
 
   function loader(fetchBuilds, updated) {
@@ -77,6 +90,6 @@ const ItemAdvisor = (() => {
     };
   }
 
-  return {advise, loader, noUse, PLACEHOLDER};
+  return {advise, badge, loader, recommended, PLACEHOLDER};
 })();
 if (typeof module !== "undefined") module.exports = ItemAdvisor;

@@ -7,7 +7,7 @@ A standalone Windows companion that reads your Teamfight Tactics HUD, augment of
 1. On the PR for the build you are testing, open the successful **Windows executable** run for its head commit. Download **Smart TFT Companion Windows x64**, unzip it, and double-click `smart-tft-companion.exe` once a ranked match is running. Select the **TFT game window** in the Windows picker. [Local Carousel view](http://127.0.0.1:8765/)
 2. Open **Explore builds**. Its ranked cards show the same fit details and **Aim here** action as Carousel. Click a card to pin its guide. Then press **Ctrl+V** while focused on the page to switch to a current TFT Academy team code. The queue, selected guide, and Final board should switch together. Invalid codes leave the current plan intact.
 3. Compare the five corner badges. Gold, HP, Level, Round, and XP should agree with the game HUD when readable. Unknown values are `?`. Compare the Final board with Academy, including hex positions, stars, planned items, and the unplaced units list.
-4. Check the **Owned items** strip above the queue against your item tray and equipped items. Check the compact **Next** badge in **Carousel priorities** against the first remaining queue card. Each item shows its total and, after a confirmed home-board read, how many are equipped. Confirm the Build Queue and carousel priorities react as you pick up, equip, and combine items.
+4. Check the item strip above the queue against your loose components and completed items. Hover over an icon for its name. Check the **Next** badge in **Carousel priorities** against the first remaining queue card. Both should react as you pick up, equip, and combine items.
 5. Reroll the shop in game. Compare the five names and prices, then check green **BUY** flags against the pinned lineup and your gold. At **2-1**, compare all three offers in the **Augment choices** popup. Reroll an offer in TFT and check that the new name and verdict appear without input in the companion. At carousel, follow the highlighted pick and its map position.
 6. For a side-by-side trust test, open [the direct status URL](http://127.0.0.1:8765/status) and expand **Side-by-side inputs** and choose **Freeze inputs**. Compare both apps with the same guide, components, completed items, and held augments. Keep any manually entered champions consistent across both views. Visible shop offers are recorded separately from owned champions.
 
@@ -15,7 +15,7 @@ A standalone Windows companion that reads your Teamfight Tactics HUD, augment of
 
 Start a match without pinning a comp. The header should name the goal chosen from your items. Check that the shop, queue, carousel priorities, anvil, and augment chooser refer to that goal. You can replace it by choosing a comp or pasting an Academy team code.
 
-When you receive an off-plan item, check **Item advice** for a holder, the three-item build, and its tier, average place, and game count. For an emblem absent from the ranked Academy guides, check for an exact MetaTFT build and a named comp. If a pivot is offered, the current goal stays selected until you tap **Pivot to**.
+When you receive an off-plan item, check **Item advice** for a holder, three item icons, a tier, average place, and game count. S and A are marked **Recommended**. B, C, and D are marked **Below threshold**. For an emblem absent from the ranked Academy guides, check for an exact MetaTFT build and a named comp. If a pivot is offered, the current goal stays selected until you tap **Pivot to**.
 
 ### Check carousel picks against the queue
 
@@ -33,16 +33,16 @@ Open **Explore builds** and compare the same guides with [the live Academy tierl
 
 ### Check items on your board
 
-1. Start capture before the next round begins. Stay on your own board with the shop open. During planning, equip a component and leave a completed item loose in the tray. After two clear frames, check **Owned items** for both. Pick up a duplicate and check that both copies are counted.
+1. On your board during planning, leave the shop and on-board unit count visible. Combine a queued item and click **Analyze items now**. Check that the used components disappear, the completed item appears, and the queue advances. Try starting capture and scanning midway through planning.
 2. Leave a loose component that completes an equipped component. Check **Game decisions** for **Finish on board** and confirm the carousel priority updates.
-3. Scout an opponent with different items, return home, then watch the transition to combat. The last confirmed board counts should stay visible. The opponent’s items should never appear, and an expired board read should stop driving craft suggestions. Repeat when another player appears on your board. The next clear planning round should pick up any changes.
-4. Repeat later in the match, including around **4-6**. Combine a queued item such as Infinity Edge during combat. After two clear frames in the next home planning round, the strip should show it as equipped, the loose ingredients should be gone, and the queue and **Next** badge should advance.
+3. Try **Analyze items now** while scouting and during combat. The app should leave the last confirmed counts visible and say it couldn't read any items. Return home during planning and try again.
+4. Click **Mark as built** on a queue item without recording its components. Check that the item moves to **Completed**. Click **Restore** to return it to the queue. For an off-list item, open the item's replacement choices and mark the replacement as built there.
 5. For a missed read, open [the direct status URL](http://127.0.0.1:8765/status) and expand **Capture and OCR diagnostics**. Copy **ITEM BENCH**, **BOARD ITEMS**, and **RECENT INVENTORY CHANGES**, or download the linked diagnostics JSON. Note the round, resolution, and HUD scale.
 
 ### Check the carousel and equipped counts
 
 1. Pin a comp before **2-4**. At carousel, check that the named item icons keep rotating smoothly between reads and the large **Take** call follows the highlighted position. Watch another player take the top item. It should leave the map as soon as the next ring read detects it, and the next available choice should become the call.
-2. During home planning, equip a loose component. Its loose count should drop and its **Owned** total should stay steady. A confirmed board match adds the **equipped** count. Check that equipped completed items stay in **Completed** during combat and scouting.
+2. During home planning, equip a loose component. Its loose count should drop after confirmation. Check that confirmed completed items stay visible during combat and scouting.
 
 ### If the page shows no readings
 
