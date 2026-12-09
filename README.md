@@ -31,13 +31,17 @@ Open **Explore builds** and compare the same guides with [the live Academy tierl
 2. Check that the companion loads the same comp, Build Queue, and Final board. Change the pin in Academy and check that the companion follows. Briefly hiding the overlay should leave the current plan in place.
 3. Pick a comp in the companion or paste a team code. Changes in Academy should leave that choice in place. **New game** enables following again. If the comp is missing, check **Academy Overlay** at the direct status URL.
 
+### Compare the selected build with Academy
+
+Pin a comp and find **Academy build** above the Final board. Compare the eight augment icons and the augment-type order with the guide. For a guide with early units, flex units, and alternate builds, check their champion names and hover over each item icon.
+
 ### Check items on your board
 
-1. On your board during planning, leave the shop and on-board unit count visible. Combine a queued item and click **Analyze items now**. Check that the used components disappear, the completed item appears, and the queue advances. Try starting capture and scanning midway through planning.
+1. On your board during planning, leave the shop and on-board unit count visible. Combine a queued item and click **Analyze items now**. Check that the used components disappear, the completed item appears, and the queue advances. Start capture midway through planning and try again. One click scans the next frame without waiting for a round change.
 2. Leave a loose component that completes an equipped component. Check **Game decisions** for **Finish on board** and confirm the carousel priority updates.
-3. Try **Analyze items now** while scouting and during combat. The app should leave the last confirmed counts visible and say it couldn't read any items. Return home during planning and try again.
+3. Try **Analyze items now** while scouting and during combat. The app should leave the last confirmed counts visible and show why the scan was blocked. Return home during planning and try again.
 4. Click **Mark as built** on a queue item without recording its components. Check that the item moves to **Completed**. Click **Restore** to return it to the queue. For an off-list item, open the item's replacement choices and mark the replacement as built there.
-5. For a missed read, open [the direct status URL](http://127.0.0.1:8765/status) and expand **Capture and OCR diagnostics**. Copy **ITEM BENCH**, **BOARD ITEMS**, and **RECENT INVENTORY CHANGES**, or download the linked diagnostics JSON. Note the round, resolution, and HUD scale.
+5. For a missed read, open [the direct status URL](http://127.0.0.1:8765/status) and expand **Capture and OCR diagnostics**. Copy **ITEM BENCH**, **BOARD ITEMS**, **MANUAL ITEM SCAN**, and **RECENT INVENTORY CHANGES**, or download the linked diagnostics JSON. Note the round, resolution, and HUD scale.
 
 ### Check the carousel and equipped counts
 

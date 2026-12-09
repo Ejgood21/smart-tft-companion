@@ -224,7 +224,7 @@ class ItemBenchReader:
         self.agreement.reset()
 
     def read(self, frame: Image.Image, layout: Layout, catalog: Catalog | None, captured: float,
-             own_view: bool) -> BenchReading | None:
+             own_view: bool, *, one_shot: bool = False) -> BenchReading | None:
         self.last_attempt = None
         patch = catalog.patch if catalog else None
         known = frozenset(item.id for item in catalog.items if item.kind not in ("consumables", "charms")) if catalog else frozenset(labels()[0])
@@ -262,6 +262,10 @@ class ItemBenchReader:
         self._grid = grid
         self.last_attempt = {"visible": True, "attempted": True, "regions": regions, "scans": scans, "scale": grid.scale, "slots": total, "unread": unread,
                              "candidates": dict(counts), "confidence": round(score if counts else 0, 3)}
+        if one_shot:
+            accepted = bool(counts) and score >= .90
+            self.last_attempt["agreement"] = "Confirmed on request" if accepted else "No clear items on the tray"
+            return BenchReading(patch, counts, score, unread) if accepted else None
         if unread and not counts:
             self.reset()
             self.last_attempt["agreement"] = "No readable items in a partial tray"

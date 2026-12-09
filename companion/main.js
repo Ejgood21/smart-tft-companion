@@ -87,6 +87,10 @@ window.smartTftCarousel = (() => {
     )).join("");
     document.querySelector(".topright").prepend(hud);
     document.querySelector(".bench").append(el("capture-decisions").content.cloneNode(true));
+    document.querySelector(".board-panel").before(el("academy-build-template").content.cloneNode(true));
+    el("academy-build").addEventListener("error", event => {
+      if (event.target.matches(".academy-build-augment img")) event.target.hidden = true;
+    }, true);
     const itemAdvice = document.createElement("section");
     itemAdvice.id = "goal-item-advice";
     itemAdvice.setAttribute("aria-labelledby", "goal-item-title");
@@ -108,7 +112,7 @@ window.smartTftCarousel = (() => {
         if (!response.ok) throw new Error("Scan unavailable");
         itemScanId = (await response.json()).id;
       } catch {
-        show("item-scan-note", "Couldn’t read any items. Try from your board during planning.");
+        show("item-scan-note", "Couldn’t start the item scan.");
         scanButton.disabled = false;
       }
     });
@@ -321,6 +325,39 @@ window.smartTftCarousel = (() => {
       if (empty) empty.hidden = Boolean(el("item-scan-note").textContent);
     }
 
+    function drawAcademyBuild(guide) {
+      if (!guide) {
+        el("academy-build").hidden = true;
+        return;
+      }
+      const typeLabel = {ITEMS: "Items", ECON: "Econ", COMBAT: "Combat", EMBLEM: "Emblem", HERO: "Hero"};
+      const priority = (guide.augmentTypes ?? []).map(type => typeLabel[type]).filter(Boolean);
+      const augments = new Map(Academy.snapshot.augments.map(row => [row.apiName, row.name]));
+      const champions = new Map(Academy.snapshot.champions.map(row => [row.apiName, row.name]));
+      const flexTags = unit => [unit.trait, ...(unit.predecessors ?? [])].filter(tag => /^TFT_Flex(?:_Lv\d+)?$/i.test(tag ?? ""));
+      const suggested = (guide.augments ?? []).slice(0, 8).map(({apiName}) => {
+        const label = esc(augments.get(apiName) ?? apiName);
+        const src = `/augment-icons/${encodeURIComponent(apiName)}`;
+        return `<span class="academy-build-augment" role="img" aria-label="${label}" title="${label}"><span aria-hidden="true">◆</span><img src="${src}" alt=""></span>`;
+      }).join("");
+      const groups = [
+        ["Early units", "early", guide.earlyComp ?? []],
+        ["Flex units", "flex", [...(guide.levelUpUnits ?? []), ...(guide.altBuilds ?? []).filter(unit => flexTags(unit).length)]],
+        ["Alt builds", "alternate", guide.altBuilds ?? []],
+      ];
+      const units = groups.map(([heading, group, rows]) => {
+        const cards = rows.filter(unit => champions.has(unit.apiName)).map(unit => {
+          const level = flexTags(unit).map(tag => /_Lv(\d+)$/i.exec(tag)?.[1]).find(Boolean);
+          const icons = unit.items.map(api => icon(api.startsWith("DA_Component_") ? short(api) : Academy.itemMap.get(api))).join("");
+          return `<li><span>${esc(champions.get(unit.apiName))}</span>${level ? `<small>Lv. ${esc(level)}</small>` : ""}${icons ? `<span class="academy-build-items">${icons}</span>` : ""}</li>`;
+        }).join("");
+        return cards ? `<section data-guide-group="${group}"><h3>${heading}</h3><ul>${cards}</ul></section>` : "";
+      }).join("");
+      el("academy-build").hidden = !suggested && !priority.length && !units;
+      put("academy-build-content", `${suggested ? `<section><h3>Recommended augments</h3><div class="academy-build-augments">${suggested}</div></section>` : ""}
+        ${priority.length ? `<p id="academy-augment-types" aria-label="Augment type order">${esc(priority.join(" › "))}</p>` : ""}${units}`);
+    }
+
     function displayPlan(state) {
       const counts = new Map();
       for (const {item} of observedCompleted(state)) counts.set(item, (counts.get(item) ?? 0) + 1);
@@ -444,6 +481,7 @@ window.smartTftCarousel = (() => {
         "game-decisions-title": "Game decisions", "capture-shop-title": "Shop", "capture-craft-title": "Craftable items"};
       for (const [id, label] of Object.entries(sides)) show(id, goal ? `${label} for ${goal.title}` : label);
       drawOwnership();
+      drawAcademyBuild(goal);
       drawBoardItems(state);
       prepareItemAdvice(state);
       renderItemAdvice();
@@ -826,7 +864,7 @@ window.smartTftCarousel = (() => {
         if (match !== next.match) savedPlan = "";
         match = next.match;
         if (itemScanId !== null && next.itemScan?.id >= itemScanId && next.itemScan.status !== "pending") {
-          show("item-scan-note", next.itemScan.status === "read" ? "" : "Couldn’t read any items. Try from your board during planning.");
+          show("item-scan-note", next.itemScan.message ?? "");
           scanButton.disabled = false;
           itemScanId = null;
           redraw = true;
