@@ -38,6 +38,11 @@
 #owned-empty { grid-column: 1 / -1; }
 #academy-build { --academy-icon-size: 60px; margin-bottom: 12px; padding: 12px; }
 #academy-build h2 { margin: 0 0 8px; font-size: 17px; }
+.academy-build-style { color: #b8c9cf; font-size: 15px; font-weight: 500; }
+#academy-build-traits:not([hidden]) { display: flex; flex-wrap: wrap; gap: 5px; margin: 0 0 10px; }
+.academy-trait-badge { display: inline-flex; align-items: center; gap: 6px; padding: 3px 7px; border: 1px solid #3d5a61; border-radius: 5px; background: #1b2b30; font-size: 14px; }
+.academy-trait-badge img { width: 19px; height: 19px; object-fit: contain; }
+.academy-trait-badge img:not([hidden]) + .academy-trait-name { display: none; }
 #academy-build h3 { margin: 0 0 6px; font-size: 15px; }
 #academy-build-content { display: grid; gap: 10px; }
 #academy-build-content:has([data-guide-group="augments"]) { grid-template-columns: minmax(0, 4fr) minmax(0, 5fr); }

@@ -60,6 +60,19 @@ class LivePatchTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "sets differ"):
             self.load()
 
+    def test_board_trait_metadata_is_scoped_to_the_verified_set_and_optional(self):
+        base = self.load()
+        self.assertEqual(json.loads(base.carousel_snapshot)["traits"], [])
+        arcanist = {"id": "arcanist-trait", "apiName": "DA_Arcanist19", "name": "Arcanist"}
+        self.source["/api/assets/traits"] = {"traits": [
+            {**arcanist, "set": 19, "breakpoints": [2, 4, 6]},
+            {"id": "old", "apiName": "DA_Trait18", "name": "Old trait", "set": 18},
+            {"id": "missing-name", "apiName": "DA_Incomplete19", "set": 19},
+        ]}
+        with_traits = self.load()
+        self.assertEqual(json.loads(with_traits.carousel_snapshot)["traits"], [arcanist])
+        self.assertEqual(with_traits.comps, base.comps)
+
     def test_builds_must_include_the_current_revision_and_no_other_numeric_patch(self):
         builds = self.source[ITEMS]["build_games"]
         builds.insert(0, {"patch": "19.1"})

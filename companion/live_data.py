@@ -321,6 +321,19 @@ def academy_augment_tiers(fetch, game_set: int) -> tuple[tuple[str, int, str, st
         return ()
 
 
+def academy_traits(fetch, game_set: int) -> list[dict]:
+    try:
+        assets = fetch(ACADEMY, "/api/assets/traits", set=game_set)
+        return [
+            {field: trait[field] for field in ("id", "apiName", "name")}
+            for trait in assets["traits"] if isinstance(trait, dict)
+            and trait.get("set") == game_set and not trait.get("disabled")
+            and all(isinstance(trait.get(field), str) and trait[field].strip() for field in ("id", "apiName", "name"))
+        ]
+    except (OSError, HTTPException, ValueError, KeyError, TypeError):
+        return []
+
+
 def load_catalog(fetch=get_json) -> Catalog:
     guide_data = fetch(ACADEMY, "/api/tierlist/comps")
     public = [g for g in guide_data["guides"] if g.get("isPublic") and isinstance(g.get("finalComp"), list)
@@ -332,16 +345,18 @@ def load_catalog(fetch=get_json) -> Catalog:
     if not unit:
         raise ValueError("No Academy guide with a playable champion")
     filters = dict(unit=unit, patch="current", queue=1100, days=3, rank=RANKS, permit_filter_adjustment="true")
-    with ThreadPoolExecutor(max_workers=6) as pool:
+    with ThreadPoolExecutor(max_workers=7) as pool:
         assets = pool.submit(fetch, ACADEMY, "/api/assets/augments", set=game_set)
         champion_assets = pool.submit(fetch, ACADEMY, "/api/assets/champions", set=game_set)
         item_assets = pool.submit(fetch, ACADEMY, "/api/assets/items", set=game_set)
         meta_overall = pool.submit(fetch, METATFT, "/tft-stat-api/unit_detail_overall", **filters)
         meta_items = pool.submit(fetch, METATFT, "/tft-stat-api/unit_detail_items", **filters, num_items=3)
         tiers = pool.submit(academy_augment_tiers, fetch, game_set)
+        trait_assets = pool.submit(academy_traits, fetch, game_set)
         augments_data, champion_data, item_data = assets.result(), champion_assets.result(), item_assets.result()
         overall, items = meta_overall.result(), meta_items.result()
         augment_tiers = tiers.result()
+        traits = trait_assets.result()
 
     if any(m.get("unit") != unit or m.get("tft_set") != f"TFTSet{game_set}" for m in (overall, items)):
         raise ValueError("Academy and MetaTFT sets differ")
@@ -382,7 +397,7 @@ def load_catalog(fetch=get_json) -> Catalog:
     # Carousel's original v1 model normalizes these same verified API objects.
     snapshot = json.dumps({
         "patch": patch, "set": game_set, "guides": guides, "champions": unit_assets,
-        "items": item_rows, "augments": assets,
+        "items": item_rows, "augments": assets, "traits": traits,
         "sourceUpdated": max((str(g.get("updated") or "") for g in guides), default=""),
     }, separators=(",", ":"), allow_nan=False).encode()
     return Catalog(patch, game_set, augments, comps, champions, items, snapshot, sha256(snapshot).hexdigest()[:16], augment_tiers)

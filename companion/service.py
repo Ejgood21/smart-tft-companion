@@ -827,10 +827,11 @@ def make_server(feed: Feed, port: int = FEED_PORT, restart_capture=None) -> Thre
                     self.respond(200, "image/webp", icon)
                 else:
                     self.respond(404, "text/plain", b"Not found")
-            elif self.path.startswith(("/item-icons/", "/champion-icons/", "/augment-icons/")):
+            elif self.path.startswith(("/item-icons/", "/champion-icons/", "/augment-icons/", "/trait-icons/")):
                 _, group, ident = self.path.split("/", 2)
-                asset = {"item-icons": "items", "champion-icons": "portraits", "augment-icons": "augments"}[group]
-                icon = artwork()[asset].get(ident)
+                asset = {"item-icons": "items", "champion-icons": "portraits", "augment-icons": "augments",
+                         "trait-icons": "traits"}[group]
+                icon = artwork().get(asset, {}).get(ident)
                 if icon:
                     self.respond(200, "image/webp", icon)
                 else:
