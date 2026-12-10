@@ -64,7 +64,7 @@ def main():
         {**transform, "apiName": ident, "name": name, **tooltip_fixtures.get(ident, {})}
         for ident, name in ordered_augments
     )
-    fast.update(sticker=2, mainItem={"apiName": "DA_KDA19_Emblem"}, mainAugment={"apiName": HERO},
+    fast.update(sticker=2, difficulty="MEDIUM", mainItem={"apiName": "DA_KDA19_Emblem"}, mainAugment={"apiName": HERO},
                 augments=[{"apiName": ident} for ident, _ in ordered_augments] +
                          [{"apiName": implants}, {"apiName": "level"}],
                 augmentTypes=["ITEMS", "ECON", "COMBAT"],
@@ -72,8 +72,24 @@ def main():
                 levelUpUnits=[{"apiName": "DA_Zeri19", "items": [ROD], "predecessors": ["TFT_Flex_Lv9"]}],
                 altBuilds=[{"apiName": "DA_19_Ahri", "items": ["DA_RabadonsDeathcap"]},
                            {"apiName": "DA_Annie19", "items": [GLOVES], "trait": "TFT_Flex_Lv10"}])
-    reroll.update(sticker=10, mainAugment={"apiName": implants}, augments=[{"apiName": "trade"}], style="1-Cost Reroll")
+    reroll.update(sticker=10, difficulty="EASY", mainAugment={"apiName": implants},
+                  augments=[{"apiName": "trade"}], style="1-Cost Reroll")
     reroll["mainChampion"]["cost"] = 1
+    data["/api/assets/traits"] = {"traits": [
+        {"apiName": api, "id": ident, "name": label, "set": 19}
+        for api, ident, label in (
+            ("DA_Arcanist19", "caster-trait", "Arcanist"),
+            ("DA_Swiftstriker19", "marksman-trait", "Swiftstriker"),
+            ("DA_KDA19", "kda-trait", "K/DA"),
+            ("DA_IonicSpark19", "spark-trait", "Ionic Spark"),
+            ("DA_UnbundledTrait", "label-trait", "Unbundled trait"),
+        )
+    ]}
+    ahri, annie, zeri = data["/api/assets/champions"]["champions"]
+    ahri.update(traitKeys=[], traitContributions={"DA_Arcanist19": 1, "DA_UnbundledTrait": 1,
+                                                 "DA_IonicSpark19": 0, "DA_UnpublishedTrait": 1})
+    annie["traits"] = [*annie["traits"], "caster-trait"]
+    zeri.update(traitKeys=[], traitContributions={"DA_Swiftstriker19": 1})
     data["/api/tierlist/augments"] = {"augments_tierlists": [
         {"set": 19, "stage": "2-1", "augmenttier": 3, "tier": {"B": ["gold"], "A": ["combat"], "C": ["reserve"]}},
     ]}
@@ -252,6 +268,17 @@ def main():
             expect(guide_panel).to_be_visible()
             normal_viewport = page.viewport_size
             page.set_viewport_size({"width": 3440, "height": 1440})
+            expect(guide_panel.get_by_role("heading", name="High Tower Fast 9 · Fast 9 (Medium)", exact=True)).to_be_visible()
+            traits = guide_panel.get_by_role("group", name="Final comp traits")
+            expect(traits.get_by_role("img")).to_have_count(2)
+            arcanist = traits.get_by_role("img", name="Arcanist 2", exact=True)
+            expect(arcanist.locator("img")).to_have_attribute("src", "/trait-icons/DA_Arcanist19")
+            expect(arcanist.locator("img")).to_be_visible()
+            expect(arcanist).to_have_attribute("title", "Arcanist 2")
+            fallback = traits.get_by_role("img", name="Unbundled trait 1", exact=True)
+            expect(fallback.locator(".academy-trait-name")).to_be_visible()
+            expect(fallback.locator("img")).to_be_hidden()
+            expect(traits.get_by_role("img", name=re.compile("Ionic Spark|Swiftstriker"))).to_have_count(0)
             augment_icons = guide_panel.locator(".academy-build-augment")
             expect(augment_icons).to_have_count(8)
 
@@ -282,7 +309,7 @@ def main():
             expect(tooltip).to_have_count(0)
             first_augment.tap()
             expect(tooltip.locator("p")).to_have_text(academy_description)
-            guide_panel.get_by_role("heading", name="Academy build", exact=True).tap()
+            guide_panel.locator("#academy-build-title").tap()
             expect(tooltip).to_have_count(0)
             nearby_augment = augment_icons.nth(2)
             nearby_augment.hover()
@@ -741,13 +768,17 @@ def main():
             overlay_page.route("**/state", lambda route: route.fulfill(json=unavailable))
             expect(overlay_page.get_by_role("region", name="Academy build")).to_be_visible()
             expect(overlay_page.locator("#academy-build-content")).to_have_text("Academy guide unavailable.")
+            expect(overlay_page.get_by_role("group", name="Final comp traits")).to_have_count(0)
 
             def serve_mixed_board(route):
                 response = route.fetch()
                 snapshot = response.json()
                 guide = next(guide for guide in snapshot["guides"] if guide["id"] == "fast")
                 guide["finalComp"][1]["boardIndex"] = 1
-                guide["finalComp"].append({"apiName": "DA_Zeri19", "stars": 3, "boardIndex": 22, "items": []})
+                guide["finalComp"].extend({"apiName": "DA_Zeri19", "stars": stars, "boardIndex": position,
+                                           "items": [UNUSED_EMBLEM]} for stars, position in ((3, 22), (2, 23)))
+                emblem = next(item for item in snapshot["items"] if item["apiName"] == UNUSED_EMBLEM)
+                emblem["targetRules"] = {"grantsTrait": "DA_KDA19"}
                 route.fulfill(response=response, json=snapshot)
 
             mixed_page = browser.new_page()
@@ -755,6 +786,10 @@ def main():
             mixed_page.route("**/meta/**", serve_meta)
             mixed_page.goto(base)
             board = mixed_page.locator("#position-board")
+            mixed_traits = mixed_page.get_by_role("group", name="Final comp traits")
+            expect(mixed_traits.get_by_role("img")).to_have_count(4)
+            expect(mixed_traits.get_by_role("img", name="K/DA 1", exact=True)).to_be_visible()
+            expect(mixed_traits.get_by_role("img", name="Swiftstriker 1", exact=True)).to_be_visible()
             for label, stars in (("Annie, Academy target 1 star", 1), ("Ahri, Academy target 2 stars", 2),
                                  ("Zeri, Academy target 3 stars", 3)):
                 cell = board.locator(f'.hex-row .unit-cell[aria-label="{label}"]')

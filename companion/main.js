@@ -160,6 +160,9 @@ window.smartTftCarousel = (() => {
     buildPanel.addEventListener("error", event => {
       if (event.target.matches(".academy-build-augment img")) event.target.hidden = true;
     }, true);
+    buildPanel.addEventListener("load", event => {
+      if (event.target.matches(".academy-trait-badge img")) event.target.hidden = false;
+    }, true);
     const itemAdvice = document.createElement("section");
     itemAdvice.id = "goal-item-advice";
     itemAdvice.setAttribute("aria-labelledby", "goal-item-title");
@@ -400,7 +403,48 @@ window.smartTftCarousel = (() => {
       show(detectedComp.id, guide ? `Detected: ${guide.title}` : "");
     }
 
+    function drawAcademyBuildHeader(guide, champions) {
+      const difficulty = guide?.difficulty.trim();
+      const difficultyLabel = difficulty ? difficulty[0].toUpperCase() + difficulty.slice(1).toLowerCase() : "";
+      const style = [guide?.style, difficultyLabel && `(${difficultyLabel})`].filter(Boolean).join(" ");
+      put("academy-build-title", esc(guide?.title ?? "Academy build")
+        + (style ? `<span class="academy-build-style"> · ${esc(style)}</span>` : ""));
+
+      const traits = new Map((Academy.snapshot.traits ?? []).flatMap(trait => [[trait.apiName, trait], [trait.id, trait]]));
+      const emblems = new Map(Academy.snapshot.items.filter(item => item.type === "emblems")
+        .map(item => [item.apiName, item.trait]));
+      const byUnit = new Map();
+      for (const unit of guide?.finalComp ?? []) {
+        const champion = champions.get(unit.apiName);
+        if (!champion) continue;
+        const native = champion.traitContributions
+          ? Object.entries(champion.traitContributions).filter(([, count]) => Number.isInteger(count) && count > 0).map(([key]) => key)
+          : [...champion.traitKeys, ...champion.traits];
+        const assigned = byUnit.get(unit.apiName) ?? new Set();
+        for (const key of [...native, ...unit.items.map(id => emblems.get(id))]) {
+          const trait = traits.get(key);
+          if (trait) assigned.add(trait);
+        }
+        byUnit.set(unit.apiName, assigned);
+      }
+      const counts = new Map();
+      for (const assigned of byUnit.values()) {
+        for (const trait of assigned) counts.set(trait, (counts.get(trait) ?? 0) + 1);
+      }
+      const badges = [...counts].sort(([a, countA], [b, countB]) => countB - countA || a.name.localeCompare(b.name));
+      el("academy-build-traits").hidden = !badges.length;
+      put("academy-build-traits", badges.map(([trait, count]) => {
+        const name = esc(trait.name);
+        return `<span class="academy-trait-badge" role="img" aria-label="${name} ${count}" title="${name} ${count}">
+          <img src="/trait-icons/${encodeURIComponent(trait.apiName)}" alt="" hidden>
+          <span class="academy-trait-name">${name}</span><strong>${count}</strong>
+        </span>`;
+      }).join(""));
+    }
+
     function drawAcademyBuild(guide, selected) {
+      const champions = new Map(Academy.snapshot.champions.map(row => [row.apiName, row]));
+      drawAcademyBuildHeader(guide, champions);
       if (!guide) {
         buildPanel.hidden = !selected;
         closeAugmentTooltip();
@@ -411,7 +455,6 @@ window.smartTftCarousel = (() => {
       const typeLabel = {ITEMS: "Items", ECON: "Econ", COMBAT: "Combat", EMBLEM: "Emblem", HERO: "Hero"};
       const priority = (guide.augmentTypes ?? []).map(type => typeLabel[type]).filter(Boolean);
       const augments = new Map(Academy.snapshot.augments.map(row => [row.apiName, row]));
-      const champions = new Map(Academy.snapshot.champions.map(row => [row.apiName, row.name]));
       const flexTags = unit => [unit.trait, ...(unit.predecessors ?? [])].filter(tag => /^TFT_Flex(?:_Lv\d+)?$/i.test(tag ?? ""));
       const suggested = (guide.augments ?? []).slice(0, 8).map(({apiName}) => {
         const augment = augments.get(apiName);
@@ -432,7 +475,7 @@ window.smartTftCarousel = (() => {
         const cards = rows.filter(unit => champions.has(unit.apiName)).map(unit => {
           const level = flexTags(unit).map(tag => /_Lv(\d+)$/i.exec(tag)?.[1]).find(Boolean);
           const icons = unit.items.map(api => icon(api.startsWith("DA_Component_") ? short(api) : Academy.itemMap.get(api))).join("");
-          const name = esc(champions.get(unit.apiName));
+          const name = esc(champions.get(unit.apiName).name);
           const portrait = `<img class="academy-champion" src="/champion-icons/${encodeURIComponent(unit.apiName)}" alt="" title="${name}">`;
           return `<li>${portrait}<div class="academy-unit-details">
             <span class="academy-build-label">${name}</span>${level ? `<small>Lv. ${esc(level)}</small>` : ""}
