@@ -86,8 +86,25 @@ window.smartTftCarousel = (() => {
         <svg viewBox="0 0 16 16" aria-hidden="true">${shape}</svg><span>${label}</span><b id="hud-${field}">?</b></div>`
     )).join("");
     document.querySelector(".topright").prepend(hud);
+    const actions = document.querySelector(".topright .actions");
+    for (const [id, label, url] of [
+      ["academy", "TFTAcademy", "https://tftacademy.com/tierlist/comps"],
+      ["meta", "MetaTFT", "https://www.metatft.com"],
+    ]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = label;
+      button.setAttribute("aria-haspopup", "dialog");
+      button.addEventListener("click", () => window.MetaReference.openPage(url, label, "", id));
+      actions.append(button);
+    }
+    const detectedComp = document.createElement("button");
+    detectedComp.id = "academy-comp-suggestion";
+    detectedComp.type = "button";
+    detectedComp.hidden = true;
+    el("comp-suggestions").before(detectedComp);
     document.querySelector(".bench").append(el("capture-decisions").content.cloneNode(true));
-    document.querySelector(".board-panel").before(el("academy-build-template").content.cloneNode(true));
+    document.querySelector(".workspace").before(el("academy-build-template").content.cloneNode(true));
     el("academy-build").addEventListener("error", event => {
       if (event.target.matches(".academy-build-augment img")) event.target.hidden = true;
     }, true);
@@ -272,7 +289,6 @@ window.smartTftCarousel = (() => {
       if (pin.id === (state.activeComp?.id ?? null)) {
         if (!state.activeComp || state.goalSource === pin.source) return false;
         state.goalSource = pin.source;
-        state.overlayPin = pin.source === "overlay";
         view.save();
         return true;
       }
@@ -290,7 +306,6 @@ window.smartTftCarousel = (() => {
         return false;
       }
       state.goalSource = pin.source;
-      state.overlayPin = pin.source === "overlay";
       view.save();
       return true;
     }
@@ -325,9 +340,19 @@ window.smartTftCarousel = (() => {
       if (empty) empty.hidden = Boolean(el("item-scan-note").textContent);
     }
 
-    function drawAcademyBuild(guide) {
+    function drawDetectedComp() {
+      const detected = Academy.live && lastSnapshot?.academyOverlay;
+      const guide = detected && Academy.snapshot.guides.find(row => row.id === detected.id);
+      detectedComp.hidden = !guide || view.getState().activeComp?.id === guide.id;
+      detectedComp.dataset.chooseComp = guide?.id ?? "";
+      show(detectedComp.id, guide ? `Detected: ${guide.title}` : "");
+    }
+
+    function drawAcademyBuild(guide, selected) {
+      el("academy-build").hidden = !selected;
+      if (!selected) return;
       if (!guide) {
-        el("academy-build").hidden = true;
+        put("academy-build-content", "<p>Academy guide unavailable.</p>");
         return;
       }
       const typeLabel = {ITEMS: "Items", ECON: "Econ", COMBAT: "Combat", EMBLEM: "Emblem", HERO: "Hero"};
@@ -345,17 +370,23 @@ window.smartTftCarousel = (() => {
         ["Flex units", "flex", [...(guide.levelUpUnits ?? []), ...(guide.altBuilds ?? []).filter(unit => flexTags(unit).length)]],
         ["Alt builds", "alternate", guide.altBuilds ?? []],
       ];
-      const units = groups.map(([heading, group, rows]) => {
+      const [early, flex, alternate] = groups.map(([heading, group, rows]) => {
         const cards = rows.filter(unit => champions.has(unit.apiName)).map(unit => {
           const level = flexTags(unit).map(tag => /_Lv(\d+)$/i.exec(tag)?.[1]).find(Boolean);
           const icons = unit.items.map(api => icon(api.startsWith("DA_Component_") ? short(api) : Academy.itemMap.get(api))).join("");
-          return `<li><span>${esc(champions.get(unit.apiName))}</span>${level ? `<small>Lv. ${esc(level)}</small>` : ""}${icons ? `<span class="academy-build-items">${icons}</span>` : ""}</li>`;
+          const name = esc(champions.get(unit.apiName));
+          const portrait = `<img class="academy-champion" src="/champion-icons/${encodeURIComponent(unit.apiName)}" alt="${name}" title="${name}">`;
+          return `<li>${portrait}${level ? `<small>Lv. ${esc(level)}</small>` : ""}${icons ? `<span class="academy-build-items">${icons}</span>` : ""}</li>`;
         }).join("");
         return cards ? `<section data-guide-group="${group}"><h3>${heading}</h3><ul>${cards}</ul></section>` : "";
-      }).join("");
-      el("academy-build").hidden = !suggested && !priority.length && !units;
-      put("academy-build-content", `${suggested ? `<section><h3>Recommended augments</h3><div class="academy-build-augments">${suggested}</div></section>` : ""}
-        ${priority.length ? `<p id="academy-augment-types" aria-label="Augment type order">${esc(priority.join(" › "))}</p>` : ""}${units}`);
+      });
+      const augmentTypes = priority.length ? `<p id="academy-augment-types" aria-label="Augment type order">${esc(priority.join(" › "))}</p>` : "";
+      const augmentPanel = suggested || augmentTypes
+        ? `<section data-guide-group="augments"><h3>Augments</h3><div class="academy-build-augments">${suggested}</div>${augmentTypes}</section>` : "";
+      const unitPanel = early || flex ? `<div class="academy-build-roster">${early}${flex}</div>` : "";
+      put("academy-build-content", augmentPanel || unitPanel || alternate
+        ? `${augmentPanel}<div class="academy-build-units">${unitPanel}${alternate}</div>`
+        : "<p>No build details supplied.</p>");
     }
 
     function displayPlan(state) {
@@ -487,7 +518,8 @@ window.smartTftCarousel = (() => {
         "game-decisions-title": "Game decisions", "capture-shop-title": "Shop", "capture-craft-title": "Craftable items"};
       for (const [id, label] of Object.entries(sides)) show(id, goal ? `${label} for ${goal.title}` : label);
       drawOwnership();
-      drawAcademyBuild(goal);
+      drawDetectedComp();
+      drawAcademyBuild(goal, Boolean(state.activeComp));
       drawBoardItems(state);
       prepareItemAdvice(state);
       renderItemAdvice();
@@ -511,7 +543,6 @@ window.smartTftCarousel = (() => {
         if (after.activeComp?.id && (after.activeComp.id !== previousPin?.id ||
             after === before && after.activeComp !== previousPin)) {
           after.goalSource = "manual";
-          after.overlayPin = false;
           selectPin("manual");
         }
         if (!after.enteredComponents && after !== before && !after.queue.length && !Object.keys(after.owned).length) {
@@ -585,7 +616,6 @@ window.smartTftCarousel = (() => {
           const state = view.getState();
           if (state.activeComp?.id !== previous) {
             state.goalSource = "manual";
-            state.overlayPin = false;
             selectPin("manual");
           }
           draw();
@@ -627,7 +657,7 @@ window.smartTftCarousel = (() => {
 
     function renderAugments(data, current, state) {
       const popup = data.augment.popup;
-      if (!popup?.open) {
+      if (!popup?.open || !state.activeComp) {
         augmentDialog.close();
         dismissedAugmentRound = null;
         return;
@@ -855,6 +885,7 @@ window.smartTftCarousel = (() => {
         const next = await response.json();
         if (resetting || match !== undefined && next.match < match) return;
         const stageChanged = lastSnapshot?.inputs.hud.stage !== next.inputs.hud.stage;
+        const detectionChanged = lastSnapshot?.academyOverlay?.id !== next.academyOverlay?.id;
         lastSnapshot = next;
         let redraw = false;
         if (match !== undefined && match !== next.match) {
@@ -909,7 +940,10 @@ window.smartTftCarousel = (() => {
           redraw = applyPin(next.pin) || redraw;
         }
         if (redraw) draw();
-        else if (stageChanged) renderItemAdvice();
+        else {
+          if (detectionChanged) drawDetectedComp();
+          if (stageChanged) renderItemAdvice();
+        }
         void syncPlan();
         renderDecisions(next);
         renderCarousel(next, true);

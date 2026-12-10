@@ -17,13 +17,14 @@ from .augment_capture import OfferReading
 from .board_items import BoardReading
 from .carousel_advice import RING_FRESH_SECONDS, CarouselReading, OpenerLoot, carousel_state
 from .carousel_capture import artwork
-from .comp_recommendation import MatchEvidence, comp_state, rank_comps
+from .comp_recommendation import MatchEvidence, comp_state
 from .equipped_inventory import ItemLocations, remaining_targets
 from .item_bench import OTHER, BenchReading, icon_art, item_bench_state
 from .live_data import METATFT, RANKS, Catalog, Comp, LiveCatalog, get_json
 from .observation_labels import labels
 from .plan_view import pinned_plan
 from .shop import ShopReading, shop_state
+from .site_preview import SEARCH_PAGES, framing_status
 from .state import FRESH_SECONDS, HUD_FIELDS, ConfirmReadings, Field, Reading, Value, game_state
 
 LOOPBACK = "127.0.0.1"
@@ -101,7 +102,8 @@ class Feed:
         self._capture_error: str | None = None
         self._catalog = catalog
         self._comp: str | None = None
-        self._pin_source: Literal["manual", "overlay", "auto"] | None = None
+        self._pin_source: Literal["manual", "hero"] | None = None
+        self._overlay_comp: str | None = None
         self._overlay_votes = ConfirmReadings(("comp",))
         self._offer: tuple[OfferReading, float] | None = None
         self._chooser_stage: str | None = None
@@ -201,7 +203,7 @@ class Feed:
                                recipes)
 
     def lock_hero_goal(self, catalog: Catalog | None) -> None:
-        if self._hero_lock or catalog is None:
+        if self._hero_lock or catalog is None or self._comp is None:
             return
         taken = dict(self._held[1]) if self._held and self._held[0] == catalog.patch else {}
         taken.update((stage, ident) for stage, ident in zip(OFFER_STAGES, self._entered_augments) if ident)
@@ -216,7 +218,6 @@ class Feed:
             if self._comp != chosen.id:
                 self._comp, self._queue = chosen.id, None
             self._pin_source = "hero"
-            self._overlay_votes.reset()
 
     def set_comp(self, ident: str | None) -> bool:
         with self._lock:
@@ -227,8 +228,7 @@ class Feed:
             if ident is not None and (catalog is None or not any(c.id == ident for c in catalog.comps)):
                 return False
             self._comp = ident
-            self._pin_source = "manual"
-            self._overlay_votes.reset()
+            self._pin_source = "manual" if ident is not None else None
             self._queue = None
             return True
 
@@ -255,8 +255,7 @@ class Feed:
                 return False
             self._comp = ident
             if selection != "sync" and not self._hero_lock:
-                self._pin_source = "manual" if selection == "manual" else None
-                self._overlay_votes.reset()
+                self._pin_source = "manual" if selection == "manual" and ident is not None else None
             if selection == "reset":
                 self.close_chooser()
             self._entered = entry["components"].copy()
@@ -272,6 +271,7 @@ class Feed:
     def clear_plan(self) -> None:
         self._comp = None
         self._pin_source = None
+        self._overlay_comp = None
         self._overlay_votes.reset()
         self._entered.clear()
         self._component_pins = ()
@@ -409,13 +409,11 @@ class Feed:
                     self._readings = readings
                     self._analysis_finished = completed
                 self._last_stage = stage
-            if active and academy_pin and self._pin_source not in ("manual", "hero") and self.catalog()[0] is academy_pin[0]:
+            if active and academy_pin and self.catalog()[0] is academy_pin[0]:
                 candidate = academy_pin[1]
-                pin = self._overlay_votes.update({"comp": Reading(candidate.id)}, captured)["comp"].value
-                if pin is not None and pin != self._comp:
-                    self._comp = candidate.id
-                    self._pin_source = "overlay"
-                    self._queue = None
+                detected = self._overlay_votes.update({"comp": Reading(candidate.id)}, captured)["comp"].value
+                if isinstance(detected, str):
+                    self._overlay_comp = detected
             else:
                 self._overlay_votes.reset()
             self._offer = (offer, captured) if active and offer is not None else None
@@ -659,16 +657,7 @@ class Feed:
                 if shop and shop.patch == patch else (),
                 (offer.stage, offered) if offered else None, held, completed, attached,
             )
-            if selected is None and catalog and (live or offer or shop or carousel or inventory_known or owned_totals):
-                owned_evidence = MatchEvidence(
-                    components=tuple((row["id"], row["loose"]) for row in owned_totals if kinds[row["id"]] == "components" and row["loose"]),
-                    equipped=tuple((row["id"], row["equipped"]) for row in owned_totals if kinds[row["id"]] == "components" and row["equipped"]),
-                    completed=tuple(row["id"] for row in owned_totals if kinds[row["id"]] != "components" for _ in range(row["count"])),
-                    held=tuple(augment_held.items()),
-                )
-                selected = next((row.comp for row in rank_comps(catalog, owned_evidence) if not row.blocked), None)
-                if selected:
-                    self._comp, self._pin_source, self._queue = selected.id, "auto", None
+            detected = next((c for c in catalog.comps if c.id == self._overlay_comp), None) if catalog else None
             plan = selected
             if selected and self._queue is not None:
                 plan = replace(selected, item_targets=tuple(item for item, _ in self._queue),
@@ -713,6 +702,7 @@ class Feed:
                 "status": status,
                 "match": self._match,
                 "pin": {"id": selected.id if selected else None, "source": self._pin_source},
+                "academyOverlay": {"id": detected.id, "name": detected.name} if detected else None,
                 "goal": {"id": selected.id, "name": selected.name, "source": self._pin_source} if selected else None,
                 "updatedAt": self._updated_at,
                 "game": self._game,
@@ -818,6 +808,13 @@ def make_server(feed: Feed, port: int = FEED_PORT, restart_capture=None) -> Thre
                              {"ETag": f'"{catalog.carousel_revision}"'} if catalog and catalog.carousel_revision else None)
             elif parsed.path in ("/meta/overall", "/meta/items", "/meta/emblem"):
                 self.serve_meta(parsed.path, parse_qs(parsed.query))
+            elif parsed.path == "/site-framing":
+                site = parse_qs(parsed.query).get("site", [""])[0]
+                if site not in SEARCH_PAGES:
+                    self.respond(404, "text/plain", b"Unknown site")
+                    return
+                result = framing_status(site, location)
+                self.respond(200, "application/json", json.dumps({"status": result}).encode())
             elif self.path == "/diagnostics":
                 data = json.dumps(feed.diagnostics(), allow_nan=False, indent=2).encode()
                 self.respond(200, "application/json", data)
@@ -907,6 +904,7 @@ def make_server(feed: Feed, port: int = FEED_PORT, restart_capture=None) -> Thre
             self.send_header("Cross-Origin-Resource-Policy", "same-origin")
             self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self' 'unsafe-inline'; "
                              "style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; "
+                             "frame-src https://tftacademy.com https://www.metatft.com; "
                              "frame-ancestors 'none'; base-uri 'none'")
             for name, value in (headers or {}).items():
                 self.send_header(name, value)

@@ -1,3 +1,4 @@
+from email.message import Message
 from http.client import HTTPConnection
 import json
 from threading import Event, Thread
@@ -13,6 +14,7 @@ from companion.item_bench import BenchReading
 from companion.live_data import LiveCatalog
 from companion.service import Feed, make_server
 from companion.shop import ShopReading, ShopSlot
+from companion.site_preview import allows_framing
 from companion.state import FIELDS, Reading
 
 READINGS = {field: Reading(value, 0.95) for field, value in zip(FIELDS, (42, 86, 6, "3-2"))}
@@ -79,7 +81,7 @@ class FeedServerTests(unittest.TestCase):
         self.assertEqual(status, 202)
         self.assertEqual(self.feed.read()["itemScan"], {**json.loads(body), "status": "pending"})
 
-    def test_automatic_goal_is_shared_and_only_changes_on_selection(self):
+    def test_ranked_comps_stay_unselected_until_manual_aim(self):
         live = carousel_catalog()
         source = LiveCatalog(lambda: live)
         source.refresh()
@@ -90,17 +92,53 @@ class FeedServerTests(unittest.TestCase):
         self.feed.update(READINGS, perf_counter(), offer=OfferReading("3-2", live.patch, ("trade", "level", "gold")),
                          bench=BenchReading(live.patch, ((rod, 2),), .99, 0), shop=shop)
         first = json.loads(self.request()[2])
-        goal = first["goal"]
-        self.assertEqual(goal, {"id": "fast", "name": "High Tower Fast 9", "source": "auto"})
-        self.assertEqual(first["shop"]["comp"]["id"], goal["id"])
-        self.assertEqual(first["carousel"]["comp"]["id"], goal["id"])
-        self.assertEqual(first["augment"]["popup"]["selectedComp"], goal["id"])
-        self.assertEqual(first["itemBench"]["comp"]["id"], goal["id"])
+        self.assertIsNone(first["goal"])
+        self.assertEqual(first["pin"], {"id": None, "source": None})
+        self.assertEqual(first["compRecommendation"]["top"][0]["id"], "fast")
+        self.assertIsNone(first["compRecommendation"]["pinned"])
+        self.assertIsNone(first["shop"]["comp"])
+        self.assertIsNone(first["itemBench"]["comp"])
+        self.assertTrue(self.feed.set_comp("fast"))
+        aimed = json.loads(self.request()[2])
+        goal = aimed["goal"]
+        self.assertEqual(goal, {"id": "fast", "name": "High Tower Fast 9", "source": "manual"})
+        self.assertEqual(aimed["shop"]["comp"]["id"], goal["id"])
+        self.assertEqual(aimed["carousel"]["comp"]["id"], goal["id"])
+        self.assertEqual(aimed["augment"]["popup"]["selectedComp"], goal["id"])
+        self.assertEqual(aimed["itemBench"]["comp"]["id"], goal["id"])
         self.feed.update(READINGS, perf_counter(), bench=BenchReading(live.patch, (), .99, 0))
         self.assertEqual(json.loads(self.request()[2])["goal"], goal)
-        self.assertTrue(self.feed.set_comp("loop"))
-        self.assertEqual(json.loads(self.request()[2])["goal"]["source"], "manual")
-        self.assertEqual(json.loads(self.request()[2])["goal"]["id"], "loop")
+
+    def test_site_framing_probe_only_accepts_known_sites(self):
+        with patch("companion.service.framing_status", return_value="blocked") as probe:
+            self.assertEqual(self.request(path="/site-framing?site=https://example.com")[0], 404)
+            probe.assert_not_called()
+            status, _, raw = self.request(path="/site-framing?site=academy")
+            self.assertEqual((status, json.loads(raw)), (200, {"status": "blocked"}))
+            probe.assert_called_once_with("academy", f"http://127.0.0.1:{self.server.server_port}")
+            page_headers = self.request(path="/")[1]
+            self.assertIn("frame-src https://tftacademy.com https://www.metatft.com;", page_headers["Content-Security-Policy"])
+
+    def test_site_framing_policy_checks_enforced_headers(self):
+        origin = "http://127.0.0.1:8765"
+        csp, xfo = "Content-Security-Policy", "X-Frame-Options"
+        cases = (
+            ((), True),
+            (((xfo, "SAMEORIGIN"),), False),
+            (((xfo, "DENY"),), False),
+            (((csp, "frame-ancestors 'none'"),), False),
+            (((csp, "default-src 'self'; frame-ancestors 'self' https://tftacademy.com"),), False),
+            (((csp, "frame-ancestors http://127.0.0.1:*"),), True),
+            (((csp, "frame-ancestors *"), (csp, "frame-ancestors 'self'")), False),
+            (((csp, "frame-ancestors *"), (xfo, "DENY")), True),
+            ((("Content-Security-Policy-Report-Only", "frame-ancestors 'none'"),), True),
+        )
+        for entries, expected in cases:
+            with self.subTest(headers=entries):
+                headers = Message()
+                for name, value in entries:
+                    headers[name] = value
+                self.assertEqual(allows_framing(headers, origin), expected)
 
     def test_item_advisor_requests_keep_exact_ranked_filters(self):
         source = LiveCatalog(carousel_catalog)
