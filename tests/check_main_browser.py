@@ -55,8 +55,14 @@ def main():
         ("DA_19_ArcanistCrown", "Arcanist Crown"),
         ("DA_19_ChoreographerCrown", "Choreographer Crown"),
     ]
+    academy_description = "Round start: items on your bench are randomized.\n\nGain 2 random components and 4 gold."
+    tooltip_fixtures = {
+        ordered_augments[0][0]: {"description": academy_description, "stages": ["4-2"]},
+        ordered_augments[1][0]: {"description": "", "stages": ["4-2"]},
+    }
     data["/api/assets/augments"]["augments"].extend(
-        {**transform, "apiName": ident, "name": name} for ident, name in ordered_augments
+        {**transform, "apiName": ident, "name": name, **tooltip_fixtures.get(ident, {})}
+        for ident, name in ordered_augments
     )
     fast.update(sticker=2, mainItem={"apiName": "DA_KDA19_Emblem"}, mainAugment={"apiName": HERO},
                 augments=[{"apiName": ident} for ident, _ in ordered_augments] +
@@ -137,7 +143,7 @@ def main():
         executable = str(chromium) if not bundled and chromium.is_file() else None
         browser = playwright.chromium.launch(executable_path=executable, args=["--no-sandbox"])
         try:
-            page = browser.new_page(viewport={"width": 1360, "height": 1050})
+            page = browser.new_page(viewport={"width": 1360, "height": 1050}, has_touch=True)
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.on("console", lambda event: errors.append(event.text) if event.text.startswith("Carousel could not start") else None)
@@ -244,13 +250,45 @@ def main():
             expect(page.locator(".brand > svg")).to_be_hidden()
             guide_panel = page.get_by_role("region", name="Academy build")
             expect(guide_panel).to_be_visible()
+            normal_viewport = page.viewport_size
+            page.set_viewport_size({"width": 3440, "height": 1440})
             augment_icons = guide_panel.locator(".academy-build-augment")
             expect(augment_icons).to_have_count(8)
-            for index, (ident, name) in enumerate(ordered_augments[:8]):
-                expect(augment_icons.nth(index)).to_have_attribute("title", name)
-                image = augment_icons.nth(index).locator("img")
-                expect(image).to_have_attribute("src", "/augment-icons/" + ident)
+
+            def check_panel_entry(entry, image, name):
+                label = entry.locator(".academy-build-label")
+                expect(label).to_have_text(name)
+                expect(label).to_be_visible()
+                expect(label).to_have_css("font-size", "16px")
                 expect(image).to_be_visible()
+                expect(image).to_have_css("width", "60px")
+                expect(image).to_have_css("height", "60px")
+                bounds = image.bounding_box()
+                assert label.bounding_box()["x"] >= bounds["x"] + bounds["width"], name
+
+            for index, (ident, name) in enumerate(ordered_augments[:8]):
+                entry = augment_icons.nth(index)
+                image = entry.locator("img")
+                expect(image).to_have_attribute("src", "/augment-icons/" + ident)
+                check_panel_entry(entry, image, name)
+            tooltip = guide_panel.get_by_role("tooltip")
+            first_augment = augment_icons.first
+            first_augment.hover()
+            expect(tooltip.locator("strong")).to_have_text(ordered_augments[0][1])
+            expect(tooltip.locator("p")).to_have_text(academy_description)
+            tooltip.hover()
+            expect(tooltip).to_be_visible()
+            page.keyboard.press("Escape")
+            expect(tooltip).to_have_count(0)
+            first_augment.tap()
+            expect(tooltip.locator("p")).to_have_text(academy_description)
+            guide_panel.get_by_role("heading", name="Academy build", exact=True).tap()
+            expect(tooltip).to_have_count(0)
+            augment_icons.nth(1).focus()
+            expect(tooltip).to_have_text(ordered_augments[1][1])
+            expect(tooltip.locator("p")).to_be_hidden()
+            page.keyboard.press("Escape")
+            expect(tooltip).to_have_count(0)
             expect(guide_panel.locator("#academy-augment-types")).to_have_text("Items › Econ › Combat")
             expected_units = [
                 ("early", "Ahri", "Rabadon's Deathcap"), ("flex", "Zeri", "Needlessly Large Rod"),
@@ -262,13 +300,15 @@ def main():
             expect(guide_panel.locator('[data-guide-group="augments"] #academy-augment-types')).to_be_visible()
             expect(guide_panel.locator(".academy-build-roster [data-guide-group]")).to_have_count(2)
             for group, champion, item in expected_units:
-                portrait = page.get_by_role("img", name=champion, exact=True)
+                portrait = page.locator(f'img.academy-champion[title="{champion}"]')
                 unit = guide_panel.locator(f"[data-guide-group='{group}'] li", has=portrait)
-                expect(unit.locator("img.academy-champion")).to_have_attribute("title", champion)
-                expect(unit.locator(f'img[title="{item}"]')).to_be_visible()
+                check_panel_entry(unit, unit.locator("img.academy-champion"), champion)
+                item_icon = unit.locator(f'img[title="{item}"]')
+                expect(item_icon).to_be_visible()
+                expect(item_icon).to_have_css("width", "19px")
                 expect(unit).not_to_contain_text(item)
-                expect(unit).not_to_contain_text(champion)
-            expect(guide_panel.locator('[data-guide-group="flex"] li', has=page.get_by_role("img", name="Zeri", exact=True))).to_contain_text("Lv. 9")
+            expect(guide_panel.locator('[data-guide-group="flex"] li', has_text="Zeri")).to_contain_text("Lv. 9")
+            page.set_viewport_size(normal_viewport)
             page.get_by_role("button", name="Explore builds", exact=True).click()
             expect(guide_panel).to_be_visible()
             page.get_by_role("button", name="Back to plan", exact=True).click()
