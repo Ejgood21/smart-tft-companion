@@ -284,7 +284,12 @@ def main():
             expect(tooltip.locator("p")).to_have_text(academy_description)
             guide_panel.get_by_role("heading", name="Academy build", exact=True).tap()
             expect(tooltip).to_have_count(0)
+            nearby_augment = augment_icons.nth(2)
+            nearby_augment.hover()
+            expect(tooltip.locator("strong")).to_have_text(ordered_augments[2][1])
             augment_icons.nth(1).focus()
+            # Popup geometry can fire boundary events without a mouse move.
+            nearby_augment.dispatch_event("pointerover", {"pointerType": "mouse"})
             expect(tooltip).to_have_text(ordered_augments[1][1])
             expect(tooltip.locator("p")).to_be_hidden()
             page.keyboard.press("Escape")

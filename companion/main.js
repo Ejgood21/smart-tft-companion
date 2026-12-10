@@ -109,13 +109,15 @@ window.smartTftCarousel = (() => {
     const augmentTooltip = el("academy-augment-tooltip");
     const tooltipDescription = el("academy-augment-tooltip-description");
     let tooltipTile;
+    let tooltipFromHover = false;
 
     function closeAugmentTooltip() {
       if (augmentTooltip.matches(":popover-open")) augmentTooltip.hidePopover();
       tooltipTile = null;
     }
 
-    function showAugmentTooltip(tile) {
+    function showAugmentTooltip(tile, fromHover) {
+      tooltipFromHover = fromHover;
       if (tile === tooltipTile && augmentTooltip.matches(":popover-open")) return;
       tooltipTile = tile;
       const description = tile.getAttribute("aria-description") || "";
@@ -133,19 +135,20 @@ window.smartTftCarousel = (() => {
 
     function openTileTooltip(event) {
       const tile = event.target.closest(".academy-build-augment");
-      if (tile) showAugmentTooltip(tile);
+      if (tile) showAugmentTooltip(tile, event.type === "pointermove");
     }
-    buildPanel.addEventListener("pointerover", event => {
+    // A popover can change the element under a stationary pointer.
+    buildPanel.addEventListener("pointermove", event => {
       if (event.pointerType === "mouse") openTileTooltip(event);
     });
     buildPanel.addEventListener("pointerout", event => {
-      if (event.pointerType === "mouse" && tooltipTile?.contains(event.target)
+      if (tooltipFromHover && event.pointerType === "mouse" && tooltipTile?.contains(event.target)
           && !tooltipTile.contains(event.relatedTarget) && !augmentTooltip.contains(event.relatedTarget)) {
         closeAugmentTooltip();
       }
     });
     augmentTooltip.addEventListener("pointerleave", event => {
-      if (!tooltipTile?.contains(event.relatedTarget)) closeAugmentTooltip();
+      if (tooltipFromHover && !tooltipTile?.contains(event.relatedTarget)) closeAugmentTooltip();
     });
     buildPanel.addEventListener("focusin", openTileTooltip);
     buildPanel.addEventListener("focusout", event => {
