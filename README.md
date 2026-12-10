@@ -5,7 +5,7 @@ A standalone Windows companion that reads your Teamfight Tactics HUD, augment of
 ## Test in a ranked match on Windows
 
 1. On the PR for the build you are testing, open the successful **Windows executable** run for its head commit. Download **Smart TFT Companion Windows x64**, unzip it, and double-click `smart-tft-companion.exe` once a ranked match is running. Select the **TFT game window** in the Windows picker. [Local Carousel view](http://127.0.0.1:8765/)
-2. Open **Explore builds**. Its ranked cards show the same fit details and **Aim here** action as Carousel. Click a card to pin its guide. Then press **Ctrl+V** while focused on the page to switch to a current TFT Academy team code. The queue, selected guide, and Final board should switch together. Invalid codes leave the current plan intact.
+2. A new game opens **Explore builds** without a goal comp. Its ranked cards show the same fit details and **Aim here** action as Carousel. Click a card to pin its guide. Then press **Ctrl+V** while focused on the page to switch to a current TFT Academy team code. The queue, selected guide, and Final board should switch together. Invalid codes leave the current plan intact.
 3. Compare the five corner badges. Gold, HP, Level, Round, and XP should agree with the game HUD when readable. Unknown values are `?`. Compare the Final board with Academy, including hex positions, stars, planned items, and the unplaced units list.
 4. Check the item strip above the queue against your loose components and completed items. Hover over an icon for its name. Check the **Next** badge in **Carousel priorities** against the first remaining queue card. Both should react as you pick up, equip, and combine items.
 5. Reroll the shop in game. Compare the five names and prices, then check green **BUY** flags against the pinned lineup and your gold. At **2-1**, compare all three offers in the **Augment choices** popup. Reroll an offer in TFT and check that the new name and verdict appear without input in the companion. At carousel, follow the highlighted pick and its map position.
@@ -13,7 +13,7 @@ A standalone Windows companion that reads your Teamfight Tactics HUD, augment of
 
 ### Check the goal and item advice
 
-Start a match without pinning a comp. The header should name the goal chosen from your items. Check that the shop, queue, carousel priorities, anvil, and augment chooser refer to that goal. You can replace it by choosing a comp or pasting an Academy team code.
+Start a match and compare the fit scores in the ranked list. Choose **Aim here** or paste an Academy team code to set a goal. Check that the shop, queue, carousel priorities, anvil, and augment chooser refer to that goal.
 
 When you receive an off-plan item, check **Item advice** for a holder, three item icons, a tier, average place, and game count. S and A are marked **Recommended**. B, C, and D are marked **Below threshold**. For an emblem absent from the ranked Academy guides, check for an exact MetaTFT build and a named comp. If a pivot is offered, the current goal stays selected until you tap **Pivot to**.
 
@@ -25,15 +25,15 @@ For Hyperpop Reroll, with Gargoyle Stoneplate first and a Chain Vest already own
 
 Open **Explore builds** and compare the same guides with [the live Academy tierlist](https://tftacademy.com/tierlist/comps). Check the outline, the badge at the top, and any featured item or augment at the bottom. The same icon should appear when the guide is pinned or shown as the next best comp.
 
-### Follow the Academy desktop pin
+### Try the Academy desktop suggestion
 
 1. Pin a comp in the TFTAcademy desktop app. Leave its name and **All Comps** button visible over the game. In the companion's Windows picker, select the **monitor** that shows TFT. A game-window capture excludes the desktop overlay.
-2. Check that the companion loads the same comp, Build Queue, and Final board. Change the pin in Academy and check that the companion follows. Briefly hiding the overlay should leave the current plan in place.
-3. Pick a comp in the companion or paste a team code. Changes in Academy should leave that choice in place. **New game** enables following again. If the comp is missing, check **Academy Overlay** at the direct status URL.
+2. Check that the ranked list shows a **Detected** button for the Academy comp. Change the pin in Academy and check that the button follows. Tap it to load the Build Queue and Final board.
+3. Pick a comp in the companion or paste a team code. Changing the Academy overlay updates the suggestion. **New game** returns to the unselected list. If the suggestion is missing, check **Academy Overlay** at the direct status URL.
 
 ### Compare the selected build with Academy
 
-Pin a comp and find **Academy build** above the Final board. Compare the eight augment icons and the augment-type order with the guide. For a guide with early units, flex units, and alternate builds, check their champion names and hover over each item icon.
+Pin a comp and find **Academy build** above the plan. Compare the eight augment icons and type order, then the Early Units, Flex Units, and Alt Builds. Hover over a champion or item icon for its name. **TFTAcademy** and **MetaTFT** in the topbar open the sites’ search pages, including before you aim. Use **Open in new tab** if a site cannot open inside the dialog.
 
 ### Check items on your board
 

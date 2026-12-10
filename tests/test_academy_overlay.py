@@ -70,7 +70,7 @@ class AcademyOverlayTests(unittest.TestCase):
         self.assertIsNone(match_comp(OLAF, .99, distinct))
         self.assertEqual(match_comp(variant.name, .99, distinct), variant)
 
-    def test_overlay_pins_and_follows_changes_without_a_hud_and_manual_wins_until_new_game(self):
+    def test_overlay_suggests_matches_without_aiming_and_clears_on_new_game(self):
         live = LiveCatalog(lambda: self.catalog)
         live.refresh()
         feed = Feed(live)
@@ -84,23 +84,28 @@ class AcademyOverlayTests(unittest.TestCase):
 
         def frame(title):
             worker.analyze(hud, confirm, overlay_frame(title), perf_counter())
-            return feed.read()["pin"]
+            return feed.read()["academyOverlay"]
 
-        self.assertIsNone(frame(None)["id"])
+        self.assertIsNone(frame(None))
         self.assertEqual(feed.diagnostics()["lastAttempt"]["academyOverlay"]["reason"], NOT_VISIBLE)
-        self.assertIsNone(frame(OLAF)["id"])
-        self.assertIsNone(frame("No Current Guide")["id"])
-        self.assertIsNone(frame(OLAF)["id"])
-        self.assertEqual(frame(OLAF), {"id": self.olaf.id, "source": "overlay"})
+        self.assertIsNone(frame(OLAF))
+        self.assertIsNone(frame("No Current Guide"))
+        self.assertIsNone(frame(OLAF))
+        self.assertEqual(frame(OLAF), {"id": self.olaf.id, "name": OLAF})
+        self.assertIsNone(feed.read()["goal"])
         self.assertEqual(frame(None)["id"], self.olaf.id)
         self.assertEqual(frame(self.other.name)["id"], self.olaf.id)
-        self.assertEqual(frame(self.other.name), {"id": self.other.id, "source": "overlay"})
+        self.assertEqual(frame(self.other.name), {"id": self.other.id, "name": self.other.name})
+        self.assertEqual(feed.read()["pin"], {"id": None, "source": None})
+
         plan = {"match": 0, "components": {}, "completed": [], "queue": []}
         self.assertFalse(feed.set_plan({**plan, "id": self.olaf.id, "selection": "sync"}))
-        self.assertEqual(frame(OLAF)["id"], self.other.id)
         self.assertTrue(feed.set_plan({**plan, "id": self.other.id, "selection": "manual"}))
         self.assertEqual(frame(OLAF)["id"], self.other.id)
-        self.assertEqual(frame(OLAF), {"id": self.other.id, "source": "manual"})
-        self.assertTrue(feed.set_plan({**plan, "id": None, "selection": "reset"}))
-        self.assertIsNone(frame(OLAF)["id"])
-        self.assertEqual(frame(OLAF), {"id": self.olaf.id, "source": "overlay"})
+        self.assertEqual(frame(OLAF)["id"], self.olaf.id)
+        self.assertEqual(feed.read()["pin"], {"id": self.other.id, "source": "manual"})
+        feed.new_game()
+        self.assertIsNone(feed.read()["academyOverlay"])
+        self.assertIsNone(frame(OLAF))
+        self.assertEqual(frame(OLAF), {"id": self.olaf.id, "name": OLAF})
+        self.assertIsNone(feed.read()["goal"])

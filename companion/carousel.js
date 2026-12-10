@@ -779,8 +779,8 @@ module.exports = function createCompFinder(model) {
       return rows.find(row=>row.guide.id!==activeId&&!row.blocked&&(row.unlocked||row.fitScore>0)&&
         (!active||active.blocked||row.fitScore>active.fitScore));
     },
-    recommendations(plan){
-      const rows=this.ranked(plan);
+    recommendations(plan,options){
+      const rows=this.ranked(plan,options);
       const highest=Academy.isCurrent()?Academy.snapshot.guides.map(g=>g.tier).filter(tier=>['S','A','B'].includes(tier)).sort((a,b)=>this.tierRank(a)-this.tierRank(b))[0]:null;
       const tierNotice=highest&&highest!=='S'?`No S-tier comp in this snapshot — top band is ${academyTier(highest).label}`:'';
       return {rows,tierNotice,notice:rows.length?'':Academy.isCurrent()?'Not enough to recommend yet — add units/items/augment':'Not enough current info to recommend a comp.',
@@ -2217,7 +2217,21 @@ const KEY='smart-tft-carousel-v1';
 const components=componentOrder.map(id=>byId[id]);
 const shortNames={BFSword:'B.F. Sword',RecurveBow:'Bow',NeedlesslyLargeRod:'Rod',TearOfTheGoddess:'Tear',ChainVest:'Vest',NegatronCloak:'Cloak',GiantsBelt:'Belt',SparringGloves:'Gloves',Spatula:'Spatula',FryingPan:'Pan'};
 let state={queue:[],owned:{},pins:[]},history=[],storageOK=true;
-try {const saved=JSON.parse(localStorage.getItem(KEY));if(saved){state=OfflineTracker.cleanState(saved); state.enteredComponents=live.cleanOverrides(saved.enteredComponents); state.enteredCompleted=live.cleanCompleted(saved.enteredCompleted); state.overlayPin=saved.overlayPin===true; state.goalSource=['auto','overlay','manual'].includes(saved.goalSource)?saved.goalSource:state.overlayPin?'overlay':'manual';}} catch(e){storageOK=false;}
+try {
+  const saved=JSON.parse(localStorage.getItem(KEY));
+  if(saved){
+    state=OfflineTracker.cleanState(saved);
+    state.enteredComponents=live.cleanOverrides(saved.enteredComponents);
+    state.enteredCompleted=live.cleanCompleted(saved.enteredCompleted);
+    if(saved.goalSource==='auto'||saved.goalSource==='overlay'||saved.overlayPin===true){
+      delete state.activeComp;
+      state.queue=state.queue.filter(row=>row.done);
+      state.pivotIntents={};
+    }else if(state.activeComp){
+      state.goalSource='manual';
+    }
+  }
+} catch(e){storageOK=false;}
 LootTracker.ensure(state);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const icon=(id,cls='')=>`<img class="icon ${cls}" src="${byId[id].icon}" alt="${esc(byId[id].name)}" title="${esc(byId[id].name)}" width="38" height="38">`;
@@ -2388,7 +2402,7 @@ const AcademyUI=(() => {
   let intent=0,controller,checking=true,error='';
   const bar=document.createElement('div');bar.className='academy-bar';
   document.querySelector('.footer').insertAdjacentHTML('beforeend','<button id="refresh-live-data" class="quiet">Refresh live data</button>');
-  bar.innerHTML='<a id="academy-tierlist" href="https://tftacademy.com/tierlist/comps" aria-haspopup="dialog">TFT Academy ↗</a><span id="academy-status" role="status"></span>';
+  bar.innerHTML='<a id="academy-tierlist" href="https://tftacademy.com/tierlist/comps" target="_blank" rel="noopener noreferrer">TFT Academy ↗</a><span id="academy-status" role="status"></span>';
   document.querySelector('.footer').before(bar);
   const warning=document.createElement('p');warning.id='live-data-warning';warning.className='live-data-warning';warning.setAttribute('role','alert');document.querySelector('.workspace').before(warning);
   const reference=document.createElement('details');reference.className='academy-reference';
@@ -2427,7 +2441,7 @@ const AcademyUI=(() => {
   render=function(){
     oldRender();
     document.getElementById('app-title').textContent=state.activeComp
-      ? 'Goal: '+state.activeComp.title+(state.goalSource==='auto'?' — best fit on your items':'')
+      ? 'Goal: '+state.activeComp.title
       : 'Choose a goal comp';
     const pinned=document.getElementById('pinned-comp-icon');
     const guide=Academy.currentGuide(state)||Academy.guide(state);
@@ -2647,7 +2661,7 @@ const AcademyUI=(() => {
   const makeDialog=(id,html)=>{const d=document.createElement('dialog');d.id=id;d.innerHTML=html;document.body.append(d);return d;};
   const reference=makeDialog('meta-reference','<div class="modal-heading"><h2 id="reference-title">MetaTFT item builds</h2><button data-close="meta-reference" aria-label="Close builds">×</button></div><div class="reference-controls"><label>Champion <select id="reference-champion"></select></label><label>Containing item <select id="reference-item"><option value="">Any item</option></select></label></div><div class="reference-options"><label><input type="checkbox" id="reference-equipped" checked> Match completed items</label><button id="reference-pivot">Pivot to an item…</button><button id="reference-site">Open MetaTFT here ↗</button></div><div id="reference-owned" class="reference-owned"></div><div class="reference-hint"><span>Green ✓ = completed on this champion</span><button id="reference-clear">Clear item filter</button></div><details class="reference-data"><summary id="reference-data-summary">Data details</summary><p id="reference-date" class="reference-date"></p></details><div class="reference-table-heading"><span>Build</span><span>Tier</span><span>Avg place</span><span>Games</span></div><div id="reference-results"></div>');
   reference.setAttribute('aria-labelledby','reference-title');
-  const site=makeDialog('meta-site','<div class="modal-heading"><h2 id="site-title">MetaTFT</h2><a id="site-external" target="_blank" rel="noopener noreferrer">Open in new tab ↗</a><button data-close="meta-site" aria-label="Close MetaTFT page">×</button></div><p class="frame-note">If the page stays blank or embedding is blocked, use the new-tab link.</p><iframe id="meta-frame" title="MetaTFT champion page" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox" referrerpolicy="strict-origin-when-cross-origin"></iframe>');
+  const site=makeDialog('meta-site','<div class="modal-heading"><h2 id="site-title">MetaTFT</h2><a id="site-external" target="_blank" rel="noopener noreferrer">Open in new tab ↗</a><button data-close="meta-site" aria-label="Close site">×</button></div><p class="frame-note" id="site-note" role="status"></p><iframe id="meta-frame" title="MetaTFT champion page" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox" referrerpolicy="strict-origin-when-cross-origin"></iframe>');
   site.setAttribute('aria-labelledby','site-title');
   const champSelect=document.getElementById('reference-champion'),itemSelect=document.getElementById('reference-item');
   let selected='',itemFilter='',matchEquipped=true,opener=null,lastSnapshot;
@@ -2693,7 +2707,33 @@ const AcademyUI=(() => {
   function openReference(name,button){
     opener=button;selected=name||selected;itemFilter='';champPicker.close();itemPicker.close();champions();drawReference();reference.showModal();if(button)button.setAttribute('aria-expanded','true');MetaBuilds.request(selected);
   }
-  window.MetaReference={open:openReference,selected:()=>selected,filter(id){itemFilter=id;matchEquipped=true;document.getElementById('reference-equipped').checked=true;drawReference();},refresh:drawReference,openPage(url,title,portrait=''){document.getElementById('site-title').innerHTML=portrait+'<span>'+esc(title)+'</span>';document.getElementById('site-external').href=url;document.getElementById('meta-frame').title=title;site.showModal();}};
+  const siteFrame=document.getElementById('meta-frame'),siteNote=document.getElementById('site-note');
+  let siteRequest=0;
+  async function openPage(url,title,portrait='',searchSite=''){
+    const request=++siteRequest;
+    document.getElementById('site-title').innerHTML=portrait+'<span>'+esc(title)+'</span>';
+    document.getElementById('site-external').href=url;
+    site.dataset.search=searchSite;
+    siteFrame.title=title;
+    siteFrame.hidden=Boolean(searchSite);
+    siteNote.textContent=searchSite?'Checking whether the site can open here…':'If the page stays blank or embedding is blocked, use the new-tab link.';
+    site.showModal();
+    if(!searchSite)return;
+    let result='unavailable';
+    try{
+      const response=await fetch('/site-framing?site='+encodeURIComponent(searchSite),{signal:AbortSignal.timeout(4500)});
+      if(response.ok)result=(await response.json()).status;
+    }catch{}
+    if(!site.open||request!==siteRequest)return;
+    if(result==='allowed'){
+      siteFrame.src=url;
+      siteFrame.hidden=false;
+      siteNote.textContent='If search doesn’t load here, open the site in a new tab.';
+    }else{
+      siteNote.textContent=result==='blocked'?'This site doesn’t allow embedding. Open it in a new tab.':'Couldn’t reach this site here. Open it in a new tab.';
+    }
+  }
+  window.MetaReference={open:openReference,selected:()=>selected,filter(id){itemFilter=id;matchEquipped=true;document.getElementById('reference-equipped').checked=true;drawReference();},refresh:drawReference,openPage};
   document.getElementById('reference-pivot').addEventListener('click',()=>DecisionUI.openPivot(selected));
   document.getElementById('reference-clear').addEventListener('click',()=>{itemFilter='';drawReference();});
   document.addEventListener('click',e=>{const b=e.target.closest('[data-champion-builds]');if(b)openReference(b.dataset.championBuilds,b);});
@@ -2704,7 +2744,7 @@ const AcademyUI=(() => {
   document.getElementById('reference-site').addEventListener('click',()=>{
     MetaReference.openPage('https://www.metatft.com/units/'+encodeURIComponent(selected),selected+' · MetaTFT',IconUI.champion(selected));
   });
-  site.addEventListener('close',()=>document.getElementById('meta-frame').removeAttribute('src'));
+  site.addEventListener('close',()=>{siteRequest++;siteFrame.removeAttribute('src');});
   reference.addEventListener('close',()=>{champPicker.close();itemPicker.close();if(opener){opener.setAttribute('aria-expanded','false');if(opener.isConnected)opener.focus();}});
   document.addEventListener('carousel-meta-updated',()=>{if(reference.open)drawReference();});
   document.addEventListener('carousel-new-game',()=>{reference.close();site.close();document.getElementById('meta-frame').removeAttribute('src');});
@@ -2953,7 +2993,7 @@ const DialogDismiss = {
       if(selected&&!catalog.some(a=>a.value===selected))select.insertAdjacentHTML('beforeend',`<option value="${esc(selected)}">Saved augment (unavailable)</option>`);
       select.value=selected;picker.refresh();
     }
-    const {rows,tierNotice,notice,guidance}=CompFinder.recommendations(state);
+    const {rows,tierNotice,notice,guidance}=CompFinder.recommendations(state,{allowSparse:!state.activeComp});
     const note=panel.querySelector('#augment-note');
     const held=CompFinder.heldAugments(state).length,hasMatch=rows.some(r=>r.augmentMatches.some(a=>a.academy||a.recommended));
     note.textContent=held?(hasMatch?'★ marks an Academy recommendation or a rules-based augment fit.':'Review each fit score for your augment’s contribution.'):'Optional · select your 2-1 augment.';
@@ -3429,7 +3469,6 @@ const AnvilUI=(()=>{
   newGame.classList.add('primary');
   top.append(actions);
   document.querySelector('.pagehead').remove();
-  document.getElementById('academy-tierlist').addEventListener('click',e=>{e.preventDefault();MetaReference.openPage('https://tftacademy.com/tierlist/comps','TFT Academy tierlist');});
   const reset=document.createElement('button');reset.id='reset-queue-order';reset.className='quiet';reset.textContent='Reset order';reset.title='Restore recommended order; keep current targets and inventory';
   document.querySelector('.queuehead').append(reset);
   const queue=document.getElementById('queue');

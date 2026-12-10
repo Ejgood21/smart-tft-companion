@@ -177,21 +177,45 @@ def main():
             expect(page.locator(".hud-badge svg")).to_have_count(5)
             expect(page.locator("#hud-hp")).to_have_text("?")
             expect(page.locator("#hud-xp")).to_have_text("4/6")
-            expect(page.locator("#captured-augment-verdict")).to_have_text("Reroll — Level Up! is in the pool")
-            expect(page.locator("#augment-recommendation-basis")).to_have_text("Goal: High Tower Fast 9")
-            expect(page.locator("#app-title")).to_have_text("Goal: High Tower Fast 9 — best fit on your items")
-            expect(page.locator("#capture-augments .offer-tier")).to_have_text(["B", "A", "C"])
-            dialog = page.locator("#augment-popup:modal")
-            expect(dialog).to_be_visible()
-            box = dialog.bounding_box()
-            assert abs(box["x"] + box["width"] / 2 - 680) < 1 and abs(box["y"] + box["height"] / 2 - 525) < 1, box
-            assert dialog.evaluate("el => getComputedStyle(el).maxWidth") == page.locator("#anvil-dialog").evaluate("el => getComputedStyle(el).maxWidth")
-            expect(page.get_by_text("Don’t take this one", exact=True)).to_have_count(0)
-            flags.pop("offers")
-            flags["round"] = "2-2"
-            expect(dialog).to_have_count(0)
-            expect(page.locator("#comp-select")).to_have_count(0)
-            page.get_by_role("button", name="Explore builds", exact=True).click()
+            expect(page.locator("#app-title")).to_have_text("Choose a goal comp")
+            expect(page.locator("#comp-select, #augment-popup:modal, #queue .qcard")).to_have_count(0)
+            expect(page.locator(".comp-suggestion .finder-fit-score")).to_have_count(2)
+            assert feed.read()["goal"] is None
+
+            frame_results = {"academy": "allowed", "meta": "allowed"}
+            page.route("**/site-framing?*", lambda route: route.fulfill(
+                json={"status": frame_results[parse_qs(urlsplit(route.request.url).query)["site"][0]]}))
+            search_pages = [("academy", "TFTAcademy", "https://tftacademy.com/tierlist/comps"),
+                            ("meta", "MetaTFT", "https://www.metatft.com")]
+            for key, name, url in search_pages:
+                page.route(url if key == "academy" else url + "/", lambda route: route.fulfill(
+                    content_type="text/html", body='<input type="search" aria-label="Search items">'))
+                trigger = page.get_by_role("button", name=name, exact=True)
+                trigger.click()
+                site = page.get_by_role("dialog", name=name)
+                expect(site).to_be_visible()
+                assert site.bounding_box()["width"] >= 1340
+                link = site.get_by_role("link", name=re.compile("Open in new tab"))
+                expect(link).to_have_attribute("href", url)
+                expect(link).to_have_attribute("target", "_blank")
+                frame = site.locator("iframe")
+                expect(frame).to_have_attribute("src", url)
+                search = site.frame_locator("iframe").get_by_role("searchbox", name="Search items")
+                search.fill("gold")
+                expect(search).to_have_value("gold")
+                site.get_by_role("button", name="Close site").click()
+                expect(site).to_have_count(0)
+
+                frame_results[key] = "blocked" if key == "academy" else "unavailable"
+                trigger.click()
+                expect(site.get_by_role("status")).to_contain_text(
+                    "This site doesn’t allow embedding." if key == "academy" else "Couldn’t reach this site here.")
+                expect(frame).to_be_hidden()
+                expect(link).to_have_attribute("href", url)
+                page.keyboard.press("Escape")
+                expect(site).to_have_count(0)
+            expect(page.locator("#academy-tierlist")).to_have_attribute("target", "_blank")
+            expect(page.locator("#app-title")).to_have_text("Choose a goal comp")
             expect(page.locator(".comp-suggestion h3")).to_have_text(["High Tower Fast 9", "Moon Reroll"])
             icons = page.locator(".comp-suggestion .comp-icon")
             expect(icons).to_have_count(2)
@@ -202,6 +226,19 @@ def main():
             expect(icons.last.get_by_role("img", name="B Tier")).to_be_visible()
             expect(icons.last.locator(".comp-feature img")).to_have_attribute("src", "/augment-icons/" + implants)
             page.locator(".comp-suggestion h3").first.click()
+            expect(page.locator("#captured-augment-verdict")).to_have_text("Reroll — Level Up! is in the pool")
+            expect(page.locator("#augment-recommendation-basis")).to_have_text("Goal: High Tower Fast 9")
+            expect(page.locator("#app-title")).to_have_text("Goal: High Tower Fast 9")
+            expect(page.locator("#capture-augments .offer-tier")).to_have_text(["B", "A", "C"])
+            dialog = page.locator("#augment-popup:modal")
+            expect(dialog).to_be_visible()
+            box = dialog.bounding_box()
+            assert abs(box["x"] + box["width"] / 2 - 680) < 1 and abs(box["y"] + box["height"] / 2 - 525) < 1, box
+            assert dialog.evaluate("el => getComputedStyle(el).maxWidth") == page.locator("#anvil-dialog").evaluate("el => getComputedStyle(el).maxWidth")
+            expect(page.get_by_text("Don’t take this one", exact=True)).to_have_count(0)
+            flags.pop("offers")
+            flags["round"] = "2-2"
+            expect(dialog).to_have_count(0)
             expect(page.locator("#app-title")).to_have_text("Goal: High Tower Fast 9")
             expect(page.locator("#pinned-comp-icon .comp-sticker")).to_have_attribute("aria-label", "Rising")
             expect(page.locator(".brand > svg")).to_be_hidden()
@@ -220,11 +257,21 @@ def main():
                 ("flex", "Annie", "Sparring Gloves"), ("alternate", "Ahri", "Rabadon's Deathcap"),
                 ("alternate", "Annie", "Sparring Gloves"),
             ]
+            groups = guide_panel.locator("[data-guide-group] > h3")
+            expect(groups).to_have_text(["Augments", "Early units", "Flex units", "Alt builds"])
+            expect(guide_panel.locator('[data-guide-group="augments"] #academy-augment-types')).to_be_visible()
+            expect(guide_panel.locator(".academy-build-roster [data-guide-group]")).to_have_count(2)
             for group, champion, item in expected_units:
-                unit = guide_panel.locator(f"[data-guide-group='{group}'] li", has_text=champion)
+                portrait = page.get_by_role("img", name=champion, exact=True)
+                unit = guide_panel.locator(f"[data-guide-group='{group}'] li", has=portrait)
+                expect(unit.locator("img.academy-champion")).to_have_attribute("title", champion)
                 expect(unit.locator(f'img[title="{item}"]')).to_be_visible()
                 expect(unit).not_to_contain_text(item)
-            expect(guide_panel.locator('[data-guide-group="flex"] li', has_text="Zeri")).to_contain_text("Lv. 9")
+                expect(unit).not_to_contain_text(champion)
+            expect(guide_panel.locator('[data-guide-group="flex"] li', has=page.get_by_role("img", name="Zeri", exact=True))).to_contain_text("Lv. 9")
+            page.get_by_role("button", name="Explore builds", exact=True).click()
+            expect(guide_panel).to_be_visible()
+            page.get_by_role("button", name="Back to plan", exact=True).click()
             expect(page.locator("#position-board .hex-row")).to_have_count(4)
             expect(page.locator("#position-board .hex-row > .board-cell")).to_have_count(28)
             expect(page.locator("#position-board .hex-row").nth(3).locator(".board-cell").nth(3)).to_contain_text("Ahri")
@@ -458,23 +505,27 @@ def main():
             overlay_page.route("**/meta/**", serve_meta)
             overlay_page.goto(base)
             title = overlay_page.locator("#app-title")
-            expect(title).to_have_text("Goal: High Tower Fast 9")
-            expect(overlay_page.locator('#position-board [aria-label="Ahri, Academy target 2 stars"]')).to_be_visible()
-            expect(overlay_page.locator("#queue .qcard").first).to_be_visible()
+            detected = overlay_page.locator("#academy-comp-suggestion")
+            expect(title).to_have_text("Choose a goal comp")
+            expect(overlay_page.locator("#queue .qcard")).to_have_count(0)
+            expect(detected).to_have_text("Detected: High Tower Fast 9")
+            expect(detected).to_be_visible()
             flags["overlay"] = "loop"
             observe()
             observe()
-            expect(title).to_have_text("Goal: Moon Reroll")
+            expect(detected).to_have_text("Detected: Moon Reroll")
             overlay_page.reload()
-            expect(title).to_have_text("Goal: Moon Reroll")
-            assert feed.read()["pin"] == {"id": "loop", "source": "overlay"}
+            expect(detected).to_have_text("Detected: Moon Reroll")
+            expect(title).to_have_text("Choose a goal comp")
+            assert feed.read()["pin"] == {"id": None, "source": None}
             flags["overlay"] = "fast"
             observe()
             observe()
+            expect(detected).to_have_text("Detected: High Tower Fast 9")
+            detected.click()
             expect(title).to_have_text("Goal: High Tower Fast 9")
-
-            overlay_page.get_by_role("button", name="Explore builds", exact=True).click()
-            overlay_page.locator(".comp-suggestion h3", has_text="High Tower Fast 9").click()
+            expect(overlay_page.locator('#position-board [aria-label="Ahri, Academy target 2 stars"]')).to_be_visible()
+            expect(overlay_page.locator("#queue .qcard").first).to_be_visible()
             overlay_page.wait_for_function("""async () => {
               const {pin} = await (await fetch('/state')).json();
               return pin.id === 'fast' && pin.source === 'manual';
@@ -494,10 +545,15 @@ def main():
             expect(overlay_page.locator("#hud-gold")).to_have_text("?")
             expect(overlay_page.locator("#undo")).to_be_disabled()
             expect(overlay_page.locator("#owned-empty")).to_have_text("No items detected yet.")
+            expect(overlay_page.locator(".comp-suggestion .finder-fit-score")).to_have_count(2)
             observe()
             observe()
+            expect(detected).to_have_text("Detected: Moon Reroll")
+            expect(title).to_have_text("Choose a goal comp")
+            expect(overlay_page.locator(".comp-suggestion .finder-fit-score")).to_have_count(2)
+            assert feed.read()["pin"] == {"id": None, "source": None}
+            detected.click()
             expect(title).to_have_text("Goal: Moon Reroll")
-            assert feed.read()["pin"] == {"id": "loop", "source": "overlay"}
             flags["advisorItems"] = (EMBLEM, UNUSED_EMBLEM, ARTIFACT, CROSS_ITEM, UNUSED_ITEM)
             observe()
             cards = overlay_page.locator("#goal-item-cards")
@@ -638,7 +694,8 @@ def main():
             unavailable["inputs"]["catalogRevision"] = None
             unavailable["augment"]["dataStatus"] = "unavailable"
             overlay_page.route("**/state", lambda route: route.fulfill(json=unavailable))
-            expect(overlay_page.get_by_role("region", name="Academy build")).to_have_count(0)
+            expect(overlay_page.get_by_role("region", name="Academy build")).to_be_visible()
+            expect(overlay_page.locator("#academy-build-content")).to_have_text("Academy guide unavailable.")
 
             def serve_mixed_board(route):
                 response = route.fetch()
