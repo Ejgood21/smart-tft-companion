@@ -105,7 +105,59 @@ window.smartTftCarousel = (() => {
     el("comp-suggestions").before(detectedComp);
     document.querySelector(".bench").append(el("capture-decisions").content.cloneNode(true));
     document.querySelector(".workspace").before(el("academy-build-template").content.cloneNode(true));
-    el("academy-build").addEventListener("error", event => {
+    const buildPanel = el("academy-build");
+    const augmentTooltip = el("academy-augment-tooltip");
+    const tooltipDescription = el("academy-augment-tooltip-description");
+    let tooltipTile;
+    let tooltipFromHover = false;
+
+    function closeAugmentTooltip() {
+      if (augmentTooltip.matches(":popover-open")) augmentTooltip.hidePopover();
+      tooltipTile = null;
+    }
+
+    function showAugmentTooltip(tile, fromHover) {
+      tooltipFromHover = fromHover;
+      if (tile === tooltipTile && augmentTooltip.matches(":popover-open")) return;
+      tooltipTile = tile;
+      const description = tile.getAttribute("aria-description") || "";
+      show("academy-augment-tooltip-name", tile.querySelector(".academy-build-label").textContent);
+      show(tooltipDescription.id, description);
+      tooltipDescription.hidden = !description;
+      if (!augmentTooltip.matches(":popover-open")) augmentTooltip.showPopover({source: tile});
+      const box = tile.getBoundingClientRect();
+      const {offsetWidth, offsetHeight} = augmentTooltip;
+      const {clientWidth, clientHeight} = document.documentElement;
+      const top = box.bottom + offsetHeight <= clientHeight - 8 ? box.bottom : box.top - offsetHeight;
+      augmentTooltip.style.top = `${Math.max(8, top)}px`;
+      augmentTooltip.style.left = `${Math.max(8, Math.min(box.left, clientWidth - offsetWidth - 8))}px`;
+    }
+
+    function openTileTooltip(event) {
+      const tile = event.target.closest(".academy-build-augment");
+      if (tile) showAugmentTooltip(tile, event.type === "pointermove");
+    }
+    // A popover can change the element under a stationary pointer.
+    buildPanel.addEventListener("pointermove", event => {
+      if (event.pointerType === "mouse") openTileTooltip(event);
+    });
+    buildPanel.addEventListener("pointerout", event => {
+      if (tooltipFromHover && event.pointerType === "mouse" && tooltipTile?.contains(event.target)
+          && !tooltipTile.contains(event.relatedTarget) && !augmentTooltip.contains(event.relatedTarget)) {
+        closeAugmentTooltip();
+      }
+    });
+    augmentTooltip.addEventListener("pointerleave", event => {
+      if (tooltipFromHover && !tooltipTile?.contains(event.relatedTarget)) closeAugmentTooltip();
+    });
+    buildPanel.addEventListener("focusin", openTileTooltip);
+    buildPanel.addEventListener("focusout", event => {
+      if (event.target === tooltipTile) closeAugmentTooltip();
+    });
+    buildPanel.addEventListener("click", openTileTooltip);
+    window.addEventListener("resize", closeAugmentTooltip);
+    window.addEventListener("scroll", closeAugmentTooltip, {passive: true});
+    buildPanel.addEventListener("error", event => {
       if (event.target.matches(".academy-build-augment img")) event.target.hidden = true;
     }, true);
     const itemAdvice = document.createElement("section");
@@ -349,21 +401,27 @@ window.smartTftCarousel = (() => {
     }
 
     function drawAcademyBuild(guide, selected) {
-      el("academy-build").hidden = !selected;
-      if (!selected) return;
       if (!guide) {
-        put("academy-build-content", "<p>Academy guide unavailable.</p>");
+        buildPanel.hidden = !selected;
+        closeAugmentTooltip();
+        if (selected) put("academy-build-content", "<p>Academy guide unavailable.</p>");
         return;
       }
+      buildPanel.hidden = false;
       const typeLabel = {ITEMS: "Items", ECON: "Econ", COMBAT: "Combat", EMBLEM: "Emblem", HERO: "Hero"};
       const priority = (guide.augmentTypes ?? []).map(type => typeLabel[type]).filter(Boolean);
-      const augments = new Map(Academy.snapshot.augments.map(row => [row.apiName, row.name]));
+      const augments = new Map(Academy.snapshot.augments.map(row => [row.apiName, row]));
       const champions = new Map(Academy.snapshot.champions.map(row => [row.apiName, row.name]));
       const flexTags = unit => [unit.trait, ...(unit.predecessors ?? [])].filter(tag => /^TFT_Flex(?:_Lv\d+)?$/i.test(tag ?? ""));
       const suggested = (guide.augments ?? []).slice(0, 8).map(({apiName}) => {
-        const label = esc(augments.get(apiName) ?? apiName);
+        const augment = augments.get(apiName);
+        const label = esc(augment?.name ?? apiName);
+        const description = augment?.description?.trim();
         const src = `/augment-icons/${encodeURIComponent(apiName)}`;
-        return `<span class="academy-build-augment" role="img" aria-label="${label}" title="${label}"><span aria-hidden="true">◆</span><img src="${src}" alt=""></span>`;
+        return `<button type="button" class="academy-build-augment"${description ? ` aria-description="${esc(description)}"` : ""}>
+          <span class="academy-augment-art" aria-hidden="true"><span>◆</span><img src="${src}" alt=""></span>
+          <span class="academy-build-label">${label}</span>
+        </button>`;
       }).join("");
       const groups = [
         ["Early units", "early", guide.earlyComp ?? []],
@@ -375,8 +433,11 @@ window.smartTftCarousel = (() => {
           const level = flexTags(unit).map(tag => /_Lv(\d+)$/i.exec(tag)?.[1]).find(Boolean);
           const icons = unit.items.map(api => icon(api.startsWith("DA_Component_") ? short(api) : Academy.itemMap.get(api))).join("");
           const name = esc(champions.get(unit.apiName));
-          const portrait = `<img class="academy-champion" src="/champion-icons/${encodeURIComponent(unit.apiName)}" alt="${name}" title="${name}">`;
-          return `<li>${portrait}${level ? `<small>Lv. ${esc(level)}</small>` : ""}${icons ? `<span class="academy-build-items">${icons}</span>` : ""}</li>`;
+          const portrait = `<img class="academy-champion" src="/champion-icons/${encodeURIComponent(unit.apiName)}" alt="" title="${name}">`;
+          return `<li>${portrait}<div class="academy-unit-details">
+            <span class="academy-build-label">${name}</span>${level ? `<small>Lv. ${esc(level)}</small>` : ""}
+            ${icons ? `<span class="academy-build-items">${icons}</span>` : ""}
+          </div></li>`;
         }).join("");
         return cards ? `<section data-guide-group="${group}"><h3>${heading}</h3><ul>${cards}</ul></section>` : "";
       });
@@ -387,6 +448,7 @@ window.smartTftCarousel = (() => {
       put("academy-build-content", augmentPanel || unitPanel || alternate
         ? `${augmentPanel}<div class="academy-build-units">${unitPanel}${alternate}</div>`
         : "<p>No build details supplied.</p>");
+      if (tooltipTile && !tooltipTile.isConnected) closeAugmentTooltip();
     }
 
     function displayPlan(state) {
