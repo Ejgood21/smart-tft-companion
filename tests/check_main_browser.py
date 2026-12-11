@@ -23,6 +23,7 @@ ROD = "DA_Component_NeedlesslyLargeRod"
 GLOVES = "DA_Component_SparringGloves"
 EMBLEM = "DA_Arcanist19_Emblem"
 UNUSED_EMBLEM = "DA_KDA19_Emblem"
+CLASSICAL = "DA_Virtuosos19_Emblem"
 ARTIFACT = "DA_Artifact_InfinityForce"
 CROSS_ITEM = "DA_Artifact_DeathfireGrasp"
 UNUSED_ITEM = "DA_Artifact_ForbiddenIdol"
@@ -90,11 +91,13 @@ def main():
                                                  "DA_IonicSpark19": 0, "DA_UnpublishedTrait": 1})
     annie["traits"] = [*annie["traits"], "caster-trait"]
     zeri.update(traitKeys=[], traitContributions={"DA_Swiftstriker19": 1})
+    data["/api/assets/champions"]["champions"].append({"apiName": "DA_Mel19", "name": "Mel", "set": 19, "cost": 5})
     data["/api/tierlist/augments"] = {"augments_tierlists": [
         {"set": 19, "stage": "2-1", "augmenttier": 3, "tier": {"B": ["gold"], "A": ["combat"], "C": ["reserve"]}},
     ]}
     for api_name, name, kind in (
         (EMBLEM, "Arcanist Emblem", "emblems"), (UNUSED_EMBLEM, "K/DA Emblem", "emblems"),
+        (CLASSICAL, "Classical Emblem", "emblems"),
         (ARTIFACT, "Infinity Force", "ornns"), (CROSS_ITEM, "Deathfire Grasp", "ornns"),
         (UNUSED_ITEM, "Forbidden Idol", "ornns"),
         (VEST, "Chain Vest", "components"), (CLOAK, "Negatron Cloak", "components"),
@@ -167,6 +170,9 @@ def main():
             def serve_meta(route):
                 url = urlsplit(route.request.url)
                 endpoint = url.path.removeprefix("/meta/")
+                if endpoint == "emblem":
+                    route.fallback()
+                    return
                 if endpoint not in ("overall", "items"):
                     route.fulfill(status=404)
                     return
@@ -262,6 +268,29 @@ def main():
             flags["round"] = "2-2"
             expect(dialog).to_have_count(0)
             expect(page.locator("#app-title")).to_have_text("Goal: High Tower Fast 9")
+            explorer_results = {"data": [
+                {"unit_items": f"DA_Mel19&{CLASSICAL}", "placement_count": [2641, 2043, 2146, 2219, 2315, 2178, 2023, 1742]},
+                {"unit_items": f"DA_19_Ahri&{CLASSICAL}", "placement_count": [0, 0, 0, 0, 200, 0, 0, 0]},
+                {"unit_items": f"DA_Annie19&{UNUSED_EMBLEM}", "placement_count": [200, 0, 0, 0, 0, 0, 0, 0]},
+                {"unit_items": f"DA_Zeri19&{CLASSICAL}&{EMBLEM}", "placement_count": [300, 0, 0, 0, 0, 0, 0, 0]},
+                {"unit_items": f"DA_Zeri19&{EMBLEM}", "placement_count": [99, 0, 0, 0, 0, 0, 0, 0]},
+            ]}
+            explorer = page.locator("#emblem-explorer")
+            with patch("companion.service.get_json", return_value=explorer_results) as meta:
+                page.get_by_role("button", name="Explore emblems", exact=True).click()
+                for emblem, holders in ((CLASSICAL, ["Mel", "Ahri"]), (UNUSED_EMBLEM, ["Annie"]), (EMBLEM, [])):
+                    explorer.locator(f'[data-explore-emblem="{emblem}"]').click()
+                    results = explorer.locator("#emblem-meta-results")
+                    expect(results).to_contain_text("Patch 19.1b")
+                    expect(results.locator(".emblem-holder strong")).to_have_text(holders)
+                    if emblem == CLASSICAL:
+                        expect(results.locator(".emblem-holder").first).to_contain_text(re.compile(r"17.?307 samples"))
+                    if not holders:
+                        expect(results).to_contain_text("Too few MetaTFT samples to rank holders for this emblem.")
+                    explorer.get_by_role("button", name="All emblems", exact=True).click()
+                explorer.get_by_role("button", name="Close emblem explorer").click()
+            assert [call.kwargs["item"] for call in meta.call_args_list] == [CLASSICAL, UNUSED_EMBLEM, EMBLEM]
+            assert all(call.kwargs["patch"] == "19.1" and call.kwargs["b_patch"] == "b" for call in meta.call_args_list)
             expect(page.locator("#pinned-comp-icon .comp-sticker")).to_have_attribute("aria-label", "Rising")
             expect(page.locator(".brand > svg")).to_be_hidden()
             guide_panel = page.get_by_role("region", name="Academy build")

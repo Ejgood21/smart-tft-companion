@@ -1982,8 +1982,10 @@ async function fetchMetaTFT(unit, {fetchJSON, strict = false, signal = AbortSign
 }
 
 async function fetchMetaEmblem(emblem, patch, {fetchJSON, signal = AbortSignal.timeout(liveTimeout)}) {
-  if (!patchId(patch)) throw new Error('MetaTFT patch unavailable');
-  const query = '?item=' + encodeURIComponent(emblem) + '&patch=' + encodeURIComponent(patch) + metaRankedFilters +
+  const label = patchId(patch);
+  if (!label) throw new Error('MetaTFT patch unavailable');
+  const base = numericPatch(label), revision = label.slice(base.length);
+  const query = '?item=' + encodeURIComponent(emblem) + '&patch=' + base + (revision ? '&b_patch=' + revision : '') + metaRankedFilters +
     '&formatnoarray=true&compact=true';
   const result = await getJSON(fetchJSON, metaHost + '/tft-explorer-api/unit_items' + query, signal);
   if (!Array.isArray(result?.data)) throw new Error('Unrecognized MetaTFT emblem data');

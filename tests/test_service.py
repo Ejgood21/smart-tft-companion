@@ -1,3 +1,4 @@
+from dataclasses import replace
 from email.message import Message
 from http.client import HTTPConnection
 import json
@@ -11,7 +12,7 @@ from companion.augment_capture import OfferReading
 from companion.board_items import BoardReading
 from companion.carousel_advice import Candidate, CarouselReading
 from companion.item_bench import BenchReading
-from companion.live_data import LiveCatalog
+from companion.live_data import METATFT, RANKS, Item, LiveCatalog
 from companion.service import Feed, make_server
 from companion.shop import ShopReading, ShopSlot
 from companion.site_preview import allows_framing
@@ -153,6 +154,23 @@ class FeedServerTests(unittest.TestCase):
         self.assertEqual(options["permit_filter_adjustment"], "false")
         self.assertEqual((options["queue"], options["days"], options["patch"], options["num_items"]),
                          (1100, 3, "current", 3))
+
+    def test_emblem_explorer_splits_only_letter_revisions_on_the_live_request(self):
+        emblem = "DA_Virtuosos19_Emblem"
+        live = carousel_catalog()
+        for label, revision in (("19.1c", {"b_patch": "c"}), ("19.1", {})):
+            with self.subTest(label=label):
+                catalog = replace(live, patch=label, items=(*live.items, Item(emblem, "Classical Emblem", "emblems")))
+                source = LiveCatalog(lambda: catalog)
+                source.refresh()
+                self.feed._catalog = source
+                with patch("companion.service.get_json", return_value={"data": []}) as lookup:
+                    status, _, raw = self.request(path=f"/meta/emblem?id={emblem}")
+                self.assertEqual((status, json.loads(raw)), (200, {"data": []}))
+                lookup.assert_called_once_with(METATFT, "/tft-explorer-api/unit_items",
+                                               queue=1100, days=3, rank=RANKS, item=emblem, patch="19.1",
+                                               formatnoarray="true", compact="true", **revision)
+                self.assertEqual(source.read()[0].patch, label)
 
     def test_new_game_rejects_in_flight_frames_and_refreshes_catalog(self):
         live = carousel_catalog()

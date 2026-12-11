@@ -20,7 +20,7 @@ from .carousel_capture import artwork
 from .comp_recommendation import MatchEvidence, comp_state
 from .equipped_inventory import ItemLocations, remaining_targets
 from .item_bench import OTHER, BenchReading, icon_art, item_bench_state
-from .live_data import METATFT, RANKS, Catalog, Comp, LiveCatalog, get_json
+from .live_data import METATFT, RANKS, Catalog, Comp, LiveCatalog, get_json, numeric_patch
 from .observation_labels import labels
 from .plan_view import pinned_plan
 from .shop import ShopReading, shop_state
@@ -845,7 +845,11 @@ def make_server(feed: Feed, port: int = FEED_PORT, restart_capture=None) -> Thre
             if path == "/meta/emblem":
                 valid = catalog and any(item.kind == "emblems" and item.id == ident for item in catalog.items)
                 route = "/tft-explorer-api/unit_items"
-                filters = dict(item=ident, patch=catalog.patch if catalog else "", formatnoarray="true", compact="true")
+                label = catalog.patch if catalog else ""
+                base = numeric_patch(label)
+                filters = dict(item=ident, patch=base, formatnoarray="true", compact="true")
+                if revision := label[len(base):]:
+                    filters["b_patch"] = revision
             else:
                 valid = catalog and any(unit.id == ident for unit in catalog.champions)
                 route = "/tft-stat-api/unit_detail_" + path.rsplit("/", 1)[1]
