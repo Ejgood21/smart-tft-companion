@@ -268,6 +268,28 @@ def main():
             expect(guide_panel).to_be_visible()
             normal_viewport = page.viewport_size
             page.set_viewport_size({"width": 3440, "height": 1440})
+            strip = page.locator("#owned-items-strip")
+            queue = page.get_by_role("region", name="Build Queue for High Tower Fast 9")
+            expect(page.locator("#owned-items-strip + .build-queue")).to_have_count(1)
+            strip_box = strip.bounding_box()
+            queue_box = queue.bounding_box()
+            guide_box = guide_panel.bounding_box()
+            assert strip_box["x"] == queue_box["x"] and strip_box["width"] == queue_box["width"]
+            assert queue_box["y"] >= strip_box["y"] + strip_box["height"]
+            assert queue_box["x"] > guide_box["x"] + guide_box["width"]
+            for panel in (strip, queue.locator(".qcard").first, page.locator(".shopping")):
+                expect(panel).to_be_in_viewport(ratio=1)
+
+            rows = queue.locator(".qcard h3")
+            initial_order = ["Rabadon's Deathcap", "Jeweled Gauntlet"]
+            expect(rows).to_have_text(initial_order)
+            grip = queue.get_by_role("button", name="Reorder Rabadon's Deathcap")
+            for key in ("Space", "ArrowDown", "Enter"):
+                grip.press(key)
+            expect(rows).to_have_text(initial_order[::-1])
+            queue.get_by_role("button", name="Reset order").click()
+            expect(rows).to_have_text(initial_order)
+
             expect(guide_panel.get_by_role("heading", name="High Tower Fast 9 · Fast 9 (Medium)", exact=True)).to_be_visible()
             traits = guide_panel.get_by_role("group", name="Final comp traits")
             expect(traits.get_by_role("img")).to_have_count(2)
@@ -343,7 +365,9 @@ def main():
             page.set_viewport_size(normal_viewport)
             page.get_by_role("button", name="Explore builds", exact=True).click()
             expect(guide_panel).to_be_visible()
+            expect(queue).to_be_hidden()
             page.get_by_role("button", name="Back to plan", exact=True).click()
+            expect(queue).to_be_visible()
             expect(page.locator("#position-board .hex-row")).to_have_count(4)
             expect(page.locator("#position-board .hex-row > .board-cell")).to_have_count(28)
             expect(page.locator("#position-board .hex-row").nth(3).locator(".board-cell").nth(3)).to_contain_text("Ahri")
@@ -376,8 +400,6 @@ def main():
             expect(rod).to_have_text("×2")
             strip = page.locator("#owned-items-strip")
             expect(strip).to_be_visible()
-            assert strip.bounding_box()["y"] < page.locator("#shopping-title").bounding_box()["y"]
-            assert strip.bounding_box()["y"] < page.locator("#queue-title").bounding_box()["y"]
             expect(page.locator("#next-build")).to_have_count(0)
             badge = page.locator(".shopping .panelhead #next-item-badge")
             expect(badge).to_contain_text("Next: Rabadon's Deathcap")

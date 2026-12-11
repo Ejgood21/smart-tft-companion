@@ -168,7 +168,7 @@ window.smartTftCarousel = (() => {
     itemAdvice.setAttribute("aria-labelledby", "goal-item-title");
     itemAdvice.hidden = true;
     itemAdvice.innerHTML = '<h2 id="goal-item-title">Item advice</h2><div id="goal-item-cards"></div>';
-    el("owned-items-strip").after(itemAdvice);
+    document.querySelector(".climb-plan").prepend(itemAdvice);
     const scan = document.createElement("div");
     scan.className = "item-scan";
     scan.innerHTML = '<button type="button" id="analyze-items">Analyze items now</button><p id="item-scan-note" role="status"></p>';
