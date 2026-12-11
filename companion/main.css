@@ -23,7 +23,22 @@
 .hud-badge[data-field="stage"] { --badge-color: #9dcdf4; }
 .hud-badge[data-field="xp"] { --badge-color: #9de3c2; }
 #paste-comp { white-space: nowrap; }
-.climb-layout { grid-template-columns: minmax(0, 1fr); }
+.climb-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: "items" "plan";
+  align-items: start;
+  gap: 16px;
+}
+.climb-plan { grid-area: plan; }
+.plan-items { grid-area: items; min-width: 0; }
+.climb-layout:has(.centercol.exploring-plan) .build-queue { display: none; }
+@media (min-width: 1120px) {
+  .climb-layout {
+    grid-template-columns: minmax(0, 1fr) 360px;
+    grid-template-areas: "plan items";
+  }
+}
 #owned-items-strip {
   margin-bottom: 10px;
   padding: 8px 12px;
