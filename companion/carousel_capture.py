@@ -60,16 +60,20 @@ class ArtMatcher:
         self.coarse = np.asarray([signature(sample, 4) for sample in samples], dtype=np.float32)
         self.fine = np.asarray([signature(sample, 12) for sample in samples], dtype=np.float32)
 
-    def identify(self, image: Image.Image) -> tuple[str | None, float]:
+    def closest(self, image: Image.Image) -> tuple[str | None, float, float]:
         if not self.ids:
-            return None, 0.0
+            return None, 0.0, 0.0
         resemblance = np.einsum("ij,j->i", self.fine, signature(image, 12), optimize=False)
         best = int(resemblance.argmax())
         score = float(resemblance[best])
         runner_up = float(np.partition(resemblance, -2)[-2]) if len(self.ids) > 1 else 0.0
-        if score < MIN_FINE or score - runner_up < MIN_MARGIN:
+        return self.ids[best], score, score - runner_up
+
+    def identify(self, image: Image.Image) -> tuple[str | None, float]:
+        ident, score, margin = self.closest(image)
+        if score < MIN_FINE or margin < MIN_MARGIN:
             return None, score
-        return self.ids[best], score
+        return ident, score
 
     def locate(self, image: Image.Image, sizes: tuple[int, ...], allowed: frozenset[str] | None = None,
                maximum: int = 14) -> list[Tile]:

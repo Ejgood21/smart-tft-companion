@@ -142,17 +142,28 @@ class HudView:
 
     def words(self, field: Field, box: Box, psm: int = 11, chars: str | None = None,
               threshold: int | None = None, *, right_edge: int | None = None, white_text: bool = False,
-              native_pixels: bool = False) -> list[Word]:
+              native_pixels: bool = False, centered_scale: float | None = None) -> list[Word]:
         left, top, right, bottom = box
         im, region, source = self.regions(field, box, right_edge)
+        x0, y0, x1, y1 = self.layout.viewport
+        if centered_scale is not None:
+            # The round bar keeps its width relative to the screen center on ultrawide.
+            width, height = REFERENCE_SIZE
+            vertical = (y1 - y0) / height * centered_scale
+            horizontal = min((x1 - x0) / width * centered_scale, vertical)
+            cx = (x0 + x1) / 2
+            source = (cx + (left - width / 2) * horizontal, y0 + top * vertical,
+                      cx + (right - width / 2) * horizontal, y0 + bottom * vertical)
+            native_pixels = True
         frame_box = tuple(round(pos) for pos in source)
         attempt = {"region": list(frame_box), "psm": psm, "threshold": threshold, "words": []}
+        if centered_scale is not None:
+            attempt["position"] = f"Centered round label ({centered_scale:.0%})"
         if chars is not None:
             attempt["charWhitelist"] = chars
         if white_text:
             attempt["preprocessing"] = "white text"
         self.attempts[field].append(attempt)
-        x0, y0, x1, y1 = self.layout.viewport
         if right_edge is not None:
             x0, x1 = 0, self.frame.width
         if source[0] < x0 or source[1] < y0 or source[2] > x1 or source[3] > y1:
@@ -355,10 +366,14 @@ class HudReader:
         return Observation(layout, view.attempts, result, missing, stage.value, xp, xp_reason, anchor)
 
     def read_stage(self, view: HudView) -> Reading:
-        for box, psm, threshold in (
-            ((747, 2, 837, 36), 11, 178), ((762, 5, 832, 37), 7, None), ((710, 0, 875, 57), 11, None),
+        scales = dict.fromkeys((view.layout.scale, 1.0))
+        isolated = [((765, 4, 810, 32), 7, threshold, scale) for scale in scales for threshold in (None, 166)]
+        for box, psm, threshold, centered_scale in (*isolated,
+            ((747, 2, 837, 36), 11, 178, None),
+            ((762, 5, 832, 37), 7, None, None),
+            ((710, 0, 875, 57), 11, None, None),
         ):
-            words = view.words("stage", box, psm, DIGITS + "-", threshold)
+            words = view.words("stage", box, psm, DIGITS + "-", threshold, centered_scale=centered_scale)
             reading = unique([
                 Reading(word.text, word.confidence)
                 for word in words if STAGE_LABEL.fullmatch(word.text) and 9 <= word.height <= 32

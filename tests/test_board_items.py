@@ -1,6 +1,7 @@
 from collections import Counter
 from dataclasses import replace
 from io import BytesIO
+from pathlib import Path
 from time import perf_counter
 from types import SimpleNamespace
 import unittest
@@ -24,6 +25,11 @@ from companion.state import ConfirmReadings, Reading
 ROD = "DA_Component_NeedlesslyLargeRod"
 CAP = "DA_RabadonsDeathcap"
 GAUNTLET = "DA_JeweledGauntlet"
+VOW = "DA_ProtectorsVow"
+KRAKEN = "DA_KrakensFury"
+VEST = "DA_Component_ChainVest"
+BOW = "DA_Component_RecurveBow"
+FIXTURES = Path(__file__).with_name("fixtures")
 STANDARD = Layout("16:9 frame", (0, 0, 1920, 1080))
 WIDE = Layout("Centered 16:9 viewport", (440, 0, 3000, 1440))
 
@@ -108,6 +114,70 @@ class BoardItemTests(unittest.TestCase):
                 result = self.read(reader, 4, 315, **layout)
                 self.assertIsNotNone(result, reader.last_attempt)
                 self.assertEqual(dict(result.counts), {ROD: 2, GAUNTLET: 1})
+
+    def test_ultrawide_round_ribbon_arms_item_capture_and_one_shot_matches_real_icons(self):
+        catalog = replace(self.catalog, items=(*self.catalog.items,
+            Item(VOW, "Protector's Vow", "craftables"), Item(KRAKEN, "Kraken's Fury", "craftables"),
+            Item(VEST, "Chain Vest", "components"), Item(BOW, "Recurve Bow", "components")))
+        live = LiveCatalog(lambda: catalog)
+        live.refresh()
+        feed = Feed(live)
+        feed.set_capture("fixture")
+        worker = CaptureWorker(feed)
+        worker.board_reader, worker.item_reader = BoardItemReader(), ItemBenchReader()
+        hud = HudReader()
+        self.addCleanup(hud.close)
+        votes = ConfirmReadings()
+        with Image.open(FIXTURES / "ranked-round-ribbon.png") as source:
+            ribbon = source.convert("RGB")
+        with Image.open(FIXTURES / "ranked-equipped-icons.png") as source:
+            vow = source.crop((0, 0, 25, 25))
+            kraken = source.crop((0, 25, 25, 50))
+        size = (3440, 1440)
+        tray = bench_frame([VEST, BOW], size, scale=1.15).crop((0, 0, 187, 1440))
+        equipped = {VOW: 1, KRAKEN: 1}
+
+        def capture(stage, timer, item_side=25, dx=0, dy=0):
+            scene = planning_frame(timer, deployment=True, item_row=(), faint=True)
+            scene.paste(ribbon, (720, 0))
+            draw = ImageDraw.Draw(scene)
+            if stage != "2-7":
+                draw.rectangle((766, 7, 813, 31), fill="#233335")
+                draw.text((784, 20), stage, anchor="mm", fill="#e2d2a6", font=ImageFont.load_default(size=22))
+            # Both tiles share an ally rail. The second has its in-game stack counter.
+            for index, art in enumerate((vow, kraken)):
+                tile = art.resize((item_side, item_side), Image.Resampling.BICUBIC)
+                scene.paste(tile, (687 + index * item_side + dx, 430 + dy))
+            frame = Image.new("RGB", size, "#394142")
+            frame.paste(scene.resize((2560, 1440), Image.Resampling.BICUBIC), (440, 0))
+            frame.paste(tray, (0, 0))
+            draw = ImageDraw.Draw(frame)
+            draw.text((902, 1187), "Lvl. 4", anchor="lm", fill="#f6ede0", font=ImageFont.load_default(size=27))
+            draw.text((923, 1259), "Buy XP", anchor="lm", fill="#f6ede0", font=ImageFont.load_default(size=27))
+            return frame
+
+        for item_side, dx, dy in ((25, 0, 0), (29, -4, 4)):
+            with self.subTest(item_side=item_side, dx=dx, dy=dy):
+                clicked = feed.request_item_scan()
+                worker.analyze(hud, votes, capture("2-3", 315, item_side, dx, dy), perf_counter())
+                scan = feed.diagnostics()["lastItemScan"]["boardItems"]
+                self.assertEqual(feed.read()["itemScan"], {"id": clicked, "status": "read"}, scan)
+                self.assertEqual(scan["counts"], equipped, scan)
+                self.assertEqual(feed.read()["inventory"]["ownedStrip"],
+                                 {"equipped": equipped, "loose": {VEST: 1, BOW: 1}})
+                self.assertIsNone(worker.board_reader.window.stage)
+
+        for stage, widths in (("2-7", (170,)), ("3-1", (345, 330, 315)), ("3-2", (345, 330, 315))):
+            for timer in widths:
+                worker.analyze(hud, votes, capture(stage, timer), perf_counter())
+                attempt = feed.diagnostics()["lastAttempt"]
+                self.assertEqual(attempt["boardItems"]["stage"], stage, attempt["attempts"]["stage"])
+                self.assertNotIn("stage", attempt["missingAnchors"])
+            if stage != "2-7":
+                self.assertEqual(attempt["boardItems"]["window"], "Falling planning timer")
+                self.assertTrue(attempt["boardItems"]["homeView"], attempt["boardItems"])
+                self.assertEqual(attempt["boardItems"]["counts"], equipped)
+                self.assertTrue(attempt["itemBench"]["attempted"])
 
     def test_automatic_ultrawide_deployment_recovers_before_any_observed_round_transition(self):
         size = (3440, 1440)
