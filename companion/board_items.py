@@ -10,7 +10,7 @@ from itertools import product
 import numpy as np
 from PIL import Image
 
-from .carousel_capture import ArtMatcher, artwork, carousel_round, viewport_frame
+from .carousel_capture import ArtMatcher, MIN_MARGIN, artwork, carousel_round, viewport_frame
 from .comp_recommendation import round_number
 from .hud import Layout, REFERENCE_SIZE
 from .live_data import Catalog
@@ -22,6 +22,7 @@ BOARD_Y = (270, 626)
 FRONTIER = 54  # Leave time for the transition and analysis latency.
 PLANNING_START = 245
 ITEM_SIDE = 25
+COUNTER_ART_FRACTION = .82
 
 
 @dataclass(frozen=True)
@@ -219,7 +220,7 @@ def upper_matcher() -> ArtMatcher:
     upper = {}
     for ident, art in artwork()["items"].items():
         with Image.open(BytesIO(art)) as image:
-            cropped = image.crop((0, 0, image.width, round(image.height * .75)))
+            cropped = image.crop((0, 0, image.width, round(image.height * COUNTER_ART_FRACTION)))
             buffer = BytesIO()
             cropped.save(buffer, format="PNG")
             upper[ident] = buffer.getvalue()
@@ -232,32 +233,37 @@ def slot_border(pixels: np.ndarray, dark: np.ndarray, x: int, y: int, size: int)
     upper = y + round(size * .72)
     if min(dark[y:upper, x].mean(), dark[y:upper, x + size - 1].mean()) < .69:
         return None
-    if dark[y + size - 1, x:x + size].mean() >= .69:
-        return "whole"
     lower = pixels[upper:y + size + 2, x + size // 4:x + size * 3 // 4]
     r, g, b = lower.transpose(2, 0, 1)
-    # A gold stack counter is drawn over the bottom of certain equipped icons.
-    return "counter" if np.count_nonzero((r >= 185) & (g >= 145) & (b <= 100)) >= 5 else None
+    # The gold stack count can cover the art even when most of the rim survives.
+    counter = (r >= 185) & (g >= 145) & (b <= 100)
+    if np.count_nonzero(counter) >= 5 and np.any(counter[-3:]):
+        return "counter"
+    return "whole" if dark[y + size - 1, x:x + size].mean() >= .69 else None
 
 
 def read_slot(image: Image.Image, pixels: np.ndarray, dark: np.ndarray, left: int, top: int,
-              sizes: list[int], slot: int, strict: bool) -> tuple[bool, dict[str, float]]:
+              sizes: list[int], slot: int, strict: bool, *, slack: int = 2) -> tuple[bool, dict[str, tuple[float, int, int]]]:
     bordered = False
     scores = {}
     for side in sizes:
         expected_x = left + slot * side
-        for x in range(expected_x - 2, expected_x + 3):
-            for y in range(top - 2, top + 3):
+        for x in range(expected_x - slack, expected_x + slack + 1):
+            for y in range(top - slack, top + slack + 1):
                 border = slot_border(pixels, dark, x, y, side)
                 if border is None:
                     continue
                 bordered = True
                 upper = border == "counter"
-                bottom = y + (round(side * .75) if upper else side - 1)
-                ident, score = (upper_matcher() if upper else matcher()).identify(
+                bottom = y + 1 + (round((side - 2) * COUNTER_ART_FRACTION) if upper else side - 2)
+                ident, score, margin = (upper_matcher() if upper else matcher()).closest(
                     image.crop((x + 1, y + 1, x + side - 1, bottom)))
-                if ident is not None and score >= (.94 if strict else .91 if upper else .88):
-                    scores[ident] = max(score, scores.get(ident, 0))
+                normal = score >= (.94 if strict else .91 if upper else .88) and margin >= MIN_MARGIN
+                # Rendered icons can differ from the catalog art after resize or a
+                # counter overlay. Demand stronger separation for these softer matches.
+                distinct = score >= (.88 if upper else .91) and margin >= .18
+                if ident is not None and (normal or distinct) and (ident not in scores or score > scores[ident][0]):
+                    scores[ident] = score, x, side
     return bordered, scores
 
 
@@ -275,22 +281,19 @@ def scan_items(image: Image.Image, pixels: np.ndarray, bars: tuple[Bar, ...],
         # The health rail and the equipped-item overlay can scale separately.
         # Test the reference icon pitch as well as the rail-scaled pitch.
         sizes = sorted(set(range(scaled_side - 2, scaled_side + 3)) | set(range(ITEM_SIDE - 2, ITEM_SIDE + 3)))
-        origin = left
+        fallback_sizes = sorted(set(range(scaled_side - 5, scaled_side + 6)) | set(range(ITEM_SIDE - 5, ITEM_SIDE + 6)))
         slots = []
+        broadened = []
+        seen_tiles = []
+        item_offset = None
         gap = False
         for slot in range(3):
-            bordered, scores = read_slot(image, pixels, dark, origin, top, sizes, slot, gap or strict)
-            if slot == 0 and not bordered:
-                # Some rails start several pixels to the right or left of the
-                # icon strip. A strong, unambiguous first icon anchors the row.
-                displaced = []
-                for offset in (-5, 5):
-                    _, shifted = read_slot(image, pixels, dark, left + offset, top, sizes, 0, True)
-                    if shifted:
-                        displaced.append((left + offset, shifted))
-                if len(displaced) == 1 and len(displaced[0][1]) == 1 and displaced[0][1].keys() <= allowed:
-                    origin, scores = displaced[0]
-                    bordered = True
+            bordered, scores = read_slot(image, pixels, dark, left, top, sizes, slot, gap or strict)
+            if not bordered:
+                # The item strip doesn't always start directly under the health
+                # fill. Still require a framed tile and a strong match nearby.
+                bordered, scores = read_slot(image, pixels, dark, left, top, fallback_sizes, slot, True, slack=5)
+                broadened.append(slot + 1)
             if not bordered:
                 gap = True
                 slots.append(None)
@@ -300,7 +303,14 @@ def scan_items(image: Image.Image, pixels: np.ndarray, bars: tuple[Bar, ...],
                 unread += 1
                 slots.append("unread")
             else:
-                ident, score = next(iter(scores.items()))
+                ident, (score, x, side) = next(iter(scores.items()))
+                center = x + side / 2
+                if any(abs(center - seen) < side / 2 for seen in seen_tiles):
+                    slots.append(None)
+                    continue
+                seen_tiles.append(center)
+                if item_offset is None:
+                    item_offset = x - left - slot * side
                 counts[ident] += 1
                 lowest = min(lowest, score)
                 slots.append(ident)
@@ -312,7 +322,9 @@ def scan_items(image: Image.Image, pixels: np.ndarray, bars: tuple[Bar, ...],
                 slots[i] = "unread"
                 unread += 1
         if rows is not None:
-            rows.append({"rail": [bar.x, bar.y, bar.width], "iconSizes": sizes, "slots": slots, "itemOffsetPx": origin - left})
+            rows.append({"rail": [bar.x, bar.y, bar.width], "iconSizes": sizes, "slots": slots,
+                         "itemOffsetPx": item_offset, "expandedSlots": broadened,
+                         "expandedSizes": fallback_sizes if broadened else []})
     return tuple(sorted(counts.items())), lowest, unread
 
 

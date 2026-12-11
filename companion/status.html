@@ -207,8 +207,15 @@
       const attempt = diagnostics.lastAttempt;
       const details = byId("ocr-attempts");
       const scan = diagnostics.lastItemScan;
+      function formatItemRow(row) {
+        const expanded = row.expandedSlots?.length
+          ? ` · expanded slots ${row.expandedSlots.join(", ")} to ${row.expandedSizes[0]}–${row.expandedSizes.at(-1)}px` : "";
+        const offset = row.itemOffsetPx ? ` · row offset ${row.itemOffsetPx}px` : "";
+        return `  Rail [${row.rail.join(", ")}] · icon sizes ${row.iconSizes.join(", ")}${expanded}${offset} · ${row.slots.map(id => id ?? "—").join(" / ")}`;
+      }
       const scanLines = scan ? ["", "ON-DEMAND ITEM SCAN", `  ${scan.boardItems.reason} · ${scan.frameAgeAtCompletionMs} ms old`,
-        `  Equipped ${JSON.stringify(scan.boardItems.counts ?? {})} · tray ${JSON.stringify(scan.itemBench?.candidates ?? {})}`] : [];
+        `  Equipped ${JSON.stringify(scan.boardItems.counts ?? {})} · tray ${JSON.stringify(scan.itemBench?.candidates ?? {})}`,
+        ...(scan.boardItems.rows ?? []).map(formatItemRow)] : [];
       details.hidden = !attempt && !scan;
       if (!attempt) {
         details.textContent = scanLines.join("\n");
@@ -220,7 +227,7 @@
       function formatCrop(crop) {
         const words = crop.words.map(word => `${JSON.stringify(word.text)} ${Math.round(word.confidence * 100)}%`);
         const mode = crop.threshold == null ? "automatic contrast" : `threshold ${crop.threshold}`;
-        const method = [crop.preprocessing, mode, crop.psm == null ? null : `PSM ${crop.psm}`].filter(Boolean).join(", ");
+        const method = [crop.position, crop.preprocessing, mode, crop.psm == null ? null : `PSM ${crop.psm}`].filter(Boolean).join(", ");
         return `  [${crop.region.join(", ")}] (${method}) · ` +
           (crop.error ?? (words.length ? words.join(", ") : "no OCR text"));
       }
@@ -270,8 +277,7 @@
         if (board.shopEvidence) lines.push(`  ${board.shopEvidence}`);
         lines.push(...(attempt.attempts.homeShop ?? []).map(formatCrop));
         if (board.bars != null) lines.push(`  ${board.bars} anonymous health bars · ${JSON.stringify(board.counts)}`);
-        for (const row of board.rows ?? []) if (row.slots.some(Boolean)) lines.push(
-          `  Rail [${row.rail.join(", ")}] · icon sizes ${row.iconSizes.join(", ")}${row.itemOffsetPx ? ` · row offset ${row.itemOffsetPx}px` : ""} · ${row.slots.map(id => id ?? "—").join(" / ")}`);
+        lines.push(...(board.rows ?? []).map(formatItemRow));
       }
       if (diagnostics.itemHistory?.length) {
         lines.push("", "RECENT INVENTORY CHANGES");

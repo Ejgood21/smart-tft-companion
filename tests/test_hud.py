@@ -13,6 +13,21 @@ FIXTURE_DIRECTORY = Path(__file__).with_name("fixtures")
 
 
 class HudTests(unittest.TestCase):
+    def test_ultrawide_stage_reads_the_round_beside_ribbon_icons(self):
+        frame = Image.new("RGB", (3440, 1440), "#283033")
+        with Image.open(FIXTURE_DIRECTORY / "ranked-round-ribbon.png") as ribbon:
+            frame.paste(ribbon.resize((220, 56), Image.Resampling.BICUBIC), (1400, 0))
+        reader = HudReader()
+        self.addCleanup(reader.close)
+        for layout in (Layout("Full frame", (0, 0, 3440, 1440)),
+                       Layout("Centered 16:9 viewport", (440, 0, 3000, 1440), 1.15)):
+            with self.subTest(layout=layout):
+                view = HudView(frame, layout, reader.ocr)
+                reading = reader.read_stage(view)
+                self.assertEqual(reading.value, "2-7", view.attempts["stage"])
+                self.assertGreaterEqual(reading.confidence, MIN_CONFIDENCE)
+                self.assertEqual(view.attempts["stage"][-1]["position"], "Centered round label (100%)")
+
     def test_xp_confirms_on_ultrawide_while_stage_is_hidden(self):
         frame = Image.new("RGB", (3440, 1440), "#273031")
         draw = ImageDraw.Draw(frame)
