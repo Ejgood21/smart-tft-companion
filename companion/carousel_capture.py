@@ -132,15 +132,18 @@ class ArtMatcher:
         return picks
 
 
-def viewport_frame(frame: Image.Image, layout: Layout) -> Image.Image:
+def viewport_box(layout: Layout) -> tuple[float, float, float, float]:
     x0, y0, x1, y1 = layout.viewport
     width, height = REFERENCE_SIZE
     unit = min((x1 - x0) / width, (y1 - y0) / height)
     source_w = width * unit
     left = (x0 + x1 - source_w) / 2
     vertical = (y0 + y1 - height * unit) / 2
-    return frame.resize(REFERENCE_SIZE, Image.Resampling.BILINEAR,
-                        box=(left, vertical, left + source_w, vertical + height * unit))
+    return left, vertical, left + source_w, vertical + height * unit
+
+
+def viewport_frame(frame: Image.Image, layout: Layout) -> Image.Image:
+    return frame.resize(REFERENCE_SIZE, Image.Resampling.BILINEAR, box=viewport_box(layout))
 
 
 def ring_frame(frame: Image.Image, layout: Layout) -> Image.Image:

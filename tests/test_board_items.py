@@ -29,6 +29,10 @@ VOW = "DA_ProtectorsVow"
 KRAKEN = "DA_KrakensFury"
 VEST = "DA_Component_ChainVest"
 BOW = "DA_Component_RecurveBow"
+CLOAK = "DA_Component_NegatronCloak"
+MORELLO = "DA_Morellonomicon"
+ARCHANGEL = "DA_ArchangelsStaff"
+BODYGUARD = "DA_Bodyguard19_Emblem"
 FIXTURES = Path(__file__).with_name("fixtures")
 STANDARD = Layout("16:9 frame", (0, 0, 1920, 1080))
 WIDE = Layout("Centered 16:9 viewport", (440, 0, 3000, 1440))
@@ -78,6 +82,44 @@ def planning_frame(width, *, enemy=False, scout=False, far_ally=False, hidden=Fa
     return image
 
 
+def level_four_frame(timer, *, deployment=False, shift=0, chooser=False):
+    """Synthesize the reported rails and two extra 115%-scale HUD rails."""
+    scene = planning_frame(timer, hidden=True, deployment=deployment)
+    draw = ImageDraw.Draw(scene)
+    draw.rectangle((400, 339, 1300, 615), fill="#414a54")
+    rails = ((630, 354, 63), (873, 365, 63), (1115, 410, 74), (1013, 518, 74))
+    for i, (x, y, width) in enumerate(rails):
+        x += shift
+        y += shift if i % 2 else 0
+        draw.rectangle((x - 2, y - 2, x + width + 2, y + 11), fill="#101317")
+        draw.rectangle((x, y, x + width - 1, y + 3), fill="#16d440")
+        if i >= 2:
+            # Full mana fills the rows that the old border test expected to
+            # be dark. A divider interrupts the green fill on one unit.
+            draw.rectangle((x, y + 5, x + width - 1, y + 9), fill="#258bd4")
+            if i == 3:
+                draw.rectangle((x + 28, y, x + 29, y + 3), fill="#16221b")
+        if i == 3:
+            continue
+        item, side, rim, inset, dx, dy = (
+            (MORELLO, 28, "#53565a", 2, -6, 12),
+            (BODYGUARD, 25, "#101317", 1, -10, 10),
+            (ARCHANGEL, 29, "#101317", 2, -7, 13),
+        )[i]
+        left, top = x + dx, y + dy
+        draw.rectangle((left, top, left + side - 1, top + side - 1), fill=rim)
+        with Image.open(BytesIO(artwork()["items"][item])) as art:
+            size = side - 2 * inset
+            scene.paste(art.convert("RGB").resize((size, size), Image.Resampling.LANCZOS),
+                        (left + inset, top + inset))
+    if chooser:
+        for x in (550, 960, 1370):
+            draw.rectangle((x - 50, 834, x + 50, 884), outline="#b6a58a", width=3, fill="#222730")
+    frame = Image.new("RGB", (3440, 1440), "#394142")
+    frame.paste(scene.resize((2560, 1440), Image.Resampling.BICUBIC), (440, 0))
+    return frame
+
+
 class BoardItemTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -114,6 +156,90 @@ class BoardItemTests(unittest.TestCase):
                 result = self.read(reader, 4, 315, **layout)
                 self.assertIsNotNone(result, reader.last_attempt)
                 self.assertEqual(dict(result.counts), {ROD: 2, GAUNTLET: 1})
+
+    def level_four_catalog(self):
+        items = (Item(MORELLO, "Morellonomicon", "craftables"),
+                 Item(ARCHANGEL, "Archangel's Staff", "craftables"),
+                 Item(BODYGUARD, "Bodyguard Emblem", "emblems"),
+                 Item(CLOAK, "Negatron Cloak", "components"))
+        return replace(self.catalog, items=(*self.catalog.items, *items))
+
+    def test_analyze_reads_equipped_completed_items_from_one_ultrawide_frame(self):
+        catalog = self.level_four_catalog()
+        live = LiveCatalog(lambda: catalog)
+        live.refresh()
+        feed = Feed(live)
+        feed.set_capture("fixture")
+        worker = CaptureWorker(feed)
+        worker.board_reader, worker.item_reader = BoardItemReader(), ItemBenchReader()
+        hud = HudReader()
+        self.addCleanup(hud.close)
+        votes = ConfirmReadings()
+        tray = bench_frame([CLOAK], (3440, 1440), 1.15).crop((0, 0, 187, 1440))
+
+        def frame_for_scan(timer, *, chooser=False):
+            frame = level_four_frame(timer, deployment=True, chooser=chooser)
+            frame.paste(tray, (0, 0))
+            ImageDraw.Draw(frame).text((923, 1259), "Buy XP", anchor="lm", fill="#f6ede0",
+                                       font=ImageFont.load_default(size=27))
+            return frame
+
+        def analyze(chooser):
+            frame = frame_for_scan(317, chooser=chooser)
+            token = feed.request_item_scan()
+            with patch.object(hud, "observe", side_effect=AssertionError("Analyze must use the requested frame")):
+                worker.analyze(hud, votes, frame, perf_counter())
+            self.assertEqual(feed.read()["itemScan"]["id"], token)
+            return feed.diagnostics()["lastItemScan"]["boardItems"]
+
+        trace = analyze(False)
+        equipped = {MORELLO: 1, ARCHANGEL: 1, BODYGUARD: 1}
+        self.assertEqual(trace["bars"], 4, trace)
+        self.assertEqual(trace["counts"], equipped, trace)
+        self.assertEqual(feed.read()["inventory"]["ownedStrip"], {"equipped": equipped, "loose": {CLOAK: 1}})
+        self.assertIsNone(worker.board_reader.window.stage)
+        self.assertNotIn("counts", analyze(True))
+        self.assertEqual(feed.read()["itemScan"]["status"], "empty")
+        self.assertEqual(feed.read()["inventory"]["ownedStrip"], {"equipped": equipped, "loose": {CLOAK: 1}})
+
+        readings = {"level": Reading(4, .96), "stage": Reading("2-6", .97)}
+        observation = Observation(WIDE, {}, readings, [], "2-6")
+        with patch.object(hud, "observe", return_value=observation):
+            for timer in (317, 303):
+                worker.analyze(hud, votes, frame_for_scan(timer), perf_counter())
+        last = feed.diagnostics()["lastAttempt"]
+        self.assertEqual(last["boardItems"]["shopEvidence"], "Shop controls visible in the arena frame")
+        self.assertEqual(last["boardItems"]["reason"], "confirmed")
+        self.assertEqual(last["boardItems"]["counts"], equipped)
+        self.assertTrue(last["itemBench"]["attempted"])
+
+    def test_equipped_reads_stay_confirmed_through_jitter_and_stop_at_guarded_transitions(self):
+        reader = BoardItemReader()
+        catalog = self.level_four_catalog()
+        full = Layout("Full frame", (0, 0, 3440, 1440), 1.0)
+        wide = replace(WIDE, scale=1.15)
+
+        def read(stage, timer, captured, *, layout=full, deployment=False, shift=0, overlay=False):
+            frame = level_four_frame(timer, deployment=deployment, shift=shift)
+            return reader.read(frame, layout, catalog, stage, captured, home_shop=True, overlay=overlay)
+
+        equipped = {MORELLO: 1, ARCHANGEL: 1, BODYGUARD: 1}
+        # Attaching after the full timer is safe with the deployment marker.
+        self.assertIsNone(read("2-6", 208, 1, deployment=True))
+        self.assertEqual(reader.window.reason, "Deployment marker confirmed planning")
+        for n, width in enumerate((186, 156, 104, 62), 2):
+            with self.subTest(width=width):
+                result = read("2-6", width, n, layout=wide if n % 2 else full, shift=5 if n % 2 else 0)
+                self.assertIsNotNone(result, reader.last_attempt)
+                self.assertEqual(dict(result.counts), equipped)
+        self.assertIsNone(read("2-6", 38, 6))
+        self.assertIsNone(read("2-6", 400, 7))
+        self.assertTrue(reader.last_attempt["planningEnded"])
+        self.assertFalse(reader.home_view)
+        for stage, overlay in (("3-2", True), ("3-4", False)):
+            with self.subTest(stage=stage):
+                self.assertIsNone(read(stage, 345, 8, deployment=True, overlay=overlay))
+                self.assertFalse(reader.home_view)
 
     def test_ultrawide_round_ribbon_arms_item_capture_and_one_shot_matches_real_icons(self):
         catalog = replace(self.catalog, items=(*self.catalog.items,
