@@ -1,0 +1,150 @@
+{
+  "set": 19,
+  "patch": "19.1c",
+  "guides": [
+    {
+      "id": "xfri2an4yte4yio",
+      "title": "PentaKayle",
+      "compSlug": "set-19-pentakayle",
+      "set": 19,
+      "tier": "B",
+      "mainChampion": {
+        "apiName": "DA_Kayle19"
+      },
+      "finalComp": [
+        {
+          "apiName": "DA_Kayle19",
+          "items": []
+        },
+        {
+          "apiName": "DA_Locke19",
+          "items": [
+            "DA_Pentakill19_Emblem"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "kxnz6sutdpfszlz",
+      "title": "Hyperpop Reroll",
+      "compSlug": "set-19-hyperpop-reroll",
+      "set": 19,
+      "tier": "A",
+      "mainChampion": {
+        "apiName": "DA_Ziggs19"
+      },
+      "finalComp": [
+        {
+          "apiName": "DA_Ziggs19",
+          "items": []
+        }
+      ]
+    },
+    {
+      "id": "odnhpzjbr01yftw",
+      "title": "Jazz Jhin",
+      "compSlug": "set-19-jhin-flex",
+      "set": 19,
+      "tier": "A",
+      "mainChampion": {
+        "apiName": "DA_Jhin19"
+      },
+      "finalComp": [
+        {
+          "apiName": "DA_Jhin19",
+          "items": []
+        },
+        {
+          "apiName": "DA_Nasus19",
+          "items": []
+        }
+      ],
+      "earlyComp": [
+        {
+          "apiName": "DA_Nasus19",
+          "items": [
+            "DA_GargoyleStoneplate"
+          ]
+        }
+      ]
+    }
+  ],
+  "champions": [
+    {
+      "apiName": "DA_Kayle19",
+      "name": "Kayle",
+      "hexIndex": "40D",
+      "cost": 4,
+      "traits": [
+        "3lj81q6y6pr1r1n"
+      ]
+    },
+    {
+      "apiName": "DA_Locke19",
+      "name": "Locke",
+      "hexIndex": "414",
+      "cost": 4,
+      "traits": [
+        "7zu3pnr90tiazfc"
+      ]
+    },
+    {
+      "apiName": "DA_Ziggs19",
+      "name": "Ziggs",
+      "hexIndex": "444",
+      "cost": 1,
+      "traits": [
+        "6z01lj5170zljhw"
+      ]
+    },
+    {
+      "apiName": "DA_Nasus19",
+      "name": "Nasus",
+      "hexIndex": "44A",
+      "cost": 2,
+      "traits": [
+        "mhgvuofqslngmpu"
+      ]
+    },
+    {
+      "apiName": "DA_Jhin19",
+      "name": "Jhin",
+      "hexIndex": "408",
+      "cost": 4,
+      "traits": [
+        "mhgvuofqslngmpu"
+      ]
+    }
+  ],
+  "items": [
+    {
+      "apiName": "DA_Pentakill19_Emblem",
+      "name": "Pentakill Emblem",
+      "type": "emblems",
+      "trait": "DA_Pentakill19",
+      "composition": [
+        "DA_Component_Spatula",
+        "DA_Component_BFSword"
+      ]
+    },
+    {
+      "apiName": "DA_GargoyleStoneplate",
+      "name": "Gargoyle Stoneplate",
+      "type": "craftables",
+      "composition": [
+        "DA_Component_ChainVest",
+        "DA_Component_NegatronCloak"
+      ]
+    }
+  ],
+  "augments": [
+    {
+      "apiName": "DA_LevelUp",
+      "name": "Level Up!",
+      "stages": [
+        "2-1"
+      ],
+      "tier": 3
+    }
+  ]
+}
