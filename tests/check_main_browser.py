@@ -33,6 +33,112 @@ CLOAK = "DA_Component_NegatronCloak"
 STONEPLATE = "DA_GargoyleStoneplate"
 
 
+def check_set19_openers(browser):
+    fixture = json.loads(Path(__file__).with_name("fixtures").joinpath("set19_openers.json").read_text(encoding="utf-8"))
+    data = b_patch_source()
+    penta = "DA_Pentakill19_Emblem"
+    opener_guides = [dict(guide, isPublic=True) for guide in fixture["guides"]]
+    guide_rows = data["/api/tierlist/comps"]["guides"]
+    guide_rows.extend(opener_guides)
+    for kind in ("champions", "items", "augments"):
+        rows = data[f"/api/assets/{kind}"][kind]
+        fixture_ids = {row["apiName"] for row in fixture[kind]}
+        fixture_names = {row["name"] for row in fixture[kind]}
+        rows[:] = [row for row in rows
+                   if row["apiName"] not in fixture_ids and row["name"] not in fixture_names] + fixture[kind]
+    items = data["/api/assets/items"]["items"]
+    for api, name in ((VEST, "Chain Vest"), (CLOAK, "Negatron Cloak")):
+        if not any(item["apiName"] == api for item in items):
+            items.append({"apiName": api, "name": name, "type": "components"})
+    data["/tft-stat-api/unit_detail_overall"]["games"][1]["patch"][1] = "c"
+    data["/tft-stat-api/unit_detail_items"]["build_games"][0]["b_patch_version"] = "c"
+    source = LiveCatalog(lambda: load_catalog(lambda host, path, **query: data[path]))
+    source.refresh()
+    catalog, status = source.read()
+    assert status == "live" and catalog.patch == fixture["patch"]
+    feed = Feed(source)
+    with make_server(feed, port=0) as server:
+        worker = Thread(target=server.serve_forever)
+        worker.start()
+        page = browser.new_page()
+        try:
+            page.route("**/meta/**", lambda route: route.fulfill(status=503))
+            page.add_init_script("""localStorage.setItem('smart-tft-carousel-v1', JSON.stringify({
+              queue: [], owned: {}, pins: [], enteredComponents: {ChainVest: 1, NegatronCloak: 1}
+            }));""")
+            page.goto(f"http://127.0.0.1:{server.server_port}/")
+            opener = page.locator("#comp-finder > details#opener-guide")
+            expect(page.locator(".opener-banner")).to_have_count(0)
+            expect(opener).not_to_have_attribute("open", "")
+            opener.locator("summary").get_by_text("Opener guide Patch 19.1d", exact=True).click()
+            tempo = opener.get_by_text("Play for a win streak and slam useful items early to keep it.", exact=True)
+            expect(tempo).to_be_visible()
+            expect(opener.get_by_text("Favor a 2-1 item augment", exact=False)).to_be_visible()
+            route = opener.get_by_text("Pentakill Emblem → 7 Pentakill", exact=True)
+            expect(route).to_have_count(0)
+            page.get_by_role("searchbox", name="Add an owned completed item").fill("Pentakill")
+            page.get_by_role("button", name="Record owned Pentakill Emblem", exact=True).click()
+            expect(route).to_be_visible()
+
+            def add_champion(name):
+                page.get_by_role("searchbox", name="Add a champion").fill(name)
+                page.get_by_role("button", name=f"Add {name}", exact=True).click()
+
+            add_champion("Ziggs")
+            page.get_by_role("button", name="Ziggs 2 stars", exact=True).click()
+            hyperpop = opener.get_by_text("Ziggs 2 → Hyperpop", exact=True)
+            expect(hyperpop).to_be_visible()
+            penta_guide = opener_guides[0]
+            guides = data["/api/tierlist/comps"]
+            assets = data["/api/assets/items"]
+            for payload, key, rows in (
+                (guides, "guides", [dict(row, tier="X") if row is penta_guide else row for row in guide_rows]),
+                (guides, "guides", [dict(row, isPublic=False) if row is penta_guide else row for row in guide_rows]),
+                (assets, "items", [item for item in items if item["apiName"] != penta]),
+            ):
+                saved = payload[key]
+                payload[key] = rows
+                source.refresh()
+                expect(route).to_have_count(0)
+                expect(hyperpop).to_be_visible()
+                expect(tempo).to_be_visible()
+                payload[key] = saved
+                source.refresh()
+                expect(route).to_be_visible()
+
+            page.get_by_role("button", name="Remove owned Pentakill Emblem", exact=True).click()
+            page.locator("#first-augment").select_option("DA_LevelUp", force=True, timeout=5000)
+            economy = opener.get_by_text("Only consider a lose streak with a 2-1 econ augment.", exact=True)
+            expect(economy).to_be_visible()
+            level_up = next(row for row in data["/api/assets/augments"]["augments"] if row["apiName"] == "DA_LevelUp")
+            level_up["stages"] = ["3-2"]
+            source.refresh()
+            expect(economy).to_have_count(0)
+            expect(tempo).to_be_visible()
+            level_up["stages"] = ["2-1"]
+            source.refresh()
+            expect(economy).to_be_visible()
+            level_up["disabled"] = True
+            source.refresh()
+            expect(economy).to_have_count(0)
+
+            add_champion("Nasus")
+            classical = opener.get_by_text("Nasus 2 + Gargoyle Stoneplate → Classical Jhin", exact=True)
+            expect(classical).to_have_count(0)
+            page.get_by_role("button", name="Nasus 2 stars", exact=True).click()
+            expect(classical).to_be_visible()
+            assets["items"] = [item for item in items if item["apiName"] != STONEPLATE]
+            source.refresh()
+            expect(classical).to_have_count(0)
+            expect(hyperpop).to_be_visible()
+            expect(tempo).to_be_visible()
+            print("Set 19 opener disclosure passed live-patch, route validation, econ, and Nasus checks")
+        finally:
+            page.close()
+            server.shutdown()
+            worker.join()
+
+
 def main():
     data = b_patch_source()
     implants = CYBERNETIC_IMPLANTS["apiName"]
@@ -854,6 +960,7 @@ def main():
             expect(board.locator(".board-stars")).to_have_count(1)
             assert not errors, errors
             print("Goal-scoped decisions, item holder cards, and explicit emblem pivot passed")
+            check_set19_openers(browser)
         finally:
             stop.set()
             frames.join()

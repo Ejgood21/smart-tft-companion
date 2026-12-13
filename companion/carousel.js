@@ -1552,87 +1552,43 @@ module.exports = function createOpenerGuidance({Academy, CompFinder, AugmentAdvi
 "./opener-rules": (module, require) => {
 'use strict';
 
-// Set 18 opener guide, https://bunnymuffins.lol/openers/
-const aphelios = 'set-18-aphelios-flex';
-const invoker = 'set-18-ahri-morgana';
-const azir = 'set-18-azir-reroll';
-const flora = 'set-18-soraka-flex';
-const primal = 'set-18-invoker-nidalee-copy';
-const veigar = 'set-18-dark-mages';
+// BunnyMuffins Set 19 opener notes from Dec 11, 2026, mapped to Academy IDs.
+const vayne = 'DA_Vayne19';
+const nasus = 'DA_Nasus19';
 
 module.exports = {
-  set: 18,
-  patch: '18.3b',
+  set: 19,
+  patch: '19.1d',
   source: 'https://bunnymuffins.lol/openers/',
   hardForce: [
-    {comp: aphelios, unit: 'DA_18_Aphelios', text: 'With Aphelios and an item ready for him, consider committing to Aphelios Flex.'},
-    {comp: invoker, emblem: 'DA_18_EmblemInvoker', text: 'With an Invoker Emblem, consider committing to Invoker Ahri Morgana.'},
-    {comp: azir, unit: 'DA_18_Azir', text: 'With Azir and an item ready for him, consider committing to Azir Reroll.'}
+    {comp: 'set-19-ahri-alune', unit: 'DA_Alune19', text: 'With Alune and an item ready for her, consider committing to Alune AP Flex.'},
+    {comp: 'set-19-ad-juggs-vayne', unit: vayne, text: 'With Vayne and an item ready for her, consider committing to Trickshot Vayne.'},
+    {comp: 'set-19-vayne-graves', unit: vayne, text: 'With Vayne and an item ready for her, consider committing to Vayne Graves.'}
   ],
   emblems: [
-    {emblem: 'DA_18_EmblemInvoker', comp: invoker, text: 'Invoker Emblem → Invoker Ahri Morgana'},
-    {emblem: 'DA_18_EmblemExecutioner', comp: flora, text: 'Executioner Emblem → Flora Malphite'},
-    {emblem: 'DA_18_EmblemExecutioner', comp: 'set-18-elderwood-executioners-copy', text: 'Executioner Emblem → Draven Fast 9'},
-    {emblem: 'DA_18_EmblemJuggernaut', comp: 'set-18-6-juggernaut-ap', text: 'Juggernaut Emblem → Juggernaut Flex'},
-    {emblem: 'DA_18_EmblemDefender', comp: 'set-18-defender-cassio', compUnits: ['DA_18_Cassiopeia', 'DA_18_Rengar'], text: 'Defender Emblem → Defender Cassiopeia Rengar'},
-    {emblem: 'DA_18_EmblemRapidfire', comp: 'set-18-aphelios-rapidfire', text: 'Rapidfire Emblem → 5 Rapidfire Aphelios'},
-    {emblem: 'DA_18_EmblemHunter', comp: primal, text: 'Hunter Emblem → Primal Malphite'},
-    {emblem: 'DA_18_EmblemBrawler', comp: 'set-18-adaptor-reroll', text: 'Brawler Emblem → Adaptor Master Yi Reroll'}
+    {emblem: 'DA_Pentakill19_Emblem', comp: 'set-19-pentakayle', text: 'Pentakill Emblem → 7 Pentakill'},
+    {emblem: 'DA_Bodyguard19_Emblem', comp: 'set-19-renata-guards', text: 'Bodyguard Emblem → Renata Reroll'}
   ],
   rerolls: [
-    {comp: veigar, unit: 'DA_18_Veigar', stars: 2, slam: true, text: 'Veigar 2 with a slam → Veigar Reroll'},
-    {comp: 'set-18-caitlyn-hunters', unit: 'DA_18_Caitlyn', item: 'DA_GuinsoosRageblade', text: 'Caitlyn + Guinsoo’s Rageblade → Caitlyn Reroll'},
-    {comp: azir, unit: 'DA_18_Azir', component: 'DA_Component_NeedlesslyLargeRod', text: 'If your Azir came from an early orb, use your Rod to open Azir Reroll.'},
-    {comp: 'set-18-riftbeast-reroll', unit: 'DA_Scuttlecrab18', secondTrait: 'DA_Riftbeast18', text: 'Scuttle Crab plus another Riftbeast → Riftbeast Reroll'},
-    {comp: 'set-18-lunarwood-khazix', unit: 'DA_18_KhaZix', text: 'If your Kha’Zix came from an early orb, consider Kha’Zix Reroll.'},
-    {comp: veigar, artifact: true, text: 'AP artifact → Veigar Reroll'}
+    {comp: 'set-19-jhin-flex', unit: nasus, stars: 2, item: 'DA_GargoyleStoneplate',
+      text: 'Nasus 2 + Gargoyle Stoneplate → Classical Jhin'},
+    {comp: 'set-19-gu-feng', unit: 'DA_Xayah19', text: 'If you found Xayah by 3-1, consider Gu Feng.'},
+    {comp: 'set-19-hyperpop-reroll', unit: 'DA_Ziggs19', stars: 2, text: 'Ziggs 2 → Hyperpop'},
+    {comp: 'set-19-samira-qiyana', unit: 'DA_Qiyana19', text: 'Qiyana → Qiyana Reroll'}
   ],
-  augmentRoutes: [
-    {augment: 'DA_PrismaticTicket', comp: 'set-18-solar-kayle', text: 'Prismatic Ticket → consider Solar Kayle Reroll.'},
-    {augment: 'DA_EarlyLearnings', comp: veigar, text: 'Early Learnings → consider Veigar Reroll.'},
-    {augment: 'DA_SeraphimsStaff', comp: 'set-18-6-juggernaut-ap', text: 'Seraphim’s Staff → consider Zyra Juggernaut.'},
-    {augment: 'DA_SoloPlate', comp: flora, text: 'Solo Plate → consider Flora Malphite.'}
-  ],
-  apArtifacts: [
-    'DA_Artifact_Dawncore', 'DA_Artifact_Manazane', 'DA_Artifact_BlightingJewel',
-    'DA_Artifact_LichBane', 'DA_Artifact_LudensTempest', 'DA_Artifact_SeekersArmguard', 'DA_Artifact_ZhonyasParadox'
-  ],
+  augmentRoutes: [],
+  apArtifacts: [],
   econAugments: [
-    'DA_CapitalGainsI', 'DA_CapitalGainsII', 'DA_MoneyHungry_NotBroken', 'DA_CognitiveTax',
-    'DA_TradeSector', 'DA_Epoch', 'DA_PatienceIsAVirtue', 'DA_LevelUp', 'DA_SilverSpoon'
+    'DA_CapitalGainsI', 'DA_CapitalGainsII', 'DA_MoneyHungry_NotBroken', 'DA_TradeSector',
+    'DA_Epoch', 'DA_PatienceIsAVirtue', 'DA_LevelUp', 'DA_SilverSpoon'
   ],
-  stageFour: [
-    {comp: primal, text: 'If you’re loss streaking with a 2-1 econ augment, plan to stabilize on stage 4 with Primal Malphite.'},
-    {comp: flora, text: 'If you’re loss streaking with a 2-1 econ augment, plan to stabilize on stage 4 with Flora Malphite.'},
-    {comp: aphelios, text: 'If you’re loss streaking with a 2-1 econ augment, plan to stabilize on stage 4 with Aphelios Flex.'}
-  ],
-  directional: 'After 2-1 econ, look for a strong directional augment on 3-2, such as an emblem or artifact payoff.',
-  slams: [
-    {item: 'DA_SpearOfShojin', text: 'Spear of Shojin is the best flex slam for AD and AP holders.'},
-    {item: 'DA_GargoyleStoneplate', text: 'Gargoyle Stoneplate is a top tank slam.'},
-    {item: 'DA_WarmogsArmor', text: 'Warmog’s Armor is a top tank slam.'}
-  ],
-  components: ['DA_Component_BFSword', 'DA_Component_NeedlesslyLargeRod', 'DA_Component_GiantsBelt'],
-  tempo: 'Slam useful items early to win fights and save HP.',
+  stageFour: [],
+  directional: 'Only consider a lose streak with a 2-1 econ augment.',
+  slams: [],
+  components: [],
+  tempo: 'Play for a win streak and slam useful items early to keep it.',
   itemAugment: 'Favor a 2-1 item augment when your opener can play for tempo.',
-  // The guide's written priorities, grouped by cost. These are 18.3b holds.
-  holds: {
-    1: {
-      priority: ['DA_18_Akali_AD', 'DA_18_Camille', 'DA_Cinderling18', 'DA_Karma18'],
-      flexible: ['DA_18_Rakan', 'DA_18_Yorick', 'DA_18_RekSai', 'DA_18_Kobuko'],
-      situational: ['DA_18_Ornn', 'DA_18_Leona', 'DA_18_Xayah', 'DA_18_Varus']
-    },
-    2: {
-      priority: ['DA_18_LeBlanc', 'DA_18_Teemo', 'DA_Scuttlecrab18', 'DA_18_Caitlyn'],
-      flexible: ['DA_18_Elise', 'DA_18_Sejuani', 'DA_18_Alistar', 'DA_Murkwolf18', 'DA_18_Warwick', 'DA_18_Yunara'],
-      situational: ['DA_18_Shen']
-    },
-    3: {
-      priority: ['DA_18_KhaZix', 'DA_18_Cassiopeia', 'DA_Krug18', 'DA_18_Diana'],
-      flexible: ['DA_18_Azir', 'DA_18_Rengar'],
-      situational: ['DA_18_MasterYi_AD', 'DA_KogMaw18_AD', 'DA_18_Tristana', 'DA_CrimsonRaptor18']
-    }
-  }
+  holds: {}
 };
 
 },
@@ -2863,12 +2819,15 @@ const DialogDismiss = {
   panel.innerHTML=`<div class="finder-heading"><div><h2 id="finder-title">Explore builds</h2><p>Your board, your drops → an Academy plan to aim for.</p></div></div>
   <div class="explore-inputs"><section class="explore-board"><div class="explore-label"><h3>Current champions</h3><span>Board + bench · highest star per champion</span></div><div class="unit-search-row"><label class="visuallyhidden" for="explore-unit-search">Add a champion</label><input id="explore-unit-search" class="search" placeholder="Add champion… type a name, Enter" autocomplete="off" type="search" aria-controls="explore-unit-results"><button id="explore-browse" class="quiet">Browse</button></div><div id="explore-unit-results" class="unit-search-results" hidden></div><div id="explore-current-units" class="current-units"></div></section>
   <section class="explore-inventory"><div class="finder-controls"><label for="first-augment-trigger">First augment</label><select id="first-augment"></select></div><p id="augment-note" class="finder-note"></p><div class="explore-label"><h3>Completed items</h3><button id="explore-items-open" class="quiet">Browse all</button></div><div class="owned-search-wrap"><label class="visuallyhidden" for="owned-item-search">Add an owned completed item</label><input id="owned-item-search" class="search" type="search" placeholder="Add owned item… Rageblade, emblem, radiant…" autocomplete="off" aria-controls="owned-item-results"><div id="owned-item-results" hidden></div></div><div id="explore-owned-items"></div><small class="explore-inventory-note">Track loose components on the component bench.</small></section></div>
+  <details id="opener-guide" class="finder-method" hidden><summary>${esc(OpenerGuidance.label)}</summary><div></div></details>
   <p id="finder-tier-notice" class="finder-note"></p><div class="finder-list-heading"><strong>Closest routes from what you have</strong><span>Ranked by effective score within each group</span></div><div id="comp-suggestions"></div><button id="finder-more" class="quiet"></button>
   <details class="finder-method"><summary>How this is ranked</summary><p>Effective score = fit + ${CompFinder.tierFitGap} points per tier step. S adds ${2*CompFinder.tierFitGap}, A and unlocked X add ${CompFinder.tierFitGap}, and B adds 0. Ties go to the higher fit.</p><p>Academy routes for owned emblems come first. Fit includes up to +${CompFinder.primaryEmblemCap} for Academy emblem matches and +${CompFinder.flexEmblemCap} for other emblem matches. Builds that still require an unlock appear last.</p></details>`;
   document.querySelector('.plan-queue').prepend(panel);
   const paste=document.createElement('button');paste.id='paste-comp';paste.type='button';
   paste.textContent='Paste a comp';panel.querySelector('.finder-heading').append(paste);
   paste.addEventListener('click',()=>AcademyUI.openImport());
+  const openerGuide=panel.querySelector('#opener-guide');
+  const openerContent=openerGuide.querySelector('div');
   const exploreInputs=panel.querySelector('.explore-inputs');
   const boardEditor=exploreInputs.querySelector('.explore-board');
   const planEditor=document.createElement('details');
@@ -2996,6 +2955,12 @@ const DialogDismiss = {
     alternativeButton.dataset.chooseComp=alternative?.id||'';
     const pivot=alternative?`${IconUI.comp(alternative)}<span>Pivot to ${esc(alternative.title)}</span>`:'';
     if(alternativeButton.innerHTML!==pivot)alternativeButton.innerHTML=pivot;
+    const openers=OpenerGuidance.forPlan(state);
+    openerGuide.hidden=!openers.length;
+    const openerHTML=openers.length
+      ? `<ul>${openers.map(text=>`<li>${esc(text)}</li>`).join('')}</ul><p><a href="${esc(OpenerGuidance.source)}" target="_blank" rel="noopener">BunnyMuffins ↗</a></p>`
+      : '';
+    if(openerContent.innerHTML!==openerHTML)openerContent.innerHTML=openerHTML;
     if(panel.hidden){picker.close();return;}
     document.getElementById('explore-owned-items').innerHTML=state.queue.filter(q=>q.done).map(q=>{
       const name=esc(byId[q.item].name), item=Academy.itemInfo(q.item);
@@ -3328,21 +3293,13 @@ const AnvilUI=(()=>{
 })();
 
 (() => {
-  const panel = document.createElement('section');
-  panel.className = 'opener-banner';
-  panel.setAttribute('aria-label', OpenerGuidance.label);
-  panel.innerHTML = `<h2><a href="${OpenerGuidance.source}" target="_blank" rel="noopener">${OpenerGuidance.label}</a></h2><ul></ul>`;
-  const rules = panel.querySelector('ul');
+  const layout = document.querySelector('.climb-layout');
   const workspace = document.querySelector('.workspace');
   const shopping = document.querySelector('.shopping');
-  document.querySelector('.climb-layout').before(panel);
 
   function draw() {
-    const openers = OpenerGuidance.forPlan(state);
-    panel.hidden = !openers.length;
-    rules.innerHTML = openers.map(text => `<li>${esc(text)} <small>Patch ${OpenerGuidance.patch}</small></li>`).join('');
     if (state.activeComp) {
-      if (panel.nextElementSibling !== shopping) panel.after(shopping);
+      if (layout.previousElementSibling !== shopping) layout.before(shopping);
     } else if (shopping.previousElementSibling !== workspace) {
       workspace.after(shopping);
     }

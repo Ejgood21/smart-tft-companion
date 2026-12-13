@@ -207,7 +207,7 @@
 .source-notice { color: #f0dca1; }
 .finder-empty { color: var(--muted); }
 .finder-empty [role="status"] { color: var(--text); font-weight: 650; }
-.finder-empty ul, .comp-suggestion .finder-method ul { margin: 6px 0; padding-left: 22px; }
+.finder-empty ul, .comp-suggestion .finder-method ul, #opener-guide ul { margin: 6px 0; padding-left: 22px; }
 
 .live-data-warning { margin: 0 0 12px; padding: 10px 14px; border: 1px solid #c98e50; border-radius: 8px; background: #38261d; color: #ffe4b5; font-weight: 650; }
 .academy-reference { margin: 0 0 14px; color: var(--muted); font-size: 13px; }
@@ -243,11 +243,7 @@
 .shopping .decision-need .pin{grid-area:2/4;font-size:16px;padding:0}
 .shopping .decision-need .got{grid-area:2/2/3/4;justify-self:end;min-height:30px;padding:3px 5px;white-space:nowrap;font-size:10px}
 .shoppingfoot{padding:5px 12px;font-size:10px}
-.opener-banner,.augment-priority{margin:0 0 16px;padding:8px 12px;border:1px solid #364661;border-radius:8px;background:#17212e}
-.opener-banner h2{font-size:14px}
-.opener-banner ul{margin:5px 0 0;padding-inline-start:18px;font-size:13px}
-.opener-banner small{color:#adbcd0;font-size:11px;white-space:nowrap}
-#opener-guidance{color:#e5eef9;font-size:13px;font-weight:650;white-space:nowrap;overflow-x:auto;scrollbar-width:thin}
+.augment-priority{margin:0 0 16px;padding:8px 12px;border:1px solid #364661;border-radius:8px;background:#17212e}
 .bench{position:static;margin-top:16px}
 .academy-bar{margin-top:16px}
 .pivot-section{margin:0 0 16px}
@@ -296,8 +292,7 @@
   .topright .actions>button{min-height:34px;font-size:11px;padding:5px 8px}
   .shoppinglist:has(.decision-need){grid-auto-columns:124px}
   .shoppingfoot{display:none}
-  .opener-banner,.augment-priority{padding-inline:9px}
-  #opener-guidance{font-size:12px}
+  .augment-priority{padding-inline:9px}
 }
 
 .explore-owned>.owned-emblem{
