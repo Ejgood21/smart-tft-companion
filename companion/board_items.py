@@ -10,7 +10,7 @@ from itertools import product
 import numpy as np
 from PIL import Image
 
-from .carousel_capture import ArtMatcher, MIN_MARGIN, artwork, carousel_round, viewport_frame
+from .carousel_capture import ArtMatcher, MIN_MARGIN, artwork, carousel_round, viewport_box, viewport_frame
 from .comp_recommendation import round_number
 from .hud import Layout, REFERENCE_SIZE
 from .live_data import Catalog
@@ -133,7 +133,17 @@ class PlanningWindow:
     closed: bool = True
     falling: bool = False
     timer_missing: bool = False
+    finished: bool = False
     reason: str = "No round transition observed"
+
+    def confirm_deployment(self, width: int | None, captured: float) -> None:
+        # A verified deployment view can identify planning even when we
+        # attached after the start or missed the first full timer frame.
+        if width is not None and width >= FRONTIER:
+            self.width, self.timestamp = width, captured
+            self.closed = self.falling = self.timer_missing = False
+            self.armed = True
+            self.reason = "Deployment marker confirmed planning"
 
     def observe(self, stage: str | None, width: int | None, captured: float) -> bool:
         if stage is not None and stage != self.stage:
@@ -141,7 +151,7 @@ class PlanningWindow:
             previous, current = round_number(self.stage), round_number(stage)
             consecutive = bool(previous and current in ((previous[0], previous[1] + 1), (previous[0] + 1, 1)))
             self.stage, self.width, self.timestamp = stage, None, None
-            self.armed = self.falling = self.timer_missing = False
+            self.armed = self.falling = self.timer_missing = self.finished = False
             self.closed = not consecutive or carousel_round(stage)
             self.reason = "No consecutive planning round observed" if self.closed else "Awaiting full timer"
         if stage is None or self.closed:
@@ -167,12 +177,14 @@ class PlanningWindow:
             return False
         if self.timer_missing and (width is None or not recent or not PLANNING_START <= width < self.width):
             self.closed = True
+            self.finished = width is not None and (width < FRONTIER or width > self.width + 3)
             self.reason = "Planning countdown did not resume after unread timer"
             return False
         self.timer_missing = False
         if (width is None or width < FRONTIER or self.width is not None and width > self.width + 3
                 or self.timestamp is not None and not 0 < captured - self.timestamp < FRESH_SECONDS):
             self.closed = True
+            self.finished = width is not None and (width < FRONTIER or self.width is not None and width > self.width + 3)
             if self.armed:
                 self.reason = ("Timer unread" if width is None else "Timer nearly empty" if width < FRONTIER
                                else "Timer grew" if self.width is not None and width > self.width + 3 else "Frame gap")
@@ -183,7 +195,7 @@ class PlanningWindow:
         return self.falling
 
 
-def health_bars(pixels: np.ndarray) -> tuple[Bar, ...]:
+def health_bars(pixels: np.ndarray, diagnostics: Counter | None = None) -> tuple[Bar, ...]:
     left, top, right, bottom = ARENA
     crop = pixels[top:bottom, left:right]
     r, g, b = crop.transpose(2, 0, 1)
@@ -195,6 +207,12 @@ def health_bars(pixels: np.ndarray) -> tuple[Bar, ...]:
         for y, row in enumerate(mask[:-8]):
             if y < 2:
                 continue
+            # Small separators in the fill can split one rail into runs.
+            # Join only short gaps and still require the frame at both ends.
+            row = row.copy()
+            for a, b in runs(~row):
+                if 0 < a < b < len(row) and b - a <= 3:
+                    row[a:b] = True
             for x, end in runs(row):
                 width = end - x
                 if not 49 <= width <= 91 or x < 4 or end + 3 >= crop.shape[1]:
@@ -203,11 +221,37 @@ def health_bars(pixels: np.ndarray) -> tuple[Bar, ...]:
                     continue
                 if mask[y + 1, x + 4:end - 4].mean() < .82:
                     continue
-                if (dark[y - 2:y, x:end].mean() < .30 or dark[y:y + 4, end:end + 3].mean() < .46
-                        or max(dark[y + offset, x:end].mean() for offset in (5, 6, 7)) < .64):
+                if diagnostics is not None:
+                    diagnostics["candidates"] += 1
+                if dark[y - 2:y, x:end].mean() < .30 or dark[y:y + 4, end:end + 3].mean() < .46:
+                    if diagnostics is not None:
+                        diagnostics["topOrEnd"] += 1
+                    continue
+                # The mana strip can fill the area below the HP fill. Look for
+                # the rail's dark bottom edge past it, scaled from the rail itself.
+                bottom = min(len(dark), y + max(8, round(width * .17) + 1))
+                if not np.any(dark[y + 5:bottom, x:end].mean(axis=1) >= .64):
+                    if diagnostics is not None:
+                        diagnostics["bottom"] += 1
+                    continue
+                if not enemy and mask[y, x:end].mean() < .87:
                     continue
                 found.append(Bar(left + int(x), top + y, int(width), enemy))
     return tuple(found)
+
+
+def same_board(current: tuple[Bar, ...], previous: tuple[Bar, ...]) -> bool:
+    if len(current) != len(previous):
+        return False
+    # Neighboring rails can change vertical sort order as they flicker by a
+    # few pixels. Match their positions instead of comparing array indexes.
+    remaining = list(previous)
+    for bar in current:
+        neighbors = [other for other in remaining if abs(bar.x - other.x) <= 6 and abs(bar.y - other.y) <= 6]
+        if len(neighbors) != 1:
+            return False
+        remaining.remove(neighbors[0])
+    return True
 
 
 @lru_cache(maxsize=1)
@@ -227,43 +271,72 @@ def upper_matcher() -> ArtMatcher:
     return ArtMatcher(upper)
 
 
-def slot_border(pixels: np.ndarray, dark: np.ndarray, x: int, y: int, size: int) -> str | None:
-    if dark[y, x:x + size].mean() < .76:
-        return None
+def tile_rims(mask: np.ndarray, xs: np.ndarray, ys: np.ndarray, side: int) -> np.ndarray:
+    """Find the top and side edges of nearby squares before comparing art."""
+    x = xs[None, :, None]
+    y = ys[:, None, None]
+    top = mask[y, x + np.arange(side)].mean(axis=2)
+    rows = y + np.arange(round(side * .72))
+    left = mask[rows, x].mean(axis=2)
+    right = mask[rows, x + side - 1].mean(axis=2)
+    return (top >= .76) & (left >= .69) & (right >= .69)
+
+
+def slot_bottom(pixels: np.ndarray, rim: np.ndarray, x: int, y: int, size: int) -> str | None:
     upper = y + round(size * .72)
-    if min(dark[y:upper, x].mean(), dark[y:upper, x + size - 1].mean()) < .69:
-        return None
     lower = pixels[upper:y + size + 2, x + size // 4:x + size * 3 // 4]
     r, g, b = lower.transpose(2, 0, 1)
     # The gold stack count can cover the art even when most of the rim survives.
     counter = (r >= 185) & (g >= 145) & (b <= 100)
     if np.count_nonzero(counter) >= 5 and np.any(counter[-3:]):
         return "counter"
-    return "whole" if dark[y + size - 1, x:x + size].mean() >= .69 else None
+    return "whole" if rim[y + size - 1, x:x + size].mean() >= .69 else None
 
 
 def read_slot(image: Image.Image, pixels: np.ndarray, dark: np.ndarray, left: int, top: int,
-              sizes: list[int], slot: int, strict: bool, *, slack: int = 2) -> tuple[bool, dict[str, tuple[float, int, int]]]:
+              sizes: list[int], slot: int, strict: bool, *, soft_rim: np.ndarray | None = None
+              ) -> tuple[bool, dict[str, tuple[float, int, int]]]:
     bordered = False
     scores = {}
+    slack = 5 if soft_rim is not None else 2
+    ys = np.arange(top - slack, top + slack + 1)
     for side in sizes:
         expected_x = left + slot * side
-        for x in range(expected_x - slack, expected_x + slack + 1):
-            for y in range(top - slack, top + slack + 1):
-                border = slot_border(pixels, dark, x, y, side)
-                if border is None:
-                    continue
-                bordered = True
-                upper = border == "counter"
-                bottom = y + 1 + (round((side - 2) * COUNTER_ART_FRACTION) if upper else side - 2)
-                ident, score, margin = (upper_matcher() if upper else matcher()).closest(
-                    image.crop((x + 1, y + 1, x + side - 1, bottom)))
-                normal = score >= (.94 if strict else .91 if upper else .88) and margin >= MIN_MARGIN
-                # Rendered icons can differ from the catalog art after resize or a
-                # counter overlay. Demand stronger separation for these softer matches.
-                distinct = score >= (.88 if upper else .91) and margin >= .18
-                if ident is not None and (normal or distinct) and (ident not in scores or score > scores[ident][0]):
-                    scores[ident] = score, x, side
+        xs = np.arange(expected_x - slack, expected_x + slack + 1)
+        strong = tile_rims(dark, xs, ys, side)
+        candidates = strong
+        if soft_rim is not None:
+            sample = np.arange(3, side - 3, 4)
+            interior = soft_rim[ys[:, None, None, None] + sample[:, None],
+                                xs[None, :, None, None] + sample]
+            candidates = strong | ((interior.mean(axis=(2, 3)) <= .80) & tile_rims(soft_rim, xs, ys, side))
+        for iy, ix in np.argwhere(candidates):
+            x, y = int(xs[ix]), int(ys[iy])
+            border = slot_bottom(pixels, dark, x, y, side) if strong[iy, ix] else None
+            soft = border is None and soft_rim is not None
+            if soft:
+                border = slot_bottom(pixels, soft_rim, x, y, side)
+            if border is None:
+                continue
+            bordered |= not soft
+            upper = border == "counter"
+            template = upper_matcher() if upper else matcher()
+            # A thicker or softened rim changes the art's crop. Require
+            # stronger identification whenever using a less certain rim.
+            for inset in ((1, 2) if soft_rim is not None else (1,)):
+                inner = side - 2 * inset
+                bottom = y + inset + (round(inner * COUNTER_ART_FRACTION) if upper else inner)
+                ident, score, margin = template.closest(image.crop((x + inset, y + inset, x + side - inset, bottom)))
+                if soft or inset > 1:
+                    accepted = score >= .93 and margin >= .14
+                else:
+                    normal = score >= (.94 if strict else .91 if upper else .88) and margin >= MIN_MARGIN
+                    accepted = normal or score >= (.88 if upper else .91) and margin >= .18
+                if ident is not None and accepted:
+                    bordered = True
+                    if ident not in scores or score > scores[ident][0]:
+                        scores[ident] = score, x, side
+                    break
     return bordered, scores
 
 
@@ -273,7 +346,9 @@ def scan_items(image: Image.Image, pixels: np.ndarray, bars: tuple[Bar, ...],
     counts = Counter()
     lowest = 1.0
     unread = 0
-    dark = pixels.max(axis=2) < 69
+    brightness = pixels.max(axis=2)
+    dark = brightness < 69
+    soft_rim = brightness < 102
     for bar in bars:
         scale = bar.width / 64
         left, top = bar.x - round(6 * scale), bar.y + round(10 * scale)
@@ -289,10 +364,12 @@ def scan_items(image: Image.Image, pixels: np.ndarray, bars: tuple[Bar, ...],
         gap = False
         for slot in range(3):
             bordered, scores = read_slot(image, pixels, dark, left, top, sizes, slot, gap or strict)
-            if not bordered:
+            if not scores:
                 # The item strip doesn't always start directly under the health
                 # fill. Still require a framed tile and a strong match nearby.
-                bordered, scores = read_slot(image, pixels, dark, left, top, fallback_sizes, slot, True, slack=5)
+                wider_border, scores = read_slot(image, pixels, dark, left, top, fallback_sizes, slot, True,
+                                                soft_rim=soft_rim)
+                bordered = bordered or wider_border
                 broadened.append(slot + 1)
             if not bordered:
                 gap = True
@@ -333,7 +410,7 @@ class BoardItemReader:
     window: PlanningWindow = field(default_factory=PlanningWindow)
     agreement: ConfirmReadings = field(default_factory=lambda: ConfirmReadings(("board",)))
     previous: tuple[tuple[Bar, ...], float] | None = None
-    layout: Layout | None = None
+    viewport: tuple[float, float, float, float] | None = None
     patch: str | None = None
     last_attempt: dict | None = None
     home_view: bool = field(default=False, init=False)
@@ -344,39 +421,45 @@ class BoardItemReader:
         self.home_view = False
 
     def read(self, frame: Image.Image, layout: Layout, catalog: Catalog | None, stage: str | None, captured: float,
-             *, home_shop: bool, overlay: bool, verify_shop: Callable[[], bool] | None = None) -> BoardReading | None:
-        if layout != self.layout or (catalog and catalog.patch) != self.patch:
+             *, home_shop: bool, overlay: bool, verify_shop: Callable[[Image.Image], bool] | None = None
+             ) -> BoardReading | None:
+        view = viewport_box(layout)
+        if view != self.viewport or (catalog and catalog.patch) != self.patch:
             self.reset()
-            self.layout, self.patch = layout, catalog.patch if catalog else None
+            self.viewport, self.patch = view, catalog.patch if catalog else None
         image = viewport_frame(frame, layout)
         pixels = np.asarray(image, dtype=np.int16)
         width = planning_bar(pixels)
         phase = self.window.observe(stage, width, captured)
-        marker = not overlay and not phase and deployment_marker(image)
-        result = self._scan(image, pixels, catalog, phase or marker, overlay,
-                            lambda: home_shop or (verify_shop is not None and verify_shop()), captured)
-        self.last_attempt.update(timerPx=width, deploymentMarker=marker)
+        blocked = overlay or carousel_round(stage or self.window.stage)
+        marker = not blocked and not phase and not self.window.finished and deployment_marker(image)
+        result = self._scan(image, pixels, catalog, phase or marker, blocked,
+                            lambda: home_shop or (verify_shop is not None and verify_shop(image)), captured)
+        if marker and self.home_view and stage is not None and self.window.closed:
+            self.window.confirm_deployment(width, captured)
+        self.last_attempt.update(timerPx=width, deploymentMarker=marker, planningEnded=self.window.finished)
         return result
 
     def scan_now(self, frame: Image.Image, layout: Layout, catalog: Catalog | None,
-                 verify_shop: Callable[[Image.Image], bool]) -> BoardReading | None:
+                 verify_shop: Callable[[Image.Image], bool], *, overlay: bool = False) -> BoardReading | None:
         """Read one frame without consulting or advancing the automatic planning reader."""
         image = viewport_frame(frame, layout)
         pixels = np.asarray(image, dtype=np.int16)
         marker = deployment_marker(image)
-        result = self._scan(image, pixels, catalog, marker, False, lambda: verify_shop(image), None)
+        result = self._scan(image, pixels, catalog, marker, overlay, lambda: verify_shop(image), None)
         self.last_attempt.update(deploymentMarker=marker, scanRequested=True)
         return result
 
     def _scan(self, image: Image.Image, pixels: np.ndarray, catalog: Catalog | None, planning: bool,
               overlay: bool, shop_visible: Callable[[], bool], captured: float | None) -> BoardReading | None:
         one_shot = captured is None
+        rail_diagnostics = Counter()
         self.home_view = False
         reason = "No visible deployment marker" if one_shot else "planning countdown unconfirmed"
         if (one_shot or planning) and return_home(pixels):
             reason = "Return Home control visible"
         elif planning and not overlay:
-            bars = health_bars(pixels)
+            bars = health_bars(pixels, rail_diagnostics)
             own = tuple(b for b in bars if not b.enemy and BOARD_Y[0] <= b.y < BOARD_Y[1])
             if any(b.enemy for b in bars) or any(b.y < BOARD_Y[0] or BOARD_Y[1] <= b.y < 649 for b in bars):
                 reason = "foreign or ambiguous health bars"
@@ -385,16 +468,16 @@ class BoardItemReader:
             elif not shop_visible():
                 reason = "home shop unconfirmed or overlay visible"
             else:
+                self.home_view = True
                 previous = self.previous
                 if captured is not None:
                     self.previous = own, captured
                     if previous is not None and (not 0 < captured - previous[1] < FRESH_SECONDS
-                            or len(own) != len(previous[0])
-                            or any(abs(a.x - b.x) > 3 or abs(a.y - b.y) > 3 for a, b in zip(own, previous[0]))):
+                            or not same_board(own, previous[0])):
                         self.agreement.reset()
-                        self.last_attempt = {"reason": "board changed between frames"}
+                        self.last_attempt = {"reason": "board changed between frames", "bars": len(own),
+                                             "previousBars": len(previous[0]), "railDiagnostics": dict(rail_diagnostics)}
                         return None
-                self.home_view = True
                 if catalog is None:
                     self.last_attempt = {"reason": "item catalog unavailable"}
                     return None
@@ -402,7 +485,8 @@ class BoardItemReader:
                                     if item.kind not in ("consumables", "charms"))
                 rows = []
                 counts, confidence, unread = scan_items(image, pixels, own, allowed, rows, strict=one_shot)
-                self.last_attempt = {"bars": len(own), "rows": rows, "counts": dict(counts), "unread": unread}
+                self.last_attempt = {"bars": len(own), "rows": rows, "counts": dict(counts), "unread": unread,
+                                     "railDiagnostics": dict(rail_diagnostics)}
                 if one_shot:
                     self.last_attempt["reason"] = "confirmed" if counts else "equipped items unread"
                     return BoardReading(catalog.patch, counts, confidence, unread) if counts else None
@@ -418,4 +502,6 @@ class BoardItemReader:
         if not one_shot:
             self.reset()
         self.last_attempt = {"reason": reason}
+        if rail_diagnostics:
+            self.last_attempt["railDiagnostics"] = dict(rail_diagnostics)
         return None

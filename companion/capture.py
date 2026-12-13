@@ -264,15 +264,19 @@ class CaptureWorker:
             named_shop = bool(local_hud and shop and any(slot.champion for slot in shop.slots))
             shop_evidence = "Confirmed shop slot" if named_shop else None
 
-            def verify_shop() -> bool:
+            def verify_shop(arena: Image.Image | None = None) -> bool:
                 nonlocal shop_evidence
-                if shop_evidence is None and observation.level_anchor is not None and reader.buy_xp_visible(image, observation):
+                if shop_evidence is not None:
+                    return True
+                if local_hud and observation.level_anchor is not None and reader.buy_xp_visible(image, observation):
                     shop_evidence = "Buy XP label on the local shop"
+                elif arena is not None and isinstance(reader, HudReader) and reader.item_scan_shop_visible(arena):
+                    shop_evidence = "Shop controls visible in the arena frame"
                 return shop_evidence is not None
 
             board = self.board_reader.read(image, observation.layout, catalog, observation.visible_stage, timestamp,
                                            home_shop=named_shop, overlay=chooser_open or carousel is not None,
-                                           verify_shop=verify_shop if local_hud and observation.level_anchor is not None else None)
+                                           verify_shop=verify_shop)
             if (not self.board_reader.home_view and self.item_reader and catalog is not None and local_hud
                     and observation.visible_stage in ("1-1", *PVE_OPENER) and not chooser_open and carousel is None):
                 # The empty tray at 1-1 predates the first planning transition.
@@ -326,7 +330,8 @@ class CaptureWorker:
         # Use independent readers so a click cannot advance the timer, alter
         # automatic frame agreement, or inherit an earlier home-view decision.
         board_reader, bench_reader = BoardItemReader(), ItemBenchReader()
-        board = board_reader.scan_now(image, layout, catalog, reader.item_scan_shop_visible)
+        overlay = reroll_button_row(image, layout) is not None
+        board = board_reader.scan_now(image, layout, catalog, reader.item_scan_shop_visible, overlay=overlay)
         bench = bench_reader.read(image, layout, catalog, timestamp, True, one_shot=True) if board_reader.home_view else None
         reason = board_reader.last_attempt["reason"]
         message = SCAN_MESSAGES.get(reason, "No readable icons on your units or tray.")
