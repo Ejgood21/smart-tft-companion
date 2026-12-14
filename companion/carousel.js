@@ -2494,6 +2494,7 @@ const AcademyUI=(() => {
     importGame.querySelector('#team-code-error').textContent = feedback.textContent;
   });
   document.addEventListener('paste',e=>{
+    if(document.getElementById('seraphine-reminder')?.open)return;
     const text=e.clipboardData?.getData('text/plain')?.trim()||'';
     // Intercept team codes only. Ordinary text/backup JSON pastes keep their
     // normal behavior, including inside search fields and textareas.
@@ -2804,7 +2805,7 @@ const AcademyUI=(() => {
 /* Native dialog backdrops belong to the dialog element. Only a press AND
    release outside its rectangle dismisses it; clicks in padding stay open. */
 const DialogDismiss = {
-  outside(dialog,event){const r=dialog.getBoundingClientRect();return Number.isFinite(event.clientX)&&Number.isFinite(event.clientY)&&(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom);}
+  outside(dialog,event){if(dialog.getAttribute('closedby')==='none')return false;const r=dialog.getBoundingClientRect();return Number.isFinite(event.clientX)&&Number.isFinite(event.clientY)&&(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom);}
 };
 (() => {
   let pressed=null;
