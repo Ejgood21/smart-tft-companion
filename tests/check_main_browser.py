@@ -31,6 +31,7 @@ HERO = "DA_Renekton19_HeroAugment"
 VEST = "DA_Component_ChainVest"
 CLOAK = "DA_Component_NegatronCloak"
 STONEPLATE = "DA_GargoyleStoneplate"
+SERAPHINE = "DA_Seraphine19_Indie"
 
 
 def check_set19_openers(browser):
@@ -133,6 +134,118 @@ def check_set19_openers(browser):
             expect(hyperpop).to_be_visible()
             expect(tempo).to_be_visible()
             print("Set 19 opener disclosure passed live-patch, route validation, econ, and Nasus checks")
+        finally:
+            page.close()
+            server.shutdown()
+            worker.join()
+
+
+def check_seraphine_reminder(browser):
+    data = b_patch_source()
+    fast, reroll = data["/api/tierlist/comps"]["guides"]
+    unit = {"apiName": SERAPHINE, "items": []}
+    fast["finalComp"].append({"boardIndex": 3, **unit})
+    reroll.update(earlyComp=[unit], levelUpUnits=[unit], altBuilds=[unit])
+    data["/api/assets/champions"]["champions"].append({
+        "apiName": SERAPHINE, "name": "Seraphine", "hexIndex": "24", "cost": 1, "traits": ["K/DA"], "set": 19,
+    })
+    catalog = load_catalog(lambda host, path, **query: data[path])
+    source = LiveCatalog(lambda: catalog)
+    source.refresh()
+    feed = Feed(source)
+    feed.set_capture("fixture")
+    seraphine_comp, other_comp = fast["title"], reroll["title"]
+    code = PARITY["codes"]["fast02"].replace("022000", "022024", 1).replace("TFTSet18", "TFTSet19")
+    other_code = PARITY["codes"]["loop01"].replace("TFTSet18", "TFTSet19")
+    paste = """code => {
+      const data = new DataTransfer();
+      data.setData('text/plain', code);
+      document.body.dispatchEvent(new ClipboardEvent('paste', {clipboardData: data, bubbles: true, cancelable: true}));
+    }"""
+    with make_server(feed, port=0) as server:
+        worker = Thread(target=server.serve_forever)
+        worker.start()
+        page = browser.new_page(viewport={"width": 1360, "height": 900})
+        origin = f"http://127.0.0.1:{server.server_port}"
+        try:
+            page.route("**/meta/**", lambda route: route.fulfill(status=503))
+            page.goto(origin)
+            title = page.locator("#app-title")
+            dialog = page.locator("#seraphine-reminder")
+            confirm = dialog.get_by_role("button", name="Got it — rolling 4×", exact=True)
+            detected = page.locator("#academy-comp-suggestion")
+            gold = 20
+
+            def publish(stage, overlay=False):
+                nonlocal gold
+                gold += 1
+                comp = next(comp for comp in catalog.comps if comp.id == fast["id"])
+                readings = {"gold": Reading(gold, .98), "hp": Reading(), "level": Reading(), "stage": Reading(stage, .98)}
+                bench = BenchReading(catalog.patch, ((ROD, 2),), .98, 0)
+                for _ in range(2 if overlay else 1):
+                    feed.update(readings, perf_counter(), bench=bench, academy_pin=(catalog, comp) if overlay else None)
+                expect(page.locator("#hud-gold")).to_have_text(str(gold))
+
+            def choose(name):
+                if not page.locator("#comp-finder").is_visible():
+                    page.get_by_role("button", name="Explore builds", exact=True).click()
+                page.get_by_role("button", name=f"Choose {name}", exact=True).click(timeout=8000)
+                expect(title).to_have_text(f"Goal: {name}")
+
+            publish("1-4", overlay=True)
+            expect(detected).to_have_text(f"Detected: {seraphine_comp}")
+            expect(title).to_have_text("Choose a goal comp")
+            expect(dialog).to_be_hidden()
+
+            choose(other_comp)
+            expect(dialog).to_be_hidden()
+            choose(seraphine_comp)
+            expect(page.locator("#seraphine-reminder:modal")).to_be_visible()
+            expect(dialog.get_by_role("heading", name="ROLL 4 TIMES FOR SERAPHINE", exact=True)).to_be_visible()
+            expect(dialog.get_by_text("before first carousel", exact=True)).to_be_visible()
+            assert dialog.bounding_box() == {"x": 0, "y": 0, **page.viewport_size}
+            expect(confirm).to_be_focused()
+            page.keyboard.press("Escape")
+            page.mouse.click(5, 5)
+            page.evaluate(paste, other_code)
+            expect(title).to_have_text(f"Goal: {seraphine_comp}")
+            expect(dialog).to_be_visible()
+            confirm.click()
+            expect(dialog).to_be_hidden()
+            publish("2-3")
+            expect(dialog).to_be_hidden()
+
+            choose(other_comp)
+            publish("2-4")
+            choose(seraphine_comp)
+            expect(dialog).to_be_visible()
+            confirm.click()
+            for stage in ("2-5", "3-1"):
+                choose(other_comp)
+                publish(stage)
+                choose(seraphine_comp)
+                expect(dialog).to_be_hidden()
+
+            publish(None)
+            choose(other_comp)
+            page.evaluate(paste, code)
+            expect(title).to_have_text(f"Goal: {seraphine_comp}")
+            expect(dialog).to_be_visible()
+
+            reset = page.request.post(f"{origin}/new-game", headers={"Origin": origin})
+            assert reset.ok
+            expect(dialog).to_be_hidden()
+            expect(title).to_have_text("Choose a goal comp")
+            page.emulate_media(reduced_motion="reduce")
+            publish("2-3", overlay=True)
+            expect(detected).to_be_visible()
+            expect(dialog).to_be_hidden()
+            detected.click()
+            expect(dialog).to_be_visible()
+            expect(dialog).to_have_css("animation-duration", "4s")
+            page.keyboard.press("Enter")
+            expect(dialog).to_be_hidden()
+            print("Seraphine reminder passed selection, dismissal, reset, and stage checks")
         finally:
             page.close()
             server.shutdown()
@@ -961,6 +1074,7 @@ def main():
             assert not errors, errors
             print("Goal-scoped decisions, item holder cards, and explicit emblem pivot passed")
             check_set19_openers(browser)
+            check_seraphine_reminder(browser)
         finally:
             stop.set()
             frames.join()

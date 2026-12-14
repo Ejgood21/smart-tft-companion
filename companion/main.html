@@ -15,6 +15,13 @@
 </head>
 <body>
   <div id="app"></div>
+  <dialog id="seraphine-reminder" closedby="none" aria-labelledby="seraphine-reminder-title" aria-describedby="seraphine-reminder-timing">
+    <div>
+      <h2 id="seraphine-reminder-title">ROLL 4 TIMES FOR SERAPHINE</h2>
+      <p id="seraphine-reminder-timing">before first carousel</p>
+      <button type="button" id="confirm-seraphine-reminder" autofocus>Got it — rolling 4×</button>
+    </div>
+  </dialog>
   <dialog id="augment-popup" aria-labelledby="capture-augment-title">
     <div class="modal-heading"><h2 id="capture-augment-title">Augment choices</h2><button type="button" id="close-captured-augments" aria-label="Close captured augment choices">×</button></div>
     <p id="captured-augment-verdict" role="status"></p>

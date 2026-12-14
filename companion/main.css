@@ -267,3 +267,49 @@
 @media (max-width: 540px) {
   #meta-reference :is(.reference-table-heading,.reference-build) { grid-template-columns: minmax(65px, 1fr) max-content 42px 49px; }
 }
+#seraphine-reminder {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: clamp(16px, 4vw, 64px);
+  border: 0;
+  border-radius: 0;
+  color: #fff;
+  background: #990017;
+  text-align: center;
+  animation: seraphine-pulse 1.5s ease-in-out infinite alternate;
+}
+#seraphine-reminder[open] { display: grid; align-items: safe center; justify-items: center; }
+#seraphine-reminder h2 {
+  max-width: 16ch;
+  margin: 0 auto;
+  font-size: clamp(2rem, 9vw, 8rem);
+  line-height: 1.05;
+  font-weight: 900;
+  letter-spacing: 0;
+}
+#seraphine-reminder p {
+  margin: .5em 0 1em;
+  font-size: clamp(1.25rem, 4vw, 3rem);
+}
+#confirm-seraphine-reminder {
+  padding: .6em 1.25em;
+  border: 2px solid #fff;
+  color: #67000e;
+  background: #fff;
+  font-size: clamp(1.25rem, 3vw, 2.25rem);
+  font-weight: 800;
+}
+#confirm-seraphine-reminder:hover { background: #ffe5e8; }
+#confirm-seraphine-reminder:focus-visible { outline: 3px solid #fff; outline-offset: 5px; }
+@keyframes seraphine-pulse {
+  from { background-color: #790014; }
+  to { background-color: #b90022; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #seraphine-reminder { animation-duration: 4s; }
+}

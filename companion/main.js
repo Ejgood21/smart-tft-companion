@@ -78,6 +78,13 @@ window.smartTftCarousel = (() => {
 
   function attach(view) {
     const { Academy, DATA, byId, componentOrder, CompFinder, DecisionPlanner, AugmentAdvisor, Tracker, LootTracker, esc } = view;
+    const seraphineReminder = el("seraphine-reminder");
+    seraphineReminder.addEventListener("cancel", event => event.preventDefault());
+    el("confirm-seraphine-reminder").addEventListener("click", () => {
+      seraphineReminder.close();
+      lastDecisionKey = undefined;
+    });
+
     const hud = document.createElement("div");
     hud.className = "hud-badges";
     hud.setAttribute("aria-label", "Game HUD");
@@ -353,6 +360,7 @@ window.smartTftCarousel = (() => {
         } catch {
           return false;
         }
+        remindForSeraphine(state);
       } else if (state.goalSource !== "manual" || pin.source === "manual") {
         delete state.activeComp;
         state.queue = state.queue.filter(row => row.done);
@@ -363,6 +371,28 @@ window.smartTftCarousel = (() => {
       state.goalSource = pin.source;
       view.save();
       return true;
+    }
+
+    function remindForSeraphine(state) {
+      const selected = state.activeComp;
+      if (!selected) return;
+      const stage = /^([1-9]\d*)-([1-9]\d*)$/.exec(lastSnapshot?.inputs.hud.stage ?? "");
+      const phase = Number(stage?.[1]);
+      const round = Number(stage?.[2]);
+      if (phase > 2 || (phase === 2 && round > 4)) return;
+      const guide = Academy.currentGuide(state) ?? Academy.guide(state);
+      const containsSeraphine = guide?.finalComp?.some(({apiName}) => {
+        if (/^(?:DA|TFT)(?:_?\d+)?_Seraphine(?:\d+)?(?:_|$)/i.test(apiName)) return true;
+        const name = Academy.snapshot.champions.find(unit => unit.apiName === apiName)?.name;
+        return name?.trim().toLowerCase() === "seraphine";
+      });
+      if (!containsSeraphine) return;
+      // Team-code import finishes closing its dialogs before the reminder opens.
+      queueMicrotask(() => {
+        if (!resetting && view.getState().activeComp === selected && !seraphineReminder.open) {
+          seraphineReminder.showModal();
+        }
+      });
     }
 
     function mergeBank() {
@@ -649,6 +679,7 @@ window.smartTftCarousel = (() => {
             after === before && after.activeComp !== previousPin)) {
           after.goalSource = "manual";
           selectPin("manual");
+          remindForSeraphine(after);
         }
         if (!after.enteredComponents && after !== before && !after.queue.length && !Object.keys(after.owned).length) {
           captured = {};
@@ -722,6 +753,7 @@ window.smartTftCarousel = (() => {
           if (state.activeComp?.id !== previous) {
             state.goalSource = "manual";
             selectPin("manual");
+            remindForSeraphine(state);
           }
           draw();
           view.save();
@@ -807,7 +839,7 @@ window.smartTftCarousel = (() => {
           ${reason ? `<p>${esc(reason)}</p>` : ""}
           </article>`;
       }).join(""));
-      if (!augmentDialog.open) augmentDialog.showModal();
+      if (!augmentDialog.open && !seraphineReminder.open) augmentDialog.showModal();
     }
 
     const augmentDialog = el("augment-popup");
