@@ -57,3 +57,22 @@ def b_patch_source():
                  "buildNames": "DA_RabadonsDeathcap|DA_JeweledGauntlet|DA_SpearOfShojin"}],
     )
     return source
+
+
+def patch_day_source():
+    source = b_patch_source()
+    source["/tierlist/comps/__data.json"] = {"nodes": [{"data": [{"patch": 1}, "19.1c"]}]}
+    guide_data = source["/api/tierlist/comps"]
+    guide_data["lastUpdated"] = "2026-12-15T21:30:00Z"
+    resolved = {"patch": "19.2", "b_patch_version": ""}
+    updated = 1797384210640
+    source["/tft-stat-api/unit_detail_overall"].update(updated=updated, resolved_patch=resolved, games=[
+        {"day": 1, "count": 2128, "patch": ["19.1", "c"]},
+        {"day": 1, "count": 1040, "patch": ["19.2", ""]},
+        {"day": 2, "count": 10000, "patch": ["19.1", "c"]},
+        {"day": 2, "count": 4000, "patch": ["19.2", ""]},
+        {"day": 4, "count": 10000, "patch": ["19.0", ""]},
+    ])
+    source["/tft-stat-api/unit_detail_items"].update(
+        updated=updated, resolved_patch=resolved, build_games=[{"patch": "19.2", "b_patch_version": ""}])
+    return source

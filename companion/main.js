@@ -17,28 +17,35 @@ window.smartTftCarousel = (() => {
   async function catalog(signal) {
     if (!pendingCatalog) pendingCatalog = fetch("/catalog", { signal: signal ?? AbortSignal.timeout(3000) }).then(async response => {
       const data = response.ok ? await response.json() : null;
-      return data ? { data, revision: response.headers.get("ETag")?.replaceAll('"', "") } : null;
+      if (!response.ok) return null;
+      return { data, revision: response.headers.get("ETag")?.replaceAll('"', ""),
+        status: response.headers.get("X-Catalog-Status") ?? (data ? "live" : "unavailable"),
+        fetchedAt: response.headers.get("X-Catalog-Fetched-At") };
     }).catch(() => null).finally(() => { pendingCatalog = null; });
     return pendingCatalog;
   }
 
   function useCatalog(Academy, current) {
-    if (!Academy.live || (current.revision && revision !== current.revision)) {
-      Academy.useSnapshot(Academy.cleanSnapshot(current.data));
-      revision = current.revision;
-      Academy.revision++;
+    const {data, status, fetchedAt} = current;
+    const changed = revision !== current.revision || Academy.status !== status || Academy.fetchedAt !== fetchedAt;
+    if (data && (revision !== current.revision || !Academy.isCurrent())) {
+      Academy.useSnapshot(Academy.cleanSnapshot(data));
+    } else if (!data && Academy.isCurrent()) {
+      Academy.useBundled();
     }
-    Academy.live = true;
+    revision = current.revision;
+    Academy.status = status;
+    Academy.live = status === "live";
+    Academy.fetchedAt = fetchedAt;
+    if (changed) Academy.revision++;
+    return changed;
   }
 
   async function refreshCatalog(Academy, { set, signal } = {}) {
     const current = await catalog(signal);
-    if (!current || (set && set !== current.data.set)) {
-      if (!current) Academy.live = false;
-      return { updated: false };
-    }
-    useCatalog(Academy, current);
-    return { updated: true };
+    if (!current) return { updated: false };
+    const changed = useCatalog(Academy, current);
+    return { changed, updated: Boolean(current.data && (!set || set === current.data.set)) };
   }
 
   function fetchMeta(url, options) {
@@ -324,7 +331,7 @@ window.smartTftCarousel = (() => {
     };
 
     async function syncPlan() {
-      if (resetting || posting || match === undefined || !Academy.live) return;
+      if (resetting || posting || match === undefined || !Academy.isCurrent()) return;
       const plan = makePlan();
       const body = JSON.stringify(plan);
       if (body === savedPlan) return;
@@ -426,7 +433,7 @@ window.smartTftCarousel = (() => {
     }
 
     function drawDetectedComp() {
-      const detected = Academy.live && lastSnapshot?.academyOverlay;
+      const detected = Academy.isCurrent() && lastSnapshot?.academyOverlay;
       const guide = detected && Academy.snapshot.guides.find(row => row.id === detected.id);
       detectedComp.hidden = !guide || view.getState().activeComp?.id === guide.id;
       detectedComp.dataset.chooseComp = guide?.id ?? "";
@@ -659,7 +666,7 @@ window.smartTftCarousel = (() => {
       prepareItemAdvice(state);
       renderItemAdvice();
       if (lastSnapshot?.augment.popup?.open) {
-        renderAugments(lastSnapshot, Academy.live && lastSnapshot.augment.dataStatus === "live", state);
+        renderAugments(lastSnapshot, usableCatalog(lastSnapshot), state);
       }
       lastDecisionKey = undefined;
       void syncPlan();
@@ -735,8 +742,6 @@ window.smartTftCarousel = (() => {
         const response = await fetch("/new-game", {method: "POST", signal: AbortSignal.timeout(3500)});
         if (!response.ok) throw new Error("Reset failed");
         match = (await response.json()).match;
-        Academy.live = false;
-        revision = undefined;
         clearLocalGame();
       } catch {
         show("toast", "Couldn’t start a new game. Try again.");
@@ -872,9 +877,13 @@ window.smartTftCarousel = (() => {
       }).join(""));
     }
 
+    function usableCatalog(data) {
+      return Academy.isCurrent() && Academy.status === data.augment.dataStatus && data.inputs.catalogRevision === revision;
+    }
+
     function renderDecisions(data) {
       const state = view.getState();
-      const current = Academy.live && data.augment.dataStatus === "live";
+      const current = usableCatalog(data);
       const payload = [current, state.activeComp?.id, data.game, data.fields.stage.fresh, data.inputs.hud, data.augment.popup,
         data.shop.slots, data.inputs.shop, data.compRecommendation.tempo, data.itemBench.fresh];
       const key = JSON.stringify(payload);
@@ -954,7 +963,7 @@ window.smartTftCarousel = (() => {
 
     function renderCarousel(data, fresh) {
       const carousel = data.carousel;
-      const active = fresh && Academy.live && carousel.fresh;
+      const active = fresh && usableCatalog(data) && carousel.fresh;
       if (active) {
         if (positionStage !== carousel.stage) resetRing();
         positionStage = carousel.stage;
@@ -1030,11 +1039,11 @@ window.smartTftCarousel = (() => {
           clearLocalGame();
           redraw = true;
         }
-        if (next.inputs.catalogRevision && (!Academy.live || next.inputs.catalogRevision !== revision)) {
-          redraw = (await refreshCatalog(Academy)).updated || redraw;
-        } else if (Academy.live && next.augment.dataStatus === "unavailable") {
-          Academy.live = false;
-          redraw = true;
+        const status = next.augment.dataStatus;
+        if (next.inputs.catalogRevision && (Academy.status !== status || next.inputs.catalogRevision !== revision)) {
+          redraw = (await refreshCatalog(Academy)).changed || redraw;
+        } else if (!next.inputs.catalogRevision && status !== Academy.status) {
+          redraw = useCatalog(Academy, {data: null, status, fetchedAt: null}) || redraw;
         }
         if (match !== next.match) savedPlan = "";
         match = next.match;
@@ -1072,7 +1081,7 @@ window.smartTftCarousel = (() => {
           DecisionPlanner.carouselRevision = (DecisionPlanner.carouselRevision ?? 0) + 1;
         }
         redraw = applyReadings(next) || redraw;
-        if (next.pin && Academy.live && next.inputs.catalogRevision === revision && (lock || !pendingSelection && version === pinVersion)) {
+        if (next.pin && usableCatalog(next) && (lock || !pendingSelection && version === pinVersion)) {
           if (lock && pendingSelection) selectPin(null);
           redraw = applyPin(next.pin) || redraw;
         }

@@ -1,12 +1,15 @@
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import perf_counter
 import unittest
+from unittest.mock import patch
 
-from carousel_fixture import b_patch_source
+from carousel_fixture import b_patch_source, patch_day_source
 from companion.augment_capture import OfferReading
 from companion.carousel_advice import Candidate, CarouselReading
 from companion.item_bench import BenchReading
-from companion.live_data import LiveCatalog, load_catalog
+from companion.live_data import CACHE_SCHEMA, LiveCatalog, catalog_from_snapshot, load_catalog
 from companion.service import Feed
 from companion.shop import ShopReading, ShopSlot
 from companion.state import Reading
@@ -101,3 +104,97 @@ class LivePatchTests(unittest.TestCase):
             self.load()
         self.source[GUIDES]["lastUpdated"] = "2026-12-03T15:00:00Z"
         self.assertEqual(self.load().patch, "19.1b")
+
+
+    def test_patch_day_uses_explicit_meta_resolution_and_keeps_both_labels(self):
+        self.source = patch_day_source()
+        catalog = self.load()
+        snapshot = json.loads(catalog.carousel_snapshot)
+        self.assertEqual((snapshot["set"], snapshot["patch"], snapshot["academyPatch"]), (19, "19.2", "19.1c"))
+        self.source[ITEMS].update(build_games=[], builds=[])
+        self.assertEqual(self.load().patch, "19.2")
+        # First minutes of a patch can have only old games in the overall window.
+        games = self.source[OVERALL]["games"]
+        games[:] = [row for row in games if row["patch"][0] != "19.2"]
+        self.assertEqual(self.load().patch, "19.2")
+        self.source[ITEMS]["resolved_patch"] = {"patch": "19.1", "b_patch_version": "c"}
+        with self.assertRaisesRegex(ValueError, "patches differ"):
+            self.load()
+
+    def test_patch_day_rejects_an_older_patch_gap_and_provably_stale_guides(self):
+        self.source = patch_day_source()
+        page = self.source["/tierlist/comps/__data.json"]["nodes"][0]["data"]
+        page[1] = "19.0"
+        with self.assertRaisesRegex(ValueError, "patches differ"):
+            self.load()
+        page[1] = "19.1c"
+        self.source[GUIDES]["lastUpdated"] = "2026-12-01T15:00:00Z"
+        with self.assertRaisesRegex(ValueError, "guides are stale"):
+            self.load()
+
+    def test_saved_catalog_survives_restart_and_updates_only_when_data_changes(self):
+        self.source = patch_day_source()
+        tier = ("2-1", 2, "level", "S")
+        self.source["/api/tierlist/augments"] = {"augments_tierlists": [
+            {"set": 19, "stage": tier[0], "augmenttier": tier[1], "tier": {tier[-1]: [tier[2]]}}
+        ]}
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "cache/catalog.json"
+            cache = LiveCatalog(self.load, cache_path=path)
+            cache.refresh()
+            original, status = cache.read()
+            self.assertEqual(status, "live")
+            stored = json.loads(path.read_bytes())
+            self.assertEqual(stored["schemaVersion"], CACHE_SCHEMA)
+            self.assertEqual(stored["augmentTiers"], [list(tier)])
+            with patch("companion.live_data.save_catalog") as save:
+                cache.refresh()
+                save.assert_not_called()
+
+            restarted = LiveCatalog(self.load, cache_path=path)
+            catalog, status = restarted.read()
+            self.assertEqual(status, "saved")
+            self.assertEqual(catalog.fetched_at, stored["fetchedAt"])
+            self.assertEqual(catalog.carousel_snapshot, original.carousel_snapshot)
+            self.assertEqual(catalog.augment_tiers, original.augment_tiers)
+            self.assertEqual(catalog.comps, original.comps)
+
+            self.source[GUIDES]["guides"][0]["title"] = "Updated guide"
+            with patch.object(Path, "replace", side_effect=OSError("Permission denied")):
+                restarted.refresh()
+            self.assertEqual(restarted.read()[1], "live")
+            self.assertEqual(json.loads(path.read_bytes()), stored)
+            self.assertEqual(list(path.parent.iterdir()), [path])
+
+            restarted.refresh()
+            self.assertNotEqual(json.loads(path.read_bytes()), stored)
+            self.source[ITEMS]["tft_set"] = "TFTSet18"
+            restarted.refresh()
+            catalog, status = restarted.read()
+            self.assertEqual(status, "saved")
+            self.assertEqual(catalog.comps[0].name, "Updated guide")
+
+    def test_no_corrupt_old_schema_or_older_set_cache_is_served(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "catalog.json"
+
+            def offline():
+                raise OSError("Offline")
+
+            def check():
+                loader = LiveCatalog(offline, cache_path=path)
+                loader.refresh()
+                self.assertEqual(loader.read(), (None, "unavailable"))
+
+            check()
+            loader = LiveCatalog(self.load, cache_path=path)
+            loader.refresh()
+            stored = json.loads(path.read_bytes())
+            older = {**stored["snapshot"], "set": 17, "patch": "17.1"}
+            for key in ("guides", "augments", "items", "champions"):
+                older[key] = [{**row, "set": 17} for row in older[key]]
+            self.assertEqual(catalog_from_snapshot(older, ()).game_set, 17)
+            for invalid in (b"{", json.dumps({**stored, "schemaVersion": 0}).encode(),
+                            json.dumps({**stored, "snapshot": older}).encode()):
+                path.write_bytes(invalid)
+                check()
