@@ -11,11 +11,10 @@ from pathlib import Path
 
 from PIL import Image, ImageStat
 
-from .equipped_inventory import craft_count
+from .equipped_inventory import ITEM_AGREEMENT_SECONDS, craft_count
 from .hud import REFERENCE_SIZE, Layout, edge_viewports
 from .live_data import Catalog, Comp, Item
 from .observation_labels import labels
-from .state import ConfirmReadings, Reading
 
 ICON_FILE = Path(__file__).with_name("item_icons.json")
 STRIP_WIDTH = 140
@@ -35,6 +34,7 @@ class BenchReading:
     counts: tuple[tuple[str, int], ...]
     confidence: float
     unread: int
+    cleared: tuple[tuple[str, int], ...] = ()
 
 
 @lru_cache
@@ -141,7 +141,7 @@ class Grid:
 
 
 def find_grid(stripe: Image.Image, scale_hint: float, previous: Grid | None,
-              attempt: dict | None = None) -> tuple[Grid | None, list[SlotOrigin]]:
+              attempt: dict | None = None, *, search: bool = True) -> tuple[Grid | None, list[SlotOrigin]]:
     pixels = stripe.load()
     if previous is not None:
         rows = previous.column(pixels, 0)
@@ -149,6 +149,8 @@ def find_grid(stripe: Image.Image, scale_hint: float, previous: Grid | None,
             if attempt is not None:
                 attempt.update(grid=[previous.left, previous.top], scale=previous.scale, rims=sum(bool(s) for _, _, s in rows))
             return previous, rows
+    if not search:
+        return None, []
 
     best = None
     best_rows = []
@@ -179,67 +181,65 @@ def find_grid(stripe: Image.Image, scale_hint: float, previous: Grid | None,
 
 
 def read_inventory(frame: Image.Image, layout: Layout, previous: Grid | None, known: frozenset[str], use_current_art: bool,
-                   attempt: dict | None = None):
+                   attempt: dict | None = None, *, search: bool = True):
     stripe = frame.resize((STRIP_WIDTH, REFERENCE_SIZE[1]), Image.Resampling.BILINEAR, box=bench_region(layout.viewport))
-    grid, slots = find_grid(stripe, layout.scale, previous, attempt)
+    grid, slots = find_grid(stripe, layout.scale, previous, attempt, search=search)
     if grid is None:
         return None
     second = grid.column(stripe.load(), 1)
     # Trait badges next to the collapsed tray do not have a repeated square rim.
     open_column = sum(bool(score) for _, _, score in second) >= 5
     slots += second if open_column else []
-    counts = Counter()
-    lowest = 1.0
-    unread = recovered = 0
+    observed = []
+    recovered = 0
     pad = round(5 * grid.scale)
     pixels = stripe.load()
     for x, y, rim in slots:
         artwork = stripe.crop((x + pad, y + pad, x + grid.size - pad, y + grid.size - pad))
         r, g, b = pixels[x + grid.size // 2, y + round(grid.size * .05)]
         if max(ImageStat.Stat(artwork).mean) < 19 and not (r > b + 13 and g > b + 7):
-            unread += int(rim == 0)
+            observed.append(("", 1.0) if rim else (None, 0.0))
             continue
         ident, score = tray_item(artwork, known, use_current_art)
         if ident in known and (rim or score >= .95):
-            counts[ident] += 1
-            lowest = min(lowest, score)
+            observed.append((ident, score))
             recovered += int(rim == 0)
         else:
-            unread += 1
+            observed.append((None, 0.0))
     if attempt is not None:
         attempt["recoveredRims"] = recovered
-    return grid, tuple(sorted(counts.items())), lowest, unread, len(slots)
+    return grid, observed
 
 
 class ItemBenchReader:
     def __init__(self) -> None:
-        self.agreement = ConfirmReadings(("bench",))
         self._grid: Grid | None = None
         self._grid_viewport = None
-        self._viewport = None
         self._catalog_key = None
+        self._pending: tuple[list[tuple[str | None, float]], float] | None = None
+        self._confirmed: dict[int, str] = {}
         self.last_attempt: dict | None = None
 
     def reset(self) -> None:
-        self.agreement.reset()
+        self._pending = None
 
     def read(self, frame: Image.Image, layout: Layout, catalog: Catalog | None, captured: float,
-             own_view: bool, *, one_shot: bool = False) -> BenchReading | None:
+             *, one_shot: bool = False, known_grid_only: bool = False) -> BenchReading | None:
         self.last_attempt = None
         patch = catalog.patch if catalog else None
         known = frozenset(item.id for item in catalog.items if item.kind not in ("consumables", "charms")) if catalog else frozenset(labels()[0])
         key = (patch, known)
-        if self._catalog_key != key or self._viewport != layout.viewport:
+        if self._catalog_key != key:
             self.reset()
-            self._grid = None
-            self._grid_viewport = None
-            self._catalog_key, self._viewport = key, layout.viewport
-        if not own_view:
-            self.reset()
-            self.last_attempt = {"visible": False, "attempted": False, "reason": "Home planning view was not confirmed"}
-            return None
+            self._confirmed.clear()
+            self._grid, self._grid_viewport = None, None
+            self._catalog_key = key
 
         viewports = edge_viewports(frame, layout)
+        if known_grid_only:
+            if self._grid is None or self._grid_viewport not in viewports:
+                return None
+            viewports = (self._grid_viewport,)
         if self._grid_viewport in viewports:
             viewports = (self._grid_viewport, *(vp for vp in viewports if vp != self._grid_viewport))
         regions, scans = [], []
@@ -248,31 +248,48 @@ class ItemBenchReader:
             attempt = {"region": regions[-1], "scaleHint": layout.scale}
             scans.append(attempt)
             previous = self._grid if self._grid_viewport == viewport else None
-            inventory = read_inventory(frame, Layout(layout.name, viewport, layout.scale), previous, known, catalog is not None, attempt)
+            inventory = read_inventory(frame, Layout(layout.name, viewport, layout.scale), previous, known,
+                                       catalog is not None, attempt, search=not known_grid_only)
             if inventory is not None:
-                if self._grid_viewport is not None and self._grid_viewport != viewport:
-                    self.reset()
-                self._grid_viewport = viewport
                 break
         if inventory is None:
             self.reset()
             self.last_attempt = {"visible": False, "attempted": True, "regions": regions, "scans": scans, "reason": "No repeated slot grid"}
             return None
-        grid, counts, score, unread, total = inventory
-        self._grid = grid
-        self.last_attempt = {"visible": True, "attempted": True, "regions": regions, "scans": scans, "scale": grid.scale, "slots": total, "unread": unread,
-                             "candidates": dict(counts), "confidence": round(score if counts else 0, 3)}
-        if one_shot:
-            accepted = bool(counts) and score >= .90
-            self.last_attempt["agreement"] = "Confirmed on request" if accepted else "No clear items on the tray"
-            return BenchReading(patch, counts, score, unread) if accepted else None
-        if unread and not counts:
+
+        grid, slots = inventory
+        if previous != grid:
             self.reset()
-            self.last_attempt["agreement"] = "No readable items in a partial tray"
+            self._confirmed.clear()
+        self._grid, self._grid_viewport = grid, viewport
+        raw = Counter(ident for ident, _ in slots if ident)
+        self.last_attempt = {"visible": True, "attempted": True, "regions": regions, "scans": scans, "scale": grid.scale,
+                             "slots": len(slots), "unread": sum(ident is None for ident, _ in slots),
+                             "candidates": dict(raw)}
+        before = Counter(ident for ident in self._confirmed.values() if ident)
+        confirmed = []
+        old = self._pending
+        self._pending = slots, captured
+        if one_shot:
+            confirmed = [(index, ident, score) for index, (ident, score) in enumerate(slots) if ident is not None]
+        elif old and 0 < captured - old[1] < ITEM_AGREEMENT_SECONDS:
+            confirmed = [(index, ident, min(score, prior_score))
+                         for index, ((ident, score), (prior, prior_score)) in enumerate(zip(slots, old[0]))
+                         if ident is not None and ident == prior]
+        if not confirmed:
+            self.last_attempt["agreement"] = "No readable slots on request" if one_shot else "Awaiting another frame"
             return None
-        vote = self.agreement.update({"bench": Reading(repr(counts), score)}, captured)["bench"]
-        self.last_attempt["agreement"] = "Confirmed" if vote.value is not None else "Awaiting another frame"
-        return BenchReading(patch, counts, vote.confidence, unread) if vote.value is not None else None
+
+        self._confirmed.update((index, ident) for index, ident, _ in confirmed)
+        counts = Counter(ident for _, ident, _ in confirmed if ident)
+        cleared = before - Counter(ident for ident in self._confirmed.values() if ident)
+        # An expanded column disappearing is occlusion, so it cannot clear a slot.
+        unread = max(len(slots), max(self._confirmed, default=-1) + 1) - len(confirmed)
+        score = min((confidence for _, ident, confidence in confirmed if ident), default=1.0)
+        self.last_attempt.update(agreement="Confirmed on request" if one_shot else "Confirmed",
+                                 confidence=round(score if counts else 0, 3), confirmedSlots=len(confirmed),
+                                 unresolvedSlots=unread, cleared=dict(cleared))
+        return BenchReading(patch, tuple(sorted(counts.items())), score, unread, tuple(sorted(cleared.items())))
 
 
 def craftable_items(counts: Counter, item_index: dict[str, Item], comp: Comp,

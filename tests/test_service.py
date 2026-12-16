@@ -82,6 +82,19 @@ class FeedServerTests(unittest.TestCase):
         self.assertEqual(status, 202)
         self.assertEqual(self.feed.read()["itemScan"], {**json.loads(body), "status": "pending"})
 
+    def test_analyze_request_waits_for_frame_after_a_slow_worker(self):
+        self.feed.set_capture("fixture")
+        with patch("companion.service.perf_counter", return_value=100):
+            token = self.feed.request_item_scan()
+        with patch("companion.service.perf_counter", return_value=110):
+            self.assertEqual(self.feed.request_item_scan(), token)
+            self.assertIsNone(self.feed.pending_item_scan(99))
+            self.assertEqual(self.feed.pending_item_scan(109), token)
+        with patch("companion.service.perf_counter", return_value=131):
+            self.assertEqual(self.feed.read()["itemScan"], {
+                "id": token, "status": "empty", "message": "Still waiting for a fresh game frame. Try Analyze again.",
+            })
+
     def test_ranked_comps_stay_unselected_until_manual_aim(self):
         live = carousel_catalog()
         source = LiveCatalog(lambda: live)

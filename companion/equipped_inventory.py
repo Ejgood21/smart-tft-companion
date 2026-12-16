@@ -5,29 +5,59 @@ from dataclasses import dataclass, field, replace
 
 from .live_data import Comp
 
+ITEM_EXPIRY_SECONDS = 20.0
+ITEM_AGREEMENT_SECONDS = 6.0
+ITEM_MAX_FRAME_AGE = 8.0
+
 
 @dataclass
 class ItemLocations:
-    """Keep the last confirmed tray and board until their next reads."""
+    """Keep counts by location and expire each copy that stops being observed."""
 
     patch: str | None = None
     loose: Counter = field(default_factory=Counter)
     equipped: Counter = field(default_factory=Counter)
     tray_at_board_read: Counter = field(default_factory=Counter)
+    tray_seen_at: dict[str, tuple[float, ...]] = field(default_factory=dict)
+    board_seen_at: dict[str, tuple[float, ...]] = field(default_factory=dict)
+
+    def expire(self, now: float) -> None:
+        for counts, seen_at in ((self.loose, self.tray_seen_at), (self.equipped, self.board_seen_at)):
+            for ident, stamps in list(seen_at.items()):
+                recent = tuple(stamp for stamp in stamps if now - stamp < ITEM_EXPIRY_SECONDS)
+                if counts is self.loose and len(recent) != len(stamps):
+                    remaining = self.tray_at_board_read[ident] - (len(stamps) - len(recent))
+                    if remaining > 0:
+                        self.tray_at_board_read[ident] = remaining
+                    else:
+                        self.tray_at_board_read.pop(ident, None)
+                if recent:
+                    seen_at[ident] = recent
+                    counts[ident] = len(recent)
+                else:
+                    seen_at.pop(ident)
+                    counts.pop(ident, None)
 
     def record(self, patch: str | None, loose: Counter | None, equipped: Counter | None,
-               recipes: dict[str, tuple[str, ...]]) -> None:
+               recipes: dict[str, tuple[str, ...]], captured: float, *,
+               tray_partial: bool = False, board_partial: bool = False, tray_cleared: Counter | None = None) -> None:
         if loose is None and equipped is None:
             return
         if patch != self.patch:
             self.patch = patch
             self.loose, self.equipped, self.tray_at_board_read = Counter(), Counter(), Counter()
+            self.tray_seen_at.clear()
+            self.board_seen_at.clear()
+        self.expire(captured)
         previous = self.loose + self.equipped
-        saw_board = equipped is not None
+        observed_tray, observed_board = loose, equipped
+        if loose is not None and tray_partial:
+            loose = (self.loose - (tray_cleared or Counter())) | loose
+        if equipped is not None and board_partial:
+            equipped = self.equipped | equipped
         if loose is None:
             loose = self.loose & (previous - equipped)
-            # The new board can confirm a craft before the tray agrees. Spend
-            # only the remaining ingredients, after observed tray/board losses.
+            # An equipped craft can be confirmed before the tray agrees.
             spent = (self.tray_at_board_read - loose) + (self.equipped - equipped)
             for item, copies in (equipped - previous).items():
                 parts = Counter(recipes.get(item, ()))
@@ -38,9 +68,20 @@ class ItemLocations:
                         spent -= parts
         if equipped is None:
             equipped = self.equipped & (previous - loose)
+
         self.loose, self.equipped = loose, equipped
-        if saw_board:
+        self.tray_seen_at = self.refresh_times(loose, self.tray_seen_at, observed_tray, captured)
+        self.board_seen_at = self.refresh_times(equipped, self.board_seen_at, observed_board, captured)
+        if observed_board is not None:
             self.tray_at_board_read = loose.copy()
+
+    @staticmethod
+    def refresh_times(counts: Counter, seen: dict[str, tuple[float, ...]],
+                      observed: Counter | None, captured: float) -> dict[str, tuple[float, ...]]:
+        latest = observed or Counter()
+        return {ident: ((captured,) * min(count, latest[ident]) +
+                        seen.get(ident, ())[latest[ident]:count])
+                for ident, count in counts.items()}
 
 
 def remaining_targets(comp: Comp | None, completed: Counter) -> Comp | None:

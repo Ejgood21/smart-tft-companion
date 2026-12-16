@@ -184,7 +184,7 @@ window.smartTftCarousel = (() => {
     const scanButton = el("analyze-items");
     scanButton.addEventListener("click", async () => {
       scanButton.disabled = true;
-      show("item-scan-note", "Checking items…");
+      show("item-scan-note", "Scanning the next game frame…");
       if (el("owned-empty")) el("owned-empty").hidden = true;
       try {
         const response = await fetch("/analyze-items", {method: "POST", signal: AbortSignal.timeout(2000)});
@@ -1054,9 +1054,8 @@ window.smartTftCarousel = (() => {
           boardPriority = next.carousel.priority;
           boardPriorityGoal = next.goal?.id;
           boardPriorityQueue = JSON.stringify(next.carousel.queue);
-        } else if (next.itemBench.fresh) {
-          const loose = Object.fromEntries(next.itemBench.components.map(row => [row.id, row.count]));
-          boardInventory = {...boardInventory, ownedStrip: {loose}};
+        } else {
+          boardInventory = next.inventory;
         }
         const lock = next.compRecommendation.lock ?? null;
         if (JSON.stringify(CompFinder.goalLock ?? null) !== JSON.stringify(lock)) {
