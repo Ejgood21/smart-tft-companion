@@ -286,6 +286,17 @@ class FeedServerTests(unittest.TestCase):
         with patch("companion.service.perf_counter", return_value=104.3):
             self.assertEqual(self.feed.read()["status"], "stale")
 
+    def test_slow_analysis_can_publish_while_capture_is_still_receiving(self):
+        self.feed.set_capture("capturing")
+        with patch("companion.service.perf_counter", return_value=102.9):
+            self.feed.frame_received((3440, 1440))
+        with patch("companion.service.perf_counter", return_value=103.1):
+            self.feed.update(READINGS, 100)
+            self.assertEqual(self.feed.read()["game"]["gold"], 42)
+            self.assertEqual(self.feed.read()["status"], "live")
+        with patch("companion.service.perf_counter", return_value=104.1):
+            self.assertEqual(self.feed.read()["status"], "stale")
+
     def test_other_origins_cannot_read_the_feed_in_a_browser(self):
         origin = {"Origin": "https://example.org"}
         self.assertIsNone(self.request(headers=origin)[1]["Access-Control-Allow-Origin"])

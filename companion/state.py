@@ -9,6 +9,7 @@ type Value = int | str
 FIELDS: tuple[Field, ...] = ("gold", "hp", "level", "stage")
 HUD_FIELDS: tuple[Field, ...] = (*FIELDS, "xp")
 FRESH_SECONDS = 2.5
+MAX_ANALYSIS_AGE = 4.0
 
 
 class GameState(TypedDict):

@@ -2,6 +2,7 @@ from io import BytesIO
 from pathlib import Path
 from time import perf_counter
 import unittest
+from unittest.mock import patch
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -28,6 +29,15 @@ def ultrawide_ranked_frame(highlighted: tuple[int, ...]) -> Image.Image:
                      outline=outline, width=8 if local else 5)
         draw.text((3279 if local else 3321, y), str(hp), anchor="mm", fill=(248, 246, 235),
                   font=ImageFont.load_default(size=34 if local else 19))
+    return frame
+
+
+def centered_hud_115() -> Image.Image:
+    frame = Image.new("RGB", (3440, 1440), "#273031")
+    draw = ImageDraw.Draw(frame)
+    for x, y, text, size, anchor in ((1452, 27, "2-6", 26, "mm"), (902, 1187, "Lvl. 3", 27, "lm"),
+                                      (1089, 1190, "4/6", 20, "mm"), (1804, 1190, "47", 27, "mm")):
+        draw.text((x, y), text, anchor=anchor, fill="#f6ede0", font=ImageFont.load_default(size=size))
     return frame
 
 
@@ -133,6 +143,33 @@ class CaptureTests(unittest.TestCase):
                 break
         self.assertEqual(recovered["status"], "live")
         self.assertTrue(all(recovered["fields"][field]["fresh"] for field in expected))
+
+    def test_centered_115_layout_stays_locked_when_one_anchor_is_hidden(self):
+        reader = HudReader()
+        self.addCleanup(reader.close)
+        frame = centered_hud_115()
+        expected = Layout("Centered 16:9 viewport", (440, 0, 3000, 1440), 1.15)
+        warm = reader.observe(frame)
+        self.assertEqual(warm.layout, expected)
+        self.assertEqual({key: warm.readings[key].value for key in ("stage", "level", "gold")},
+                         {"stage": "2-6", "level": 3, "gold": 47})
+        for hidden_box, absent, retained, value in (
+                ((1410, 0, 1500, 80), "stage", "gold", 47),
+                ((875, 1155, 996, 1212), "level", "stage", "2-6")):
+            hidden = frame.copy()
+            ImageDraw.Draw(hidden).rectangle(hidden_box, fill="#273031")
+            observation = reader.observe(hidden)
+            self.assertEqual(observation.layout, expected)
+            self.assertEqual(observation.text_layout, expected)
+            self.assertEqual(observation.missing_anchors, [absent])
+            self.assertEqual(observation.readings[retained].value, value)
+            self.assertEqual(reader.observe(frame).layout, expected)
+
+        with patch.object(reader, "read_gold", return_value=Reading()):
+            for _ in range(3):
+                observation = reader.observe(frame)
+                self.assertEqual((observation.layout, observation.text_layout), (expected, expected))
+                self.assertEqual(observation.readings["level"].value, 3)
 
     def test_centered_text_view_does_not_clip_ultrawide_hp_badge(self):
         reader = HudReader()

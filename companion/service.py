@@ -25,7 +25,7 @@ from .observation_labels import labels
 from .plan_view import pinned_plan
 from .shop import ShopReading, shop_state
 from .site_preview import SEARCH_PAGES, framing_status
-from .state import FRESH_SECONDS, HUD_FIELDS, ConfirmReadings, Field, Reading, Value, game_state
+from .state import FRESH_SECONDS, HUD_FIELDS, MAX_ANALYSIS_AGE, ConfirmReadings, Field, Reading, Value, game_state
 
 LOOPBACK = "127.0.0.1"
 FEED_PORT = 8765
@@ -127,7 +127,7 @@ class Feed:
         self._last_item_scan: dict | None = None
         self._loot = OpenerLoot()
         self._loot_patch: str | None = None
-        self._seen_stage: tuple[str, str | None] | None = None
+        self._seen_stage: tuple[str | None, str | None] | None = None
         self._seen_offers: set[str] = set()
         self._last_stage: str | None = None
         self._match = 0
@@ -362,9 +362,10 @@ class Feed:
             return True
         # Credit the last admitted pass for its OCR time only while new frames
         # keep arriving. Once capture or analysis stalls, the values expire.
-        return (self._analysis_finished is not None and captured <= self._analysis_finished
+        return (now - captured < MAX_ANALYSIS_AGE
+                and self._analysis_finished is not None and captured <= self._analysis_finished
                 and self._stream_since is not None and self._stream_since <= self._analysis_finished
-                and self._received_at is not None and self._received_at > self._analysis_finished
+                and self._received_at is not None and self._received_at >= captured
                 and 0 <= now - self._received_at < FRESH_SECONDS
                 and 0 <= now - self._analysis_finished < FRESH_SECONDS)
 
@@ -376,8 +377,11 @@ class Feed:
     def diagnostics(self) -> dict:
         with self._lock:
             now = perf_counter()
+            catalog, catalog_status = self.catalog()
             return {
                 "capture": self._capture,
+                "catalog": {"status": catalog_status, "patch": catalog.patch if catalog else None,
+                            "set": catalog.game_set if catalog else None},
                 "captureError": self._capture_error,
                 "framesReceived": self._received,
                 "framesAnalyzed": self._analyzed,
@@ -407,7 +411,8 @@ class Feed:
             completed = perf_counter()
             age = completed - captured
             running = self._capture in ("capturing", "fixture")
-            active = running and 0 <= age < FRESH_SECONDS
+            receiving = self._received_at is not None and 0 <= completed - self._received_at < FRESH_SECONDS
+            active = running and 0 <= age < (MAX_ANALYSIS_AGE if receiving else FRESH_SECONDS)
             items_active = running and 0 <= age < ITEM_MAX_FRAME_AGE
             self._ring_only = ring_only
             if ring_only:
@@ -422,27 +427,32 @@ class Feed:
                 self._last_stage = stage
             if active and academy_pin and self.catalog()[0] is academy_pin[0]:
                 candidate = academy_pin[1]
-                detected = self._overlay_votes.update({"comp": Reading(candidate.id)}, captured)["comp"].value
-                if isinstance(detected, str):
-                    self._overlay_comp = detected
-            else:
-                self._overlay_votes.reset()
+                if self._overlay_comp is None or self._overlay_comp == candidate.id:
+                    self._overlay_comp = candidate.id
+                    self._overlay_votes.reset()
+                elif self._overlay_votes.update({"comp": Reading(candidate.id)}, captured)["comp"].value is not None:
+                    self._overlay_comp = candidate.id
+                    self._overlay_votes.reset()
+            if offer is not None and offer.stage is None and self._chooser_stage is not None:
+                offer = replace(offer, stage=self._chooser_stage)
             self._offer = (offer, captured) if active and offer is not None else None
             if active:
                 chooser_visible = bool(attempt and (attempt.get("augmentChooser") or {}).get("chooserFound"))
-                if offer is not None and offer.stage in OFFER_STAGES:
-                    if self._chooser_stage != offer.stage:
+                if offer is not None and (offer.stage is None or offer.stage in OFFER_STAGES):
+                    if self._chooser_stage and offer.stage and self._chooser_stage != offer.stage:
                         self.close_chooser()
-                    self._chooser_stage = offer.stage
+                    self._chooser_stage = offer.stage or self._chooser_stage
                     self._chooser_offer = offer
                     self._chooser_misses = 0
                 elif chooser_visible:
                     self._chooser_misses = 0
-                elif self._chooser_stage:
+                elif self._chooser_offer is not None:
                     visible_round = carousel.stage if carousel is not None else stage
-                    if isinstance(visible_round, str) and visible_round != self._chooser_stage:
+                    if isinstance(visible_round, str) and (
+                            visible_round not in OFFER_STAGES or
+                            self._chooser_stage is not None and visible_round != self._chooser_stage):
                         self.close_chooser()
-                    elif readings.get("level", Reading()).value is not None and stage:
+                    elif readings.get("level", Reading()).value is not None:
                         self._chooser_misses += 1
                         if self._chooser_misses >= 2:
                             self.close_chooser()
@@ -469,7 +479,7 @@ class Feed:
                 self._seen_offers.update(ident for ident in offer.ids if ident is not None)
             if attempt is not None:
                 self._analyzed += 1
-                self._last_attempt = {**attempt, "frameAgeAtCompletionMs": round(age * 1000)}
+                self._last_attempt = {**attempt, "frameAgeAtCompletionMs": round(age * 1000), "frameAdmitted": active}
                 tray_attempt, board_attempt = attempt.get("itemBench"), attempt.get("boardItems")
                 if tray_attempt or board_attempt:
                     event = {"stage": (board_attempt or {}).get("stage") or stage,
@@ -505,17 +515,17 @@ class Feed:
         self._popup_view = None
         self._popup_sample = None
 
-    def augment_popup(self, active: dict, catalog: Catalog | None, selected: Comp | None,
+    def augment_popup(self, active: dict, catalog: Catalog | None, advice_comp: Comp | None,
                       plan: AugmentPlan, live: bool) -> dict:
-        if self._chooser_stage is None:
+        if self._chooser_offer is None:
             return {"open": False}
         offers = active["offers"]
         phase = active["stage"] == self._chooser_stage and bool(offers)
-        identity = {"patch": active["patch"], "selectedComp": active["selectedComp"]}
+        identity = {"patch": active["patch"], "selectedComp": active["selectedComp"], "basis": active["basis"]}
         previous = self._popup_view
         same_context = previous is not None and all(previous[key] == value for key, value in identity.items())
         if phase:
-            sample = (self._offer[1], active["selectedComp"])
+            sample = (self._offer[1], advice_comp.id if advice_comp else None)
             if sample != self._popup_sample:
                 self._popup_sample = sample
                 old_rows = previous["offers"] if same_context else []
@@ -534,13 +544,13 @@ class Feed:
                     rows = [({**old, "action": "unread", "held": True} if old and old["name"] not in known_names
                              and not row["name"] else row) for row, old in zip(offers, old_rows or [None] * len(offers))]
                     self._popup_view = {**identity, "offers": rows,
-                                        "verdict": offer_verdict(offers) if selected else {"action": "hold"}}
+                                        "verdict": offer_verdict(offers) if advice_comp else {"action": "hold"}}
         elif not same_context and catalog and self._chooser_offer and self._chooser_offer.patch == catalog.patch:
             # Offer pixels belong to the open chooser. A pin change can re-score
             # those slots even if no recent OCR frame has arrived.
-            picks, _ = self.offer_advice(self._chooser_offer, catalog, selected, plan, live)
+            picks, _ = self.offer_advice(self._chooser_offer, catalog, advice_comp, plan, live)
             self._popup_view = {**identity, "offers": picks,
-                                "verdict": offer_verdict(picks) if selected else {"action": "hold"}}
+                                "verdict": offer_verdict(picks) if advice_comp else {"action": "hold"}}
         view = self._popup_view
         result = {"open": True, "stage": self._chooser_stage, "fresh": phase, "offers": [], "verdict": {"action": "hold"}, **identity}
         if view and all(view[key] == value for key, value in identity.items()) and active["dataStatus"] in ("live", "saved"):
@@ -562,23 +572,25 @@ class Feed:
         return offers, context
 
     def augment_state(self, now: float, live: bool, catalog: Catalog | None, data_status: str,
-                      selected: Comp | None, plan: AugmentPlan) -> dict:
+                      selected: Comp | None, advice_comp: Comp | None, plan: AugmentPlan) -> dict:
+        basis = ({"kind": "goal" if selected else "top-ranked", "id": advice_comp.id, "name": advice_comp.name}
+                 if advice_comp else None)
         comps = [] if catalog is None else [
             {"id": c.id, "name": c.name, "tier": c.tier} for c in sorted(catalog.comps, key=lambda c: c.name.casefold())
         ]
         result = {"status": "idle", "dataStatus": data_status, "patch": catalog.patch if catalog else None,
-                  "stage": None, "selectedComp": selected.id if selected else None, "comps": comps, "offers": []}
+                  "stage": None, "selectedComp": selected.id if selected else None, "basis": basis, "comps": comps, "offers": []}
         if self._offer is None or not self.observation_current(self._offer[1], now):
             return result
         offer, _ = self._offer
-        if offer.stage not in OFFER_STAGES:
+        if offer.stage is not None and offer.stage not in OFFER_STAGES:
             return result
         result["stage"] = offer.stage
         if catalog is None or catalog.patch != offer.patch:
             result["status"] = "unavailable"
             return result
 
-        result["offers"], ctx = self.offer_advice(offer, catalog, selected, plan, live)
+        result["offers"], ctx = self.offer_advice(offer, catalog, advice_comp, plan, live)
         result["basedOn"] = ["Academy augment fit", *[key for key, value in (
             ("gold", ctx.gold), ("HP", ctx.hp), ("level", ctx.level),
         ) if value is not None]]
@@ -611,7 +623,7 @@ class Feed:
             shop = self._shop[0] if self._shop and self.observation_current(self._shop[1], now) else None
             bench = self._bench[0] if self._bench and self.inventory_current(self._bench[1], now) else None
             carousel = self._carousel[0] if self._carousel and 0 <= now - self._carousel[1] < RING_FRESH_SECONDS else None
-            offer = self._offer[0] if self._offer and 0 <= now - self._offer[1] < FRESH_SECONDS else None
+            offer = self._offer[0] if self._offer and self.observation_current(self._offer[1], now) else None
             patch = catalog.patch if catalog else None
             known_board = self._board if catalog and self._board and self._board[0].patch == patch else None
             board_fresh = bool(known_board and self._board_current and self.inventory_current(known_board[1], now))
@@ -676,9 +688,15 @@ class Feed:
                 plan = replace(selected, item_targets=tuple(item for item, _ in self._queue),
                                target_holders=tuple(holder for _, holder in self._queue))
             current_plan = remaining_targets(plan, automatic if self._queue is not None else Counter(completed))
-            augment_plan = AugmentPlan(components, current_plan.item_targets if current_plan else None, completed,
+            decisions, advice_comp = comp_state(catalog, evidence, selected, locked=self._hero_lock is not None)
+            if advice_comp is None and catalog and self._chooser_offer and self._chooser_offer.patch == patch:
+                held_offers = tuple(ident for ident in self._chooser_offer.ids if ident)
+                if held_offers:
+                    _, advice_comp = comp_state(
+                        catalog, replace(evidence, offered=(self._chooser_offer.stage, held_offers)), None)
+            advice_plan = current_plan if selected else remaining_targets(advice_comp, Counter(completed))
+            augment_plan = AugmentPlan(components, advice_plan.item_targets if advice_plan else None, completed,
                                        tuple(augment_held.values()), self._urgent)
-            decisions, _ = comp_state(catalog, evidence, selected, locked=self._hero_lock is not None)
             if self._hero_lock:
                 decisions["lock"] = {"comp": self._hero_lock[0], "augment": self._hero_lock[1]}
             if selected is None:
@@ -706,8 +724,8 @@ class Feed:
             inventory = item_bench_state(effective_bench, catalog, current_plan, data_status, attached)
             board_rows = [{"id": ident, "name": item_names[ident], "count": count}
                           for ident, count in board_counts.items() if ident in item_names]
-            augment = self.augment_state(now, live, catalog, data_status, selected, augment_plan)
-            augment["popup"] = self.augment_popup(augment, catalog, selected, augment_plan, live)
+            augment = self.augment_state(now, live, catalog, data_status, selected, advice_comp, augment_plan)
+            augment["popup"] = self.augment_popup(augment, catalog, advice_comp, augment_plan, live)
             ring = carousel_state(catalog, ring_plan, carousel, ring_evidence, ring_inventory, bag, self._component_pins)
             ring["queue"] = list(ring_plan.item_targets) if ring_plan else []
             if carousel:

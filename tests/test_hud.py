@@ -38,7 +38,7 @@ class HudTests(unittest.TestCase):
         confirm = ConfirmReadings()
         viewport = Layout("Centered 16:9 viewport", (440, 0, 3000, 1440), 1.0)
         for n in range(2):
-            reader.frame_size, reader.previous_layout, reader.retry_previous = frame.size, viewport, True
+            reader.frame_size, reader.previous_layout = frame.size, viewport
             result = reader.observe(frame)
             self.assertIsNone(result.visible_stage)
             self.assertEqual(result.xp.value, "4/6", result.attempts["xp"])

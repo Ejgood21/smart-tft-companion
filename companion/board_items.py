@@ -209,9 +209,8 @@ def health_bars(pixels: np.ndarray, diagnostics: Counter | None = None) -> tuple
     dark = crop.max(axis=2) < 74
     found = []
     for mask, enemy in ((ally, False), (foe, True)):
-        for y, row in enumerate(mask[:-8]):
-            if y < 2:
-                continue
+        for y in (np.flatnonzero(mask[2:-8].sum(axis=1) >= 22) + 2).tolist():
+            row = mask[y]
             # Small separators in the fill can split one rail into runs.
             # Join only short gaps and still require the frame at both ends.
             row = row.copy()

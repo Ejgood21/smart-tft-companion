@@ -17,7 +17,7 @@ HEADINGS = ("chooseone", "selectanaugment", "chooseanaugment", "chooseyouraugmen
 
 @dataclass(frozen=True)
 class OfferReading:
-    stage: str
+    stage: str | None
     patch: str | None
     ids: tuple[str | None, ...]
 
@@ -101,7 +101,7 @@ class OfferReader:
 
         header = region(-0.23, 0.09, 0.23, 0.45)
         heading_y = None
-        for threshold in (None, 145):
+        for threshold in (() if button_row is not None else (None, 145)):
             words = self.words(image, header, threshold)
             self.log_crop("heading", header, threshold, words)
             for line in text_lines(words, height * 0.012):
@@ -116,9 +116,6 @@ class OfferReader:
                                  chooserFound=heading_y is not None or button_row is not None)
         if heading_y is None and button_row is None:
             return None
-        if stage is None:
-            self.last_attempt["reason"] = "Chooser visible but augment round unverified"
-            return None
         self.last_attempt["reason"] = "Item catalog unavailable" if catalog is None else "Checking titles"
         if catalog is None:
             return OfferReading(stage, None, (None, None, None))
@@ -127,7 +124,7 @@ class OfferReader:
         # Title text is below the choice heading. Three aligned label columns
         # distinguish the choice cards from text elsewhere in the game window.
         strip = (region(-0.42, heading_y + 0.09, 0.42, min(heading_y + 0.36, 0.73)) if heading_y is not None
-                 else region(-0.42, button_row - 0.35, 0.42, button_row - 0.23))
+                 else region(-0.42, button_row - 0.43, 0.42, button_row - 0.19))
         readings = self.titles(image, strip, center, width, height, groups, stage, None)
         # An empty string marks a conflicting read. A second profile can fill
         # a missing OCR result but cannot turn conflicting evidence into advice.
@@ -137,7 +134,8 @@ class OfferReader:
                              for a, b in zip(readings, second))
         duplicated = {ident for ident in readings if ident and readings.count(ident) != 1}
         ids = tuple(ident if ident and ident not in duplicated else None for ident in readings)
-        self.last_attempt.update(reason="Titles read" if all(ids) else "Some or all titles unread", ids=ids)
+        self.last_attempt.update(reason="Titles read" if all(ids) else "Some or all titles unread", ids=ids,
+                                 stageVerified=stage is not None)
         return OfferReading(stage, catalog.patch, ids)
 
     def log_crop(self, part: str, region, threshold, words: list[Word]) -> None:

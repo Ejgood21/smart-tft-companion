@@ -1,7 +1,9 @@
 """Read only the ranked TFT HUD's four fields from a user-selected window."""
 
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from hashlib import blake2b
 from io import BytesIO, StringIO
 import csv
 from itertools import groupby
@@ -11,6 +13,9 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+from threading import Lock
+
+import numpy as np
 
 from PIL import Image, ImageChops, ImageOps
 
@@ -27,6 +32,8 @@ STAGE_LABEL = re.compile(r"[1-9]-[1-9]")
 XP_LABEL = re.compile(r"([0-9]{1,3})/([1-9][0-9]{0,2})")
 XP_MIN_CONFIDENCE = 0.60
 UPSCALE = 3
+OCR_CACHE_SIZE = 96
+LAYOUT_MISSES = 2
 PORTRAIT_STRIP = (1798, 130, 1920, 879)
 BADGE_STRIP = (1755, 141, 1859, 866)
 RING_POINTS = {
@@ -82,10 +89,17 @@ def layouts(frame: Image.Image) -> list[Layout]:
         centered = (left, top, width - left, height - top)
         if all(candidate.viewport != centered for candidate in candidates):
             candidates.append(Layout("Centered 16:9 viewport", centered))
-    return candidates + [
-        Layout(candidate.name, candidate.viewport, scale)
+    scales = candidates + [
+        replace(candidate, scale=scale)
         for scale in (0.85, 1.15) for candidate in candidates
     ]
+    if width / height >= 2.25 and candidates[0].name != "Inside dark frame edges":
+        centered = next((candidate for candidate in scales if candidate.name == "Centered 16:9 viewport"
+                         and candidate.scale == 1.15), None)
+        if centered:
+            scales.remove(centered)
+            scales.insert(0, centered)
+    return scales
 
 
 @dataclass
@@ -98,13 +112,14 @@ class Observation:
     xp: Reading = Reading()
     xp_reason: str | None = None
     level_anchor: Word | None = None
+    text_layout: Layout | None = None
 
 
 class HudView:
     # These fixed points are where the HUD groups are attached to the viewport.
     anchors = {"stage": (960, 0), "level": (960, 1080), "xp": (960, 1080), "gold": (960, 1080), "hp": (1920, 0)}
 
-    def __init__(self, frame: Image.Image, layout: Layout, ocr: "Tesseract") -> None:
+    def __init__(self, frame: Image.Image, layout: Layout, ocr: "Tesseract", *, quick: bool = False) -> None:
         x0, y0, x1, y1 = layout.viewport
         resampling = Image.Resampling.BILINEAR
         if (x1 - x0) * 2 < REFERENCE_SIZE[0] or (y1 - y0) * 2 < REFERENCE_SIZE[1]:
@@ -114,6 +129,7 @@ class HudView:
         self.frame = frame
         self.layout = layout
         self.ocr = ocr
+        self.quick = quick
         self.attempts: dict[Field, list[dict]] = {field: [] for field in HUD_FIELDS}
 
     def regions(self, field: Field, box: Box, right_edge: int | None = None) -> tuple[Image.Image, Region, Region]:
@@ -210,6 +226,9 @@ class Tesseract:
         self.command = [executable, "stdin", "stdout", "-l", "eng"]
         if packaged.is_file():
             self.command += ["--tessdata-dir", str(packaged.parent / "tessdata")]
+        self._cache: OrderedDict[tuple, tuple[Word, ...]] = OrderedDict()
+        self._cache_lock = Lock()
+        self._environment = {**os.environ, "OMP_THREAD_LIMIT": "1"}
 
     def words(self, im: Image.Image, box: Box, psm: int = 11, chars: str | None = None,
               threshold: int | None = None, white_text: bool = False, *, upscale: int = UPSCALE) -> list[Word]:
@@ -224,6 +243,22 @@ class Tesseract:
             crop = ImageOps.invert(ImageOps.autocontrast(crop, cutoff=1))
         else:
             crop = crop.point([0 if intensity >= threshold else 255 for intensity in range(256)])
+        key = (crop.size, psm, chars, upscale, blake2b(crop.tobytes(), digest_size=16).digest())
+        with self._cache_lock:
+            words = self._cache.get(key)
+            if words is not None:
+                self._cache.move_to_end(key)
+        if words is None:
+            words = self.recognize(crop, psm, chars, upscale)
+            with self._cache_lock:
+                self._cache[key] = words
+                self._cache.move_to_end(key)
+                if len(self._cache) > OCR_CACHE_SIZE:
+                    self._cache.popitem(last=False)
+        # Cached coordinates are relative to the exact preprocessed pixels.
+        return [replace(word, x=word.x + box[0], y=word.y + box[1]) for word in words]
+
+    def recognize(self, crop: Image.Image, psm: int, chars: str | None, upscale: int) -> tuple[Word, ...]:
         if upscale > 1:
             crop = crop.resize((crop.width * upscale, crop.height * upscale), Image.Resampling.BICUBIC)
         crop = ImageOps.expand(crop, border=12, fill="white")
@@ -234,7 +269,7 @@ class Tesseract:
             command += ["-c", f"tessedit_char_whitelist={chars}"]
         output = subprocess.run(
             command, input=buffer.getvalue(), capture_output=True, timeout=1.4, check=True,
-            env={**os.environ, "OMP_THREAD_LIMIT": "1"},
+            env=self._environment,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         rows = csv.DictReader(StringIO(output.stdout.decode("utf-8", "replace")), delimiter="\t")
@@ -246,11 +281,11 @@ class Tesseract:
                 continue
             result.append(Word(
                 row["text"].strip(), max(0.0, min(1.0, float(row["conf"]) / 100)),
-                box[0] + (int(row["left"]) - 12) / upscale,
-                box[1] + (int(row["top"]) - 12) / upscale,
+                (int(row["left"]) - 12) / upscale,
+                (int(row["top"]) - 12) / upscale,
                 int(row["width"]) / upscale, int(row["height"]) / upscale,
             ))
-        return result
+        return tuple(result)
 
 
 def unique(candidates: list[Reading]) -> Reading:
@@ -262,21 +297,22 @@ def unique(candidates: list[Reading]) -> Reading:
 
 def highlighted_portrait(strip: Image.Image) -> tuple[tuple[int, int, int] | None, bool]:
     """Locate a unique large gold portrait rim and distinguish ambiguous rows."""
-    width, height = strip.size
-    gold = bytes(red >= 170 and green >= 132 and -6 <= red - green <= 91 and green - blue >= 45
-                 for red, green, blue in strip.convert("RGB").get_flattened_data())
+    r, g, b = np.asarray(strip.convert("RGB"), dtype=np.int16).transpose(2, 0, 1)
+    gold = (r >= 170) & (g >= 132) & (r - g >= -6) & (r - g <= 91) & (g - b >= 45)
+    height, width = gold.shape
+    flat = gold.ravel()
     matches = []
     for radius in range(26, 49, 2):
-        offsets = [dy * width + dx for dx, dy in RING_POINTS[radius]]
-        inner = [dy * width + dx for dx, dy in RING_POINTS[radius - 8]]
-        for x in range(max(radius, 48), min(width - radius, 94), 2):
-            for y in range(radius, height - radius, 2):
-                center = y * width + x
-                if not (gold[center + radius] and gold[center + radius * width]):
-                    continue
-                score = sum(gold[center + offset] for offset in offsets)
-                if score >= 10 and sum(gold[center + offset] for offset in inner) <= score - 3:
-                    matches.append((score, x, y, radius))
+        xs = np.arange(max(radius, 48), min(width - radius, 94), 2)
+        ys = np.arange(radius, height - radius, 2)
+        centers = (ys[:, None] * width + xs).ravel()
+        centers = centers[flat[centers + radius] & flat[centers + radius * width]]
+        offsets = np.asarray([dy * width + dx for dx, dy in RING_POINTS[radius]])
+        inner = np.asarray([dy * width + dx for dx, dy in RING_POINTS[radius - 8]])
+        scores = flat[centers[:, None] + offsets].sum(axis=1)
+        valid = (scores >= 10) & (flat[centers[:, None] + inner].sum(axis=1) <= scores - 3)
+        matches.extend((int(score), int(index % width), int(index // width), radius)
+                       for index, score in zip(centers[valid], scores[valid]))
     if not matches:
         return None, False
     _, x, y, radius = max(matches)
@@ -310,8 +346,9 @@ class HudReader:
         self.candidates: list[Layout] = []
         self.candidate_index = 0
         self.previous_layout: Layout | None = None
-        self.retry_previous = True
-        self.previous_layout_failed = False
+        self.layout_misses = 0
+        self.stage_profiles: dict[Layout, tuple] = {}
+        self.level_profiles: dict[Layout, tuple] = {}
 
     def close(self) -> None:
         self.pool.shutdown(cancel_futures=True)
@@ -323,72 +360,87 @@ class HudReader:
         if self.frame_size != frame.size:
             self.frame_size = frame.size
             self.previous_layout = None
-            self.candidates.clear()
-            self.previous_layout_failed = False
-        if self.previous_layout is not None and self.retry_previous:
-            layout = self.previous_layout
-        else:
-            if not self.candidates:
-                self.candidates = [layout for layout in layouts(frame) if layout != self.previous_layout]
-                self.candidate_index = 0
+            self.candidates = layouts(frame)
+            self.candidate_index = self.layout_misses = 0
+            self.stage_profiles.clear()
+            self.level_profiles.clear()
+        use_known = self.previous_layout is not None and self.layout_misses < LAYOUT_MISSES
+        if not self.candidates or self.previous_layout is not None and not use_known:
+            # Recheck frame edges only during recovery. A captured window can
+            # gain padding while its outer resolution stays constant.
+            self.candidates = layouts(frame)
+            self.candidate_index %= len(self.candidates)
+        layout = self.previous_layout if use_known else self.candidates[self.candidate_index]
+        if not use_known and layout == self.previous_layout:
+            self.candidate_index = (self.candidate_index + 1) % len(self.candidates)
             layout = self.candidates[self.candidate_index]
-        view = HudView(frame, layout, self.ocr)
+        view = HudView(frame, layout, self.ocr, quick=use_known)
         stage_job = self.pool.submit(self.read_stage, view)
         hp_job = self.pool.submit(self.read_hp, view)
-        level, anchor, used_wide_level_crop = self.read_level(view)
-        stage = stage_job.result()
+        level, anchor, wide_level = self.read_level(view)
         xp_job = self.pool.submit(self.read_xp, view, anchor) if anchor is not None else None
         gold = self.read_gold(view, anchor) if anchor is not None else Reading()
-        result = {"gold": gold, "hp": hp_job.result(), "level": level, "stage": stage}
-        missing = [field for field, reading in (("stage", stage), ("level", level)) if reading.value is None]
-        if missing or (used_wide_level_crop and gold.value is None):
-            if layout == self.previous_layout:
-                # Give a known layout one more frame before probing other crops.
-                self.retry_previous = not self.previous_layout_failed
-                self.previous_layout_failed = True
-            else:
-                self.retry_previous = True
-                self.candidate_index += 1
-                if self.candidate_index == len(self.candidates):
-                    self.candidates.clear()
-        else:
-            if self.previous_layout != layout:
-                self.previous_layout = layout
-                self.candidates.clear()
-            self.retry_previous = True
-            self.previous_layout_failed = False
-        if missing:
-            # Require both anchors before interpreting any result as a match.
-            result = {field: Reading(confidence=result[field].confidence) for field in FIELDS}
+        stage, hp = stage_job.result(), hp_job.result()
         xp = xp_job.result() if xp_job else Reading()
+        missing = [field for field, reading in (("stage", stage), ("level", level)) if reading.value is None]
+        trusted = not missing and (use_known or not wide_level or gold.value is not None)
+        if trusted:
+            self.previous_layout = layout
+            self.layout_misses = 0
+        elif use_known:
+            self.layout_misses += 1
+        else:
+            self.candidate_index = (self.candidate_index + 1) % len(self.candidates)
+            self.layout_misses = 0
+            if (self.previous_layout is None and layout == self.candidates[0] and layout.scale == 1.15
+                    and stage.value is not None and self.candidates[1].name == "Full frame"):
+                # Some captures stretch the entire HUD. Try its full-width
+                # profile in the same first pass when the round is readable.
+                return self.observe(frame)
+
+        result = {"gold": gold, "hp": hp, "level": level, "stage": stage}
+        if not trusted and not use_known:
+            # A probe may have found incidental text. It cannot replace a
+            # verified crop or move the board and bench to a different layout.
+            result = {field: Reading(confidence=result[field].confidence) for field in FIELDS}
         xp_reason = ("Level label not found" if anchor is None
                      else "No accepted XP ratio" if xp.value is None else "XP ratio accepted")
-        return Observation(layout, view.attempts, result, missing, stage.value, xp, xp_reason, anchor)
+        effective = self.previous_layout or layout
+        return Observation(effective, view.attempts, result, missing, stage.value, xp, xp_reason,
+                           anchor if effective == layout else None, layout)
 
     def read_stage(self, view: HudView) -> Reading:
         scales = dict.fromkeys((view.layout.scale, 1.0))
         isolated = [((765, 4, 810, 32), 7, threshold, scale) for scale in scales for threshold in (None, 166)]
-        for box, psm, threshold, centered_scale in (*isolated,
-            ((747, 2, 837, 36), 11, 178, None),
-            ((762, 5, 832, 37), 7, None, None),
-            ((710, 0, 875, 57), 11, None, None),
-        ):
+        profiles = [*isolated, ((747, 2, 837, 36), 11, 178, None),
+                    ((762, 5, 832, 37), 7, None, None), ((710, 0, 875, 57), 11, None, None)]
+        preferred = self.stage_profiles.get(view.layout)
+        if preferred in profiles:
+            profiles.remove(preferred)
+            profiles.insert(0, preferred)
+        if view.quick and preferred:
+            profiles = profiles[:3]
+        for box, psm, threshold, centered_scale in profiles:
             words = view.words("stage", box, psm, DIGITS + "-", threshold, centered_scale=centered_scale)
             reading = unique([
                 Reading(word.text, word.confidence)
                 for word in words if STAGE_LABEL.fullmatch(word.text) and 9 <= word.height <= 32
             ])
             if reading.value is not None:
+                self.stage_profiles[view.layout] = box, psm, threshold, centered_scale
                 return reading
         return reading
 
     def read_level(self, view: HudView) -> tuple[Reading, Word | None, bool]:
         reading = Reading()
-        for box, psm, threshold, wide in (
-            ((240, 863, 538, 916), 7, 172, False),
-            ((240, 872, 538, 908), 7, None, False),
-            ((206, 830, 575, 945), 11, None, True),
-        ):
+        profiles = [((240, 863, 538, 916), 7, 172, False),
+                    ((240, 872, 538, 908), 7, None, False),
+                    ((206, 830, 575, 945), 11, None, True)]
+        preferred = self.level_profiles.get(view.layout)
+        if preferred in profiles:
+            profiles.remove(preferred)
+            profiles.insert(0, preferred)
+        for box, psm, threshold, wide in profiles:
             labels = []
             for word in view.words("level", box, psm=psm, threshold=threshold):
                 match = LEVEL_LABEL.fullmatch(word.text.rstrip(".,:"))
@@ -412,6 +464,7 @@ class HudReader:
                 and 9 <= word.height <= 32
             ])
             if reading.value is not None:
+                self.level_profiles[view.layout] = box, psm, threshold, wide
                 return reading, anchor, wide
         return reading, None, True
 
