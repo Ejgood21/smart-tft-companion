@@ -13,8 +13,8 @@ from carousel_fixture import carousel_catalog
 from test_item_bench import bench_frame
 from companion.board_items import BoardItemReader, BoardReading, PlanningWindow
 from companion.carousel_capture import artwork
-from companion.equipped_inventory import craft_count, remaining_targets
-from companion.capture import CaptureWorker
+from companion.equipped_inventory import ITEM_EXPIRY_SECONDS, craft_count, remaining_targets
+from companion.capture import CaptureWorker, RingMode
 from companion.hud import HudReader, Layout, Observation, Word
 from companion.item_bench import BenchReading, ItemBenchReader
 from companion.live_data import Item, LiveCatalog
@@ -38,7 +38,7 @@ STANDARD = Layout("16:9 frame", (0, 0, 1920, 1080))
 WIDE = Layout("Centered 16:9 viewport", (440, 0, 3000, 1440))
 
 
-def planning_frame(width, *, enemy=False, scout=False, far_ally=False, hidden=False, shift=0, unread=False,
+def planning_frame(width, *, enemy=False, opponents=False, scout=False, far_ally=False, hidden=False, shift=0, unread=False,
                    all_unread=False, stocked=False, item_row=None, deployment=False, hud_scale=1.0, faint=False):
     """A labeled capture-style fixture with framed, actual bundled item art."""
     image = Image.new("RGB", (1920, 1080), "#414a54")
@@ -73,8 +73,10 @@ def planning_frame(width, *, enemy=False, scout=False, far_ally=False, hidden=Fa
         health(995, 355, ally)
         health(765, 335, ally)
         health(738, 537, ally)
-    if enemy:
+    if enemy or opponents:
         health(785, 471, (210, 32, 37), (CAP,))
+    if opponents:
+        health(1145, 432, (210, 32, 37), (CAP,))
     if far_ally:
         health(735, 220, ally, (CAP,))
     if scout:
@@ -82,13 +84,17 @@ def planning_frame(width, *, enemy=False, scout=False, far_ally=False, hidden=Fa
     return image
 
 
-def level_four_frame(timer, *, deployment=False, shift=0, chooser=False):
+def level_four_frame(timer, *, deployment=False, shift=0, chooser=False, rail_limit=4, shifted_timer=False):
     """Synthesize the reported rails and two extra 115%-scale HUD rails."""
     scene = planning_frame(timer, hidden=True, deployment=deployment)
     draw = ImageDraw.Draw(scene)
+    if shifted_timer and timer:
+        draw.rectangle((720, 42, 1260, 75), fill="#414a54")
+        draw.rectangle((730, 65, 1248, 75), fill="#131a20")
+        draw.rectangle((1248 - timer, 67, 1247, 73), fill=(88, 207, 221))
     draw.rectangle((400, 339, 1300, 615), fill="#414a54")
     rails = ((630, 354, 63), (873, 365, 63), (1115, 410, 74), (1013, 518, 74))
-    for i, (x, y, width) in enumerate(rails):
+    for i, (x, y, width) in enumerate(rails[:rail_limit]):
         x += shift
         y += shift if i % 2 else 0
         draw.rectangle((x - 2, y - 2, x + width + 2, y + 11), fill="#101317")
@@ -320,14 +326,14 @@ class BoardItemTests(unittest.TestCase):
                                          home_shop=True, overlay=False)
                 self.assertEqual(reader.window.reason, "No consecutive planning round observed")
                 self.assertIsNone(reader.last_attempt["timerPx"])
-                if scene == {"deployment": True}:
+                if scene.get("deployment") and not scene.get("scout"):
                     self.assertIsNotNone(result, reader.last_attempt)
                     self.assertIn((GAUNTLET, 1), result.counts)
                 else:
                     self.assertIsNone(result)
                     self.assertFalse(reader.home_view)
 
-    def test_clicked_scan_reads_bench_and_board_and_blocked_scan_holds_inventory(self):
+    def test_clicked_scan_reads_both_locations_clears_empty_and_respects_return_home(self):
         source = LiveCatalog(lambda: self.catalog)
         source.refresh()
         feed = Feed(source)
@@ -336,44 +342,50 @@ class BoardItemTests(unittest.TestCase):
         worker.board_reader, worker.item_reader = BoardItemReader(), ItemBenchReader()
         votes = ConfirmReadings()
         size = (3440, 1440)
-        hud = SimpleNamespace(item_scan_shop_visible=HudReader().item_scan_shop_visible,
-                              observe=lambda _: self.fail("The manual scan must precede regular HUD OCR"))
+        hud = SimpleNamespace(observe=lambda _: self.fail("Analyze must precede regular HUD OCR"))
 
         def replay(scene, tray):
             frame = Image.new("RGB", size, "#394142")
             frame.paste(scene.resize((2560, 1440), Image.Resampling.BICUBIC), (440, 0))
             frame.paste(bench_frame(tray, size, 1.15).crop((0, 0, 187, 1440)), (0, 0))
-            ImageDraw.Draw(frame).text((923, 1259), "Buy XP", anchor="lm", fill="#f6ede0",
-                                       font=ImageFont.load_default(size=27))
+            token = feed.request_item_scan()
             worker.analyze(hud, votes, frame, perf_counter())
+            self.assertEqual(feed.read()["itemScan"]["id"], token)
+            return feed.read()
 
-        requested = feed.request_item_scan()
-        replay(planning_frame(None, deployment=True, item_row=(GAUNTLET,), hud_scale=1.15), [ROD])
-        state = feed.read()
+        # Neither deployment nor shop OCR is available. Red rails are never
+        # counted as the player's equipped items, even on a requested scan.
+        state = replay(planning_frame(None, opponents=True, item_row=(GAUNTLET,), hud_scale=1.15), [ROD])
         strip = {"loose": {ROD: 1}, "equipped": {GAUNTLET: 1}}
-        self.assertEqual(state["itemScan"], {"id": requested, "status": "read"})
+        self.assertEqual(state["itemScan"]["status"], "read")
         self.assertEqual(state["inventory"]["ownedStrip"], strip)
         self.assertIsNone(worker.board_reader.window.stage)
 
-        failures = (
-            ({"deployment": True, "hidden": True}, "No readable icons on your units or tray."),
-            ({"deployment": False, "scout": True}, "Return to your board to scan items."),
-            ({"deployment": True, "enemy": True}, "Items can’t be read during combat or on another board."),
-            ({"deployment": False}, "No home board visible during prep."),
-        )
-        for scene, message in failures:
-            with self.subTest(scene=scene):
-                requested = feed.request_item_scan()
-                replay(planning_frame(None, hud_scale=1.15, **scene), [])
-                self.assertEqual(feed.read()["itemScan"], {"id": requested, "status": "empty", "message": message})
-                self.assertEqual(feed.read()["inventory"]["ownedStrip"], strip)
+        state = replay(planning_frame(None, scout=True, hidden=True), [])
+        self.assertEqual(state["itemScan"]["message"], "Return to your board to scan items.")
+        self.assertEqual(state["inventory"]["ownedStrip"], strip)
 
-    def test_vetoes_scouting_visitors_foreign_bars_and_overlays(self):
+        state = replay(planning_frame(None, hidden=True, hud_scale=1.15), [])
+        self.assertEqual(state["itemScan"]["status"], "read")
+        self.assertEqual(state["itemScan"]["message"], "No items on your units or tray.")
+        self.assertEqual(state["inventory"]["itemTotals"], [])
+        self.assertEqual(state["inventory"]["ownedStrip"], {"loose": {}, "equipped": {}})
+
+    def test_analyze_explains_missing_catalog_even_with_visible_tray(self):
+        feed = Feed()
+        feed.set_capture("fixture")
+        frame = planning_frame(None, item_row=(GAUNTLET,))
+        frame.paste(bench_frame([ROD]).crop((0, 0, 140, 1080)), (0, 0))
+        token = feed.request_item_scan()
+        CaptureWorker(feed).scan_items_now(frame, perf_counter(), token)
+        state = feed.read()
+        self.assertEqual(state["itemScan"], {"id": token, "status": "read", "message": "Item data is unavailable right now."})
+        self.assertEqual(state["inventory"]["ownedStrip"]["loose"], {ROD: 1})
+
+    def test_automatic_board_scopes_vetoes_and_tolerates_shop_ocr_miss(self):
         for scene, expected in (({"scout": True}, "Return Home control visible"),
-                                ({"enemy": True}, "foreign or ambiguous health bars"),
-                                ({"far_ally": True}, "foreign or ambiguous health bars"),
-                                ({"home_shop": False}, "home shop unconfirmed or overlay visible"),
-                                ({"overlay": True}, "home shop unconfirmed or overlay visible")):
+                                ({"opponents": True}, "foreign health bars on the board"),
+                                ({"overlay": True}, "Chooser or carousel visible")):
             with self.subTest(scene=scene):
                 reader = BoardItemReader()
                 self.read(reader, 1, 170, stage="2-5")
@@ -383,6 +395,41 @@ class BoardItemTests(unittest.TestCase):
                 self.assertEqual(reader.last_attempt["reason"], expected)
                 self.assertIsNone(self.read(reader, 5, 300))
                 self.assertIsNotNone(self.read(reader, 6, 285))
+
+        reader = BoardItemReader()
+        self.read(reader, 1, 170, stage="2-5")
+        self.read(reader, 2, 345)
+        self.read(reader, 3, 330)
+        result = self.read(reader, 4, 315, enemy=True, far_ally=True, home_shop=False)
+        self.assertEqual(dict(result.counts), {ROD: 2, GAUNTLET: 1})
+        self.assertEqual(reader.last_attempt["foreignBars"], 1)
+        self.assertTrue(reader.last_attempt["shopHeld"])
+
+    def test_ultrawide_marker_and_partial_rail_reads_survive_gate_flicker(self):
+        reader = BoardItemReader()
+        layout = replace(WIDE, scale=1.15)
+        catalog = self.level_four_catalog()
+        result = None
+        timeline = ((319, 2, True), (None, 4, False), (310, 2, True), (None, 4, False))
+        for captured, (timer, count, shop) in enumerate(timeline, 1):
+            frame = level_four_frame(timer, deployment=True, rail_limit=count, shifted_timer=True)
+            result = reader.read(frame, layout, catalog, "2-6", captured, home_shop=shop, overlay=False)
+            self.assertEqual(reader.last_attempt["bars"], count, reader.last_attempt)
+            if timer:
+                self.assertAlmostEqual(reader.last_attempt["timerPx"], timer, delta=2)
+            self.assertTrue(reader.home_view)
+            if captured in (2, 3):
+                self.assertEqual(dict(result.counts), {MORELLO: 1, BODYGUARD: 1})
+                self.assertGreater(result.unread, 0)
+        self.assertEqual(dict(result.counts), {MORELLO: 1, ARCHANGEL: 1, BODYGUARD: 1})
+        self.assertEqual(reader.last_attempt["matchingBars"], 4)
+
+    def test_short_green_fill_keeps_equipped_rail_readable(self):
+        frame = planning_frame(None, item_row=(GAUNTLET,))
+        draw = ImageDraw.Draw(frame)
+        draw.rectangle((693 + 31, 420, 693 + 63, 423), fill="#101317")
+        result = BoardItemReader().scan_now(frame, STANDARD, self.catalog)
+        self.assertEqual(dict(result.counts), {GAUNTLET: 1})
 
     def test_combat_countdown_cannot_reopen_round(self):
         for transition in (None, 40, 345):
@@ -441,8 +488,9 @@ class BoardItemTests(unittest.TestCase):
                 self.assertEqual(state["itemBench"]["components"][0]["count"], 2)
                 self.assertEqual(state["inventory"]["observedCompleted"], {GAUNTLET: 1})
             if index in (7, 8):
-                self.assertFalse(state["itemBench"]["fresh"])
-                self.assertFalse(state["boardItems"]["fresh"])
+                self.assertTrue(state["itemBench"]["fresh"])
+                self.assertEqual(state["itemBench"]["components"][0]["count"], 1)
+                self.assertEqual(state["boardItems"]["fresh"], index == 8)
             if index == 9:
                 self.assertEqual(state["itemBench"]["status"], "partial")
                 self.assertEqual(state["itemBench"]["components"][0]["count"], 1)
@@ -455,26 +503,25 @@ class BoardItemTests(unittest.TestCase):
         self.assertEqual(history[-2]["boardCounts"], {GAUNTLET: 3, CAP: 1, ROD: 2})
         self.assertEqual(history[-1]["board"], "Return Home control visible")
 
-    def test_moving_or_unread_row_requires_new_agreement(self):
+    def test_moving_or_unread_row_keeps_matching_evidence_from_other_rows(self):
         reader = BoardItemReader()
         self.read(reader, 1, 170, stage="2-5")
         self.read(reader, 2, 345)
         self.read(reader, 3, 330)
-        self.assertIsNone(self.read(reader, 4, 315, shift=12))
-        self.assertEqual(reader.last_attempt["reason"], "board changed between frames")
-        self.assertIsNone(self.read(reader, 5, 300, shift=12, unread=True))
+        moved = self.read(reader, 4, 315, shift=12)
+        self.assertEqual(dict(moved.counts), {ROD: 1})
+        self.assertGreater(moved.unread, 0)
+        self.read(reader, 5, 300, shift=12, unread=True)
         result = self.read(reader, 6, 285, shift=12, unread=True)
-        self.assertIsNotNone(result, reader.last_attempt)
         self.assertEqual(dict(result.counts), {ROD: 2})
-        self.assertEqual(result.unread, 1)
-        self.assertIsNone(self.read(reader, 7, 270, shift=12, all_unread=True))
-        self.assertIsNone(self.read(reader, 8, 255, shift=12, all_unread=True))
-        self.assertEqual(reader.last_attempt["reason"], "equipped items unread")
-        self.assertIsNone(self.read(reader, 9, 240, shift=12, hidden=True))
-        result = self.read(reader, 10, 225, shift=12, hidden=True)
-        self.assertIsNotNone(result, reader.last_attempt)
+        self.assertGreaterEqual(result.unread, 1)
+        self.read(reader, 7, 270, shift=12, all_unread=True)
+        result = self.read(reader, 8, 255, shift=12, all_unread=True)
         self.assertEqual(result.counts, ())
-        self.assertEqual(result.unread, 0)
+        self.assertGreaterEqual(result.unread, 1)
+        self.read(reader, 9, 240, shift=12, hidden=True)
+        result = self.read(reader, 10, 225, shift=12, hidden=True)
+        self.assertEqual((result.counts, result.unread), ((), 0))
 
     def test_worker_reads_tray_in_home_planning_and_vetoes_scouter_with_visible_tray(self):
         source = LiveCatalog(lambda: self.catalog)
@@ -510,6 +557,71 @@ class BoardItemTests(unittest.TestCase):
         self.assertFalse(state["boardItems"]["fresh"])
         self.assertEqual(state["inventory"]["displayBenchItems"], {GAUNTLET: 1})
         self.assertEqual(state["inventory"]["observedCompleted"], {})
+
+    def test_combat_tray_updates_and_only_unseen_copies_expire(self):
+        source = LiveCatalog(lambda: self.catalog)
+        source.refresh()
+        feed = Feed(source)
+        feed.set_capture("fixture")
+        worker = CaptureWorker(feed)
+        worker.board_reader, worker.item_reader = BoardItemReader(), ItemBenchReader()
+        votes = ConfirmReadings()
+        old = "DA_Component_SparringGloves"
+        reading = {"gold": Reading(20, .99), "level": Reading(4, .99), "stage": Reading("2-6", .99)}
+        hud = SimpleNamespace(observe=lambda _: Observation(STANDARD, {}, reading, [], "2-6"))
+
+        def combat(at, tray):
+            frame = planning_frame(None, opponents=True)
+            frame.paste(bench_frame(tray).crop((0, 0, 140, 1080)), (0, 0))
+            with (patch("companion.capture.perf_counter", return_value=at),
+                  patch("companion.service.perf_counter", return_value=at)):
+                worker.analyze(hud, votes, frame, at)
+                return feed.read()
+
+        combat(100, [ROD, ROD, old])
+        state = combat(103, [ROD, ROD, old])
+        self.assertFalse(state["boardItems"]["fresh"])
+        self.assertEqual(state["inventory"]["ownedStrip"]["loose"], {ROD: 2, old: 1})
+        combat(106, [ROD, "unknown", BOW])
+        state = combat(109, [ROD, "unknown", BOW])
+        self.assertEqual(state["inventory"]["ownedStrip"]["loose"], {ROD: 2, BOW: 1})
+        for at in (112, 115, 118, 121):
+            state = combat(at, [ROD, "unknown", BOW])
+        self.assertEqual(state["inventory"]["ownedStrip"]["loose"], {ROD: 2, BOW: 1})
+        state = combat(103 + ITEM_EXPIRY_SECONDS, [ROD, "unknown", BOW])
+        self.assertEqual(state["inventory"]["ownedStrip"]["loose"], {ROD: 1, BOW: 1})
+        self.assertEqual({row["id"]: row["count"] for row in state["inventory"]["itemTotals"]}, {ROD: 1, BOW: 1})
+
+    def test_carousel_fast_path_samples_an_already_located_tray(self):
+        source = LiveCatalog(lambda: self.catalog)
+        source.refresh()
+        feed = Feed(source)
+        feed.set_capture("fixture")
+        worker = CaptureWorker(feed)
+        worker.item_reader = ItemBenchReader()
+        frame = bench_frame([ROD])
+        worker.item_reader.read(frame, STANDARD, self.catalog, 100)
+        worker.ring_mode = RingMode("2-4", STANDARD, frame.size, 100, 100)
+        worker.carousel_reader = SimpleNamespace(read=lambda *a, **kw: None, identified=True)
+        with patch("companion.service.perf_counter", return_value=101):
+            self.assertTrue(worker.analyze_ring(None, frame, 101))
+            self.assertEqual(feed.read()["inventory"]["ownedStrip"]["loose"], {ROD: 1})
+        self.assertEqual(worker.ring_mode.stage, "2-4")
+
+    def test_unseen_equipped_copy_expires_while_other_rail_still_reports(self):
+        live = LiveCatalog(lambda: self.catalog)
+        live.refresh()
+        feed = Feed(live)
+        feed.set_capture("fixture")
+
+        def record(at, counts, unread):
+            with patch("companion.service.perf_counter", return_value=at):
+                feed.update({}, at, board=BoardReading(self.catalog.patch, tuple(counts.items()), .99, unread))
+                return feed.read()["inventory"]["displayBoardItems"]
+
+        self.assertEqual(record(100, {CAP: 1, GAUNTLET: 1}, 0), {CAP: 1, GAUNTLET: 1})
+        self.assertEqual(record(119.9, {GAUNTLET: 1}, 1), {CAP: 1, GAUNTLET: 1})
+        self.assertEqual(record(120, {GAUNTLET: 1}, 1), {GAUNTLET: 1})
 
     def test_mid_round_attachment_and_stage_jump_stay_unconfirmed(self):
         reader = BoardItemReader()
@@ -640,8 +752,9 @@ class BoardItemTests(unittest.TestCase):
         self.assertEqual(crafted["itemTotals"], [{"id": CAP, "count": 1, "loose": 0, "equipped": 1}])
         for width in (350, 331, 310):
             end = replay("4-1", width, [], (CAP, GAUNTLET), gap=True)
-        self.assertEqual(end["displayBoardItems"], {GAUNTLET: 1})
-        self.assertEqual({row["id"] for row in end["itemTotals"]}, {GAUNTLET})
+        self.assertEqual(end["displayBoardItems"], {CAP: 1, GAUNTLET: 1})
+        self.assertEqual(end["observedCompleted"], {GAUNTLET: 1})
+        self.assertEqual({row["id"] for row in end["itemTotals"]}, {CAP, GAUNTLET})
         guarded = replay("4-1", 286, [ROD], (ROD,), scout=True)
         self.assertEqual(guarded["itemTotals"], end["itemTotals"])
         self.assertEqual(guarded["entered"], {})
@@ -671,7 +784,7 @@ class BoardItemTests(unittest.TestCase):
                     state = feed.read()
                     self.assertFalse(worker.board_reader.home_view)
                     self.assertFalse(state["boardItems"]["fresh"])
-                    self.assertFalse(state["itemBench"]["fresh"])
+                    self.assertEqual(state["itemBench"]["fresh"], not scout)
                     if stage != "2-1":
                         self.assertIsNone(state["carousel"]["bagSource"])
                 self.assertEqual(state["carousel"]["bagSource"], None if scout else "observed opener PvE")

@@ -12,13 +12,15 @@ from PIL import Image
 
 from .carousel_capture import ArtMatcher, MIN_MARGIN, artwork, carousel_round, viewport_box, viewport_frame
 from .comp_recommendation import round_number
+from .equipped_inventory import ITEM_AGREEMENT_SECONDS
 from .hud import Layout, REFERENCE_SIZE
 from .live_data import Catalog
-from .state import ConfirmReadings, FRESH_SECONDS, Reading
+from .state import FRESH_SECONDS
 
 # Reference coordinates after height-normalizing the centered game view.
 ARENA = (278, 148, 1642, 655)
 BOARD_Y = (270, 626)
+BOARD_X = (400, 1530)
 FRONTIER = 54  # Leave time for the transition and analysis latency.
 PLANNING_START = 245
 ITEM_SIDE = 25
@@ -51,18 +53,21 @@ def cyan(pixels: np.ndarray) -> np.ndarray:
     return (g >= 140) & (b >= 150) & (g - r >= 56) & (b - r >= 65) & (b - g >= -12)
 
 
-def planning_bar(pixels: np.ndarray) -> int | None:
-    """Require a dark, right-aligned timer trough with a continuous cyan fill."""
-    top, left = 32, 688
-    strip = pixels[top:71, left:1250]
+def planning_bar(pixels: np.ndarray, scale_hint: float = 1.0) -> int | None:
+    """Find the centered timer trough across common HUD scales."""
+    smallest, largest = min(.85, scale_hint), max(1.15, scale_hint)
+    center = REFERENCE_SIZE[0] / 2
+    top, left = round(32 * smallest), round(center - 272 * largest)
+    min_edge, max_edge = round(center + 160 * smallest), round(center + 275 * largest)
+    strip = pixels[top:round(71 * largest), left:max_edge + 15]
     mask = cyan(strip)
     spans = Counter(
         (int(a), int(b)) for row in mask for a, b in runs(row)
-        if 20 <= b - a <= 490 and 1120 <= left + b <= 1235
+        if 20 * smallest <= b - a <= 490 * largest and min_edge <= left + b <= max_edge
     )
     candidates = []
     for (begin, end), thickness in spans.items():
-        if not 3 <= thickness <= 13:
+        if not max(3, round(3 * smallest)) <= thickness <= round(13 * largest):
             continue
         rows = np.flatnonzero(np.all(mask[:, begin:end], axis=1))
         if len(rows) != thickness or rows[-1] - rows[0] + 1 != thickness:
@@ -215,11 +220,23 @@ def health_bars(pixels: np.ndarray, diagnostics: Counter | None = None) -> tuple
                     row[a:b] = True
             for x, end in runs(row):
                 width = end - x
-                if not 49 <= width <= 91 or x < 4 or end + 3 >= crop.shape[1]:
+                if not 22 <= width <= 91 or x < 4 or end + 3 >= crop.shape[1]:
                     continue
-                if mask[y - 1, x + 7:end - 7].mean() > .5:
+                # A damaged unit can expose only the start of its green fill.
+                # Recover the width only when that fill has a bordered dark rail.
+                if width < 49:
+                    lead_end = end
+                    dark_run = next((b for a, b in runs(dark[y:y + 4, end:min(x + 94, crop.shape[1])].mean(axis=0) >= .75)
+                                     if a == 0), 0)
+                    end = lead_end + dark_run - 2
+                    width = end - x
+                    if not 49 <= width <= 91:
+                        continue
+                else:
+                    lead_end = end
+                if mask[y - 1, x + 7:lead_end - 7].mean() > .5:
                     continue
-                if mask[y + 1, x + 4:end - 4].mean() < .82:
+                if mask[y + 1, x + 4:lead_end - 4].mean() < .82:
                     continue
                 if diagnostics is not None:
                     diagnostics["candidates"] += 1
@@ -234,24 +251,11 @@ def health_bars(pixels: np.ndarray, diagnostics: Counter | None = None) -> tuple
                     if diagnostics is not None:
                         diagnostics["bottom"] += 1
                     continue
-                if not enemy and mask[y, x:end].mean() < .87:
+                if not enemy and mask[y, x:lead_end].mean() < .87:
                     continue
                 found.append(Bar(left + int(x), top + y, int(width), enemy))
     return tuple(found)
 
-
-def same_board(current: tuple[Bar, ...], previous: tuple[Bar, ...]) -> bool:
-    if len(current) != len(previous):
-        return False
-    # Neighboring rails can change vertical sort order as they flicker by a
-    # few pixels. Match their positions instead of comparing array indexes.
-    remaining = list(previous)
-    for bar in current:
-        neighbors = [other for other in remaining if abs(bar.x - other.x) <= 6 and abs(bar.y - other.y) <= 6]
-        if len(neighbors) != 1:
-            return False
-        remaining.remove(neighbors[0])
-    return True
 
 
 @lru_cache(maxsize=1)
@@ -341,8 +345,7 @@ def read_slot(image: Image.Image, pixels: np.ndarray, dark: np.ndarray, left: in
 
 
 def scan_items(image: Image.Image, pixels: np.ndarray, bars: tuple[Bar, ...],
-               allowed: frozenset[str], rows: list[dict] | None = None,
-               *, strict: bool = False) -> tuple[tuple[tuple[str, int], ...], float, int]:
+               allowed: frozenset[str], rows: list[dict]) -> tuple[tuple[tuple[str, int], ...], float, int]:
     counts = Counter()
     lowest = 1.0
     unread = 0
@@ -363,7 +366,7 @@ def scan_items(image: Image.Image, pixels: np.ndarray, bars: tuple[Bar, ...],
         item_offset = None
         gap = False
         for slot in range(3):
-            bordered, scores = read_slot(image, pixels, dark, left, top, sizes, slot, gap or strict)
+            bordered, scores = read_slot(image, pixels, dark, left, top, sizes, slot, gap)
             if not scores:
                 # The item strip doesn't always start directly under the health
                 # fill. Still require a framed tile and a strong match nearby.
@@ -398,8 +401,7 @@ def scan_items(image: Image.Image, pixels: np.ndarray, bars: tuple[Bar, ...],
             if slots[i] is None:
                 slots[i] = "unread"
                 unread += 1
-        if rows is not None:
-            rows.append({"rail": [bar.x, bar.y, bar.width], "iconSizes": sizes, "slots": slots,
+        rows.append({"rail": [bar.x, bar.y, bar.width], "iconSizes": sizes, "slots": slots,
                          "itemOffsetPx": item_offset, "expandedSlots": broadened,
                          "expandedSizes": fallback_sizes if broadened else []})
     return tuple(sorted(counts.items())), lowest, unread
@@ -408,100 +410,122 @@ def scan_items(image: Image.Image, pixels: np.ndarray, bars: tuple[Bar, ...],
 @dataclass
 class BoardItemReader:
     window: PlanningWindow = field(default_factory=PlanningWindow)
-    agreement: ConfirmReadings = field(default_factory=lambda: ConfirmReadings(("board",)))
-    previous: tuple[tuple[Bar, ...], float] | None = None
+    previous: list[tuple[Bar, tuple[str | None, ...], float]] = field(default_factory=list)
     viewport: tuple[float, float, float, float] | None = None
     patch: str | None = None
     last_attempt: dict | None = None
     home_view: bool = field(default=False, init=False)
+    last_home_shop: float | None = None
 
     def reset(self) -> None:
-        self.agreement.reset()
-        self.previous = None
+        self.previous.clear()
         self.home_view = False
+        self.last_home_shop = None
 
     def read(self, frame: Image.Image, layout: Layout, catalog: Catalog | None, stage: str | None, captured: float,
              *, home_shop: bool, overlay: bool, verify_shop: Callable[[Image.Image], bool] | None = None
              ) -> BoardReading | None:
         view = viewport_box(layout)
-        if view != self.viewport or (catalog and catalog.patch) != self.patch:
+        if view != self.viewport or (catalog and catalog.patch) != self.patch or (stage is not None and stage != self.window.stage):
             self.reset()
             self.viewport, self.patch = view, catalog.patch if catalog else None
         image = viewport_frame(frame, layout)
         pixels = np.asarray(image, dtype=np.int16)
-        width = planning_bar(pixels)
+        width = planning_bar(pixels, layout.scale)
         phase = self.window.observe(stage, width, captured)
         blocked = overlay or carousel_round(stage or self.window.stage)
-        marker = not blocked and not phase and not self.window.finished and deployment_marker(image)
-        result = self._scan(image, pixels, catalog, phase or marker, blocked,
-                            lambda: home_shop or (verify_shop is not None and verify_shop(image)), captured)
-        if marker and self.home_view and stage is not None and self.window.closed:
+        scouting = return_home(pixels)
+        marker = not blocked and not scouting and not phase and deployment_marker(image)
+        self.home_view = False
+        self.last_attempt = {"timerPx": width, "deploymentMarker": marker, "planningEnded": self.window.finished,
+                             "scouting": scouting, "shopHeld": False}
+        if blocked or scouting:
+            self.reset()
+            self.last_attempt["reason"] = "Return Home control visible" if scouting else "Chooser or carousel visible"
+            return None
+        if not (phase or marker):
+            if self.window.finished:
+                self.reset()
+            self.last_attempt["reason"] = "planning countdown unconfirmed"
+            return None
+        if home_shop or (verify_shop is not None and verify_shop(image)):
+            self.last_home_shop = captured
+        elif self.last_home_shop is None or captured - self.last_home_shop >= ITEM_AGREEMENT_SECONDS:
+            self.last_attempt["reason"] = "home shop unconfirmed"
+            return None
+        else:
+            self.last_attempt["shopHeld"] = True
+
+        self.last_attempt["planningEvidence"] = "deployment marker" if marker else "falling timer"
+        result = self._scan(image, pixels, catalog, captured)
+        if marker and self.home_view and stage is not None and self.window.closed and not self.window.finished:
             self.window.confirm_deployment(width, captured)
-        self.last_attempt.update(timerPx=width, deploymentMarker=marker, planningEnded=self.window.finished)
         return result
 
     def scan_now(self, frame: Image.Image, layout: Layout, catalog: Catalog | None,
-                 verify_shop: Callable[[Image.Image], bool], *, overlay: bool = False) -> BoardReading | None:
-        """Read one frame without consulting or advancing the automatic planning reader."""
+                 *, overlay: bool = False) -> BoardReading | None:
+        """Inspect the current friendly rails with the automatic reader's matcher."""
         image = viewport_frame(frame, layout)
         pixels = np.asarray(image, dtype=np.int16)
-        marker = deployment_marker(image)
-        result = self._scan(image, pixels, catalog, marker, overlay, lambda: verify_shop(image), None)
-        self.last_attempt.update(deploymentMarker=marker, scanRequested=True)
-        return result
+        scouting = return_home(pixels)
+        self.last_attempt = {"scanRequested": True, "scouting": scouting}
+        if scouting or overlay:
+            self.last_attempt["reason"] = "Return Home control visible" if scouting else "Chooser or carousel visible"
+            return None
+        return self._scan(image, pixels, catalog, None)
 
-    def _scan(self, image: Image.Image, pixels: np.ndarray, catalog: Catalog | None, planning: bool,
-              overlay: bool, shop_visible: Callable[[], bool], captured: float | None) -> BoardReading | None:
-        one_shot = captured is None
+    def _scan(self, image: Image.Image, pixels: np.ndarray, catalog: Catalog | None,
+              captured: float | None) -> BoardReading | None:
+        if catalog is None:
+            self.last_attempt["reason"] = "item catalog unavailable"
+            return None
         rail_diagnostics = Counter()
-        self.home_view = False
-        reason = "No visible deployment marker" if one_shot else "planning countdown unconfirmed"
-        if (one_shot or planning) and return_home(pixels):
-            reason = "Return Home control visible"
-        elif planning and not overlay:
-            bars = health_bars(pixels, rail_diagnostics)
-            own = tuple(b for b in bars if not b.enemy and BOARD_Y[0] <= b.y < BOARD_Y[1])
-            if any(b.enemy for b in bars) or any(b.y < BOARD_Y[0] or BOARD_Y[1] <= b.y < 649 for b in bars):
-                reason = "foreign or ambiguous health bars"
-            elif not own or len(own) > 12:
-                reason = "board health bars unconfirmed"
-            elif not shop_visible():
-                reason = "home shop unconfirmed or overlay visible"
-            else:
-                self.home_view = True
-                previous = self.previous
-                if captured is not None:
-                    self.previous = own, captured
-                    if previous is not None and (not 0 < captured - previous[1] < FRESH_SECONDS
-                            or not same_board(own, previous[0])):
-                        self.agreement.reset()
-                        self.last_attempt = {"reason": "board changed between frames", "bars": len(own),
-                                             "previousBars": len(previous[0]), "railDiagnostics": dict(rail_diagnostics)}
-                        return None
-                if catalog is None:
-                    self.last_attempt = {"reason": "item catalog unavailable"}
-                    return None
-                allowed = frozenset(item.id for item in catalog.items
-                                    if item.kind not in ("consumables", "charms"))
-                rows = []
-                counts, confidence, unread = scan_items(image, pixels, own, allowed, rows, strict=one_shot)
-                self.last_attempt = {"bars": len(own), "rows": rows, "counts": dict(counts), "unread": unread,
-                                     "railDiagnostics": dict(rail_diagnostics)}
-                if one_shot:
-                    self.last_attempt["reason"] = "confirmed" if counts else "equipped items unread"
-                    return BoardReading(catalog.patch, counts, confidence, unread) if counts else None
-                if unread and not counts:
-                    self.agreement.reset()
-                    self.last_attempt["reason"] = "equipped items unread"
-                    return None
-                result = self.agreement.update({"board": Reading(repr(counts), confidence)}, captured)["board"]
-                self.last_attempt["reason"] = "confirmed" if result.value is not None else "awaiting another frame"
-                return BoardReading(catalog.patch, counts, result.confidence, unread) if result.value is not None else None
-        elif planning:
-            reason = "home shop unconfirmed or overlay visible"
-        if not one_shot:
+        bars = tuple(bar for bar in health_bars(pixels, rail_diagnostics) if BOARD_Y[0] <= bar.y < BOARD_Y[1])
+        own = tuple(bar for bar in bars if not bar.enemy)
+        foreign = sum(bar.enemy and BOARD_X[0] <= bar.x + bar.width / 2 < BOARD_X[1] for bar in bars)
+        self.last_attempt.update(bars=len(own), foreignBars=foreign, railDiagnostics=dict(rail_diagnostics))
+        if captured is not None and foreign >= 2:
             self.reset()
-        self.last_attempt = {"reason": reason}
-        if rail_diagnostics:
-            self.last_attempt["railDiagnostics"] = dict(rail_diagnostics)
-        return None
+            self.last_attempt["reason"] = "foreign health bars on the board"
+            return None
+        if not own or len(own) > 12:
+            self.last_attempt["reason"] = "board health bars unconfirmed"
+            return None
+        self.home_view = True
+        allowed = frozenset(item.id for item in catalog.items if item.kind not in ("consumables", "charms"))
+        rows = []
+        counts, confidence, unread = scan_items(image, pixels, own, allowed, rows)
+        self.last_attempt.update(rows=rows, counts=dict(counts), unread=unread)
+        if captured is None:
+            self.last_attempt["reason"] = "confirmed" if not unread or counts else "equipped items unread"
+            return BoardReading(catalog.patch, counts, confidence, unread)
+
+        prior = [row for row in self.previous if 0 < captured - row[2] < ITEM_AGREEMENT_SECONDS]
+        agreed = Counter()
+        matching_rows = confirmed_slots = unresolved_slots = 0
+        current = []
+        for rail, row in zip(own, rows):
+            slots = tuple(row["slots"])
+            current.append((rail, slots, captured))
+            neighbors = [old for old in prior if abs(rail.x - old[0].x) <= 7 and abs(rail.y - old[0].y) <= 7]
+            if len(neighbors) != 1:
+                unresolved_slots += len(slots)
+                continue
+            old = neighbors[0]
+            prior.remove(old)
+            matching_rows += 1
+            for ident, previous in zip(slots, old[1]):
+                if ident != previous or ident == "unread":
+                    unresolved_slots += 1
+                    continue
+                confirmed_slots += 1
+                if ident:
+                    agreed[ident] += 1
+        self.previous = current + prior
+        unresolved_slots += len(prior)
+        self.last_attempt.update(matchingBars=matching_rows, confirmedCounts=dict(agreed), confirmedUnread=unresolved_slots)
+        if not matching_rows or (not confirmed_slots and not unread):
+            self.last_attempt["reason"] = "awaiting another frame"
+            return None
+        self.last_attempt["reason"] = "partial" if unresolved_slots else "confirmed"
+        return BoardReading(catalog.patch, tuple(sorted(agreed.items())), confidence, unresolved_slots)

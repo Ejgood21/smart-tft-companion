@@ -35,10 +35,8 @@ STATUSES: dict[bytes, CaptureStatus] = {
 }
 SCAN_MESSAGES = {
     "Return Home control visible": "Return to your board to scan items.",
-    "No visible deployment marker": "No home board visible during prep.",
-    "foreign or ambiguous health bars": "Items can’t be read during combat or on another board.",
+    "Chooser or carousel visible": "Return to your board to scan items.",
     "board health bars unconfirmed": "No friendly unit bars were readable.",
-    "home shop unconfirmed or overlay visible": "Open your shop during prep to scan items.",
     "item catalog unavailable": "Item data is unavailable right now.",
     "equipped items unread": "No readable icons on your units or tray.",
 }
@@ -152,9 +150,14 @@ class CaptureWorker:
             if stage is not None and stage != mode.stage:
                 return False
         ring = self.carousel_reader.read(image, mode.layout, catalog, mode.stage, False, timestamp, fast=True)
+        tray = None
         if self.carousel_reader.identified:
             mode.last_icon = timestamp
-        self.feed.update({}, timestamp, carousel=ring, ring_only=True)
+            if self.item_reader:
+                # The ring still uses its fast path. Only sample an already
+                # located tray if its borders remain visible in this frame.
+                tray = self.item_reader.read(image, mode.layout, catalog, timestamp, known_grid_only=True)
+        self.feed.update({}, timestamp, carousel=ring, bench=tray, ring_only=True)
         # Let the final item disappear immediately, then return to ordinary
         # capture if the ring has been empty long enough to indicate a transition.
         if timestamp - mode.last_icon > 1.15:
@@ -186,7 +189,7 @@ class CaptureWorker:
         self._match = match
         manual_scan = self.feed.pending_item_scan(timestamp)
         if manual_scan is not None:
-            self.scan_items_now(reader, image, timestamp, manual_scan)
+            self.scan_items_now(image, timestamp, manual_scan)
             return
         if self.analyze_ring(reader, image, timestamp):
             return
@@ -288,19 +291,19 @@ class CaptureWorker:
                              "viewport": observation.layout.viewport, "window": self.board_reader.window.reason,
                              "overlay": chooser_open or carousel is not None}
         home_planning = bool(self.board_reader and self.board_reader.home_view)
-        tray = self.item_reader.read(image, observation.layout, catalog, timestamp,
-                                     home_planning or opener_home) if self.item_reader else None
-        if opener_home:
-            self.item_reader.last_attempt["openerLootOnly"] = True
+        tray = None
+        if self.item_reader:
+            scouting = (board_attempt or {}).get("scouting")
+            if scouting:
+                self.item_reader.reset()
+                self.item_reader.last_attempt = {"visible": False, "attempted": False, "reason": "Return Home control visible"}
+            else:
+                tray = self.item_reader.read(image, observation.layout, catalog, timestamp)
         overlay_comp = self.academy_overlay.read(image, catalog) if self.academy_overlay else None
         if perf_counter() - timestamp >= FRESH_SECONDS:
             confirmed.reset()
             if self.shop_reader:
                 self.shop_reader.agreement.reset()
-            if self.item_reader:
-                self.item_reader.reset()
-            if self.board_reader:
-                self.board_reader.reset()
             if self.carousel_reader:
                 self.carousel_reader.reset()
         self.feed.update(readings, timestamp, {
@@ -319,25 +322,34 @@ class CaptureWorker:
             "boardItems": board_attempt,
             "academyOverlay": self.academy_overlay.last_attempt if self.academy_overlay else None,
             "carouselCandidates": len(carousel.candidates) if carousel else None,
-        }, offer, shop, tray if home_planning else None, carousel, (catalog.patch, held) if catalog and held else None,
+        }, offer, shop, tray, carousel, (catalog.patch, held) if catalog and held else None,
             board, academy_pin=(catalog, overlay_comp) if catalog and overlay_comp else None,
-            opener_bench=tray if opener_home else None)
+            loot_eligible=home_planning or opener_home)
 
-    def scan_items_now(self, reader: HudReader, image: Image.Image, timestamp: float, token: float) -> None:
+    def scan_items_now(self, image: Image.Image, timestamp: float, token: float) -> None:
         layout = self.last_layout if self.last_frame_size == image.size else None
         layout = layout or Layout("Full frame", (0, 0, *image.size))
         catalog, _ = self.feed.catalog()
-        # Use independent readers so a click cannot advance the timer, alter
-        # automatic frame agreement, or inherit an earlier home-view decision.
         board_reader, bench_reader = BoardItemReader(), ItemBenchReader()
-        overlay = reroll_button_row(image, layout) is not None
-        board = board_reader.scan_now(image, layout, catalog, reader.item_scan_shop_visible, overlay=overlay)
-        bench = bench_reader.read(image, layout, catalog, timestamp, True, one_shot=True) if board_reader.home_view else None
+        recent_carousel = (self.match_stage_at is not None and timestamp - self.match_stage_at < FRESH_SECONDS
+                           and carousel_round(self.match_stage))
+        blocked = bool(self.ring_mode or recent_carousel or reroll_button_row(image, layout) is not None)
+        board = board_reader.scan_now(image, layout, catalog, overlay=blocked)
+        bench = None
+        if not blocked and not board_reader.last_attempt["scouting"]:
+            bench = bench_reader.read(image, layout, catalog, timestamp, one_shot=True)
+
         reason = board_reader.last_attempt["reason"]
-        message = SCAN_MESSAGES.get(reason, "No readable icons on your units or tray.")
-        if bench and board is None:
+        if reason == "item catalog unavailable" or blocked or board_reader.last_attempt["scouting"]:
+            message = SCAN_MESSAGES[reason]
+        elif board is None and bench is not None:
             message = "Scanned the tray. No equipped items were readable."
-        elif board or bench:
+        elif board is not None and not board.counts and not (bench and bench.counts):
+            message = ("No items on your units or tray." if not board.unread and bench and not bench.unread
+                       else "No readable icons on your units or tray.")
+        elif board is None:
+            message = SCAN_MESSAGES[reason]
+        else:
             message = None
         self.feed.finish_item_scan(token, timestamp, board, bench, message,
                                    {"boardItems": board_reader.last_attempt, "itemBench": bench_reader.last_attempt})
