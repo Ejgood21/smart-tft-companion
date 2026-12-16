@@ -1,12 +1,15 @@
 """Load patch-matched recommendation data from Academy and MetaTFT."""
 
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, replace
+from datetime import datetime, timezone
 from hashlib import sha256
 from http.client import HTTPException
 import json
+import os
+from pathlib import Path
 import re
+from tempfile import NamedTemporaryFile
 from threading import Event, Lock, Thread
 from time import perf_counter
 from urllib.parse import urlencode
@@ -21,6 +24,17 @@ RANKS = "CHALLENGER,DIAMOND,EMERALD,GRANDMASTER,MASTER,PLATINUM"
 COMP_TIERS = ("S", "A", "B", "X", "C", "D")
 AUGMENT_TYPES = frozenset(("ITEMS", "ECON", "COMBAT", "EMBLEM", "HERO"))
 DAY_MS = 86_400_000
+CACHE_SCHEMA = 1
+# Set of the recipe snapshot embedded in carousel.js.
+BUNDLED_SET = 18
+DATA_ERRORS = (OSError, HTTPException, ValueError, KeyError, TypeError, AttributeError, IndexError)
+
+
+def catalog_cache_path() -> Path:
+    if local_app_data := os.environ.get("LOCALAPPDATA"):
+        return Path(local_app_data) / "Smart TFT Companion" / "catalog.json"
+    data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
+    return data / "smart-tft-companion" / "catalog.json"
 
 
 @dataclass(frozen=True)
@@ -100,6 +114,7 @@ class Catalog:
     carousel_snapshot: bytes = b""
     carousel_revision: str | None = None
     augment_tiers: tuple[tuple[str, int, str, str], ...] = ()
+    fetched_at: str | None = None
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -145,38 +160,94 @@ def guide_updated(timestamp) -> int:
     return int(updated.timestamp() * 1000) if updated.tzinfo is not None else 0
 
 
-def verified_patch(game_set: int, guides: list[dict], sources: tuple[dict, ...], overall: dict, items: dict) -> str:
-    days = [row for row in overall["games"] if row.get("count", 0) > 0
-            and type(row.get("day")) is int and row["day"] > 0]
-    latest_day = min((row["day"] for row in days), default=None)
-    current = {game_patch(row) for row in days if row["day"] == latest_day}
-    builds = {patch_id(row["patch"], row.get("b_patch_version")) for row in items["build_games"]}
+def previous_numeric(label: str) -> str:
+    major, minor = numeric_patch(label).split(".")
+    return f"{major}.{int(minor) - 1}"
+
+
+def resolved_patch(payload: dict) -> str:
+    resolved = payload.get("resolved_patch") or {}
+    return patch_id(resolved.get("patch"), resolved.get("b_patch_version"))
+
+
+def academy_page_patch(fetch) -> str:
+    # Svelte serializes fields as indexes into each node's data array.
+    try:
+        for node in fetch(ACADEMY, "/tierlist/comps/__data.json")["nodes"]:
+            values = (node or {}).get("data")
+            root = values[0] if values else None
+            ref = root.get("patch") if isinstance(root, dict) else None
+            if type(ref) is int and 0 <= ref < len(values) and (label := patch_id(values[ref])):
+                return label
+    except DATA_ERRORS:
+        pass
+    return ""
+
+
+def patch_window(labels: list[tuple[int, str]], base: str, meta_updated: int) -> int:
+    oldest = max((day for day, label in labels if label == base), default=0)
+    first_other = min((day for day, label in labels if label != base), default=float("inf"))
+    first_full_day = min(first_other - 1, oldest)
+    return meta_updated // DAY_MS * DAY_MS - (first_full_day - 1) * DAY_MS if first_full_day >= 1 else 0
+
+
+def verified_patch(game_set: int, guides: list[dict], sources: tuple[dict, ...],
+                   overall: dict, items: dict, fetch) -> tuple[str, str]:
+    days = [(row["day"], game_patch(row)) for row in overall["games"]
+            if row.get("count", 0) > 0 and type(row.get("day")) is int and row["day"] > 0]
+    latest_day = min((day for day, _ in days), default=None)
+    current = {label for day, label in days if day == latest_day}
+    builds = {patch_id(row["patch"], row.get("b_patch_version")) for row in items.get("build_games", ())}
+    empty_builds = items.get("builds") == [] and not builds
+    overall_patch, items_patch = resolved_patch(overall), resolved_patch(items)
     patch = max(current, default="")
+    if overall_patch or items_patch:
+        if overall_patch != items_patch:
+            raise ValueError("Academy and MetaTFT patches differ")
+        patch = overall_patch
     base = numeric_patch(patch)
     prefix = f"{game_set}."
-    # A hotfix can land mid-day. Keep its label and require fresh builds for it.
-    if (not base.startswith(prefix) or {numeric_patch(label) for label in current | builds} != {base}
-            or max(builds, default="") != patch):
+    if not base.startswith(prefix):
         raise ValueError("Academy and MetaTFT patches differ")
 
-    academy = {numeric_patch(label) for entry in (*sources, *guides)
-               if (label := patch_id(entry.get("patch"))).startswith(prefix)}
-    if academy:
-        if academy != {base}:
-            raise ValueError("Academy and MetaTFT patches differ")
-        return patch
+    # On rollout day game counts can still include yesterday's patch. Only
+    # both endpoints explicitly resolving to the new patch can disambiguate it.
+    allowed_days = {base, previous_numeric(base)} if overall_patch else {base}
+    current_revision = max((label for label in current if numeric_patch(label) == base), default="")
+    builds_match = empty_builds or ({numeric_patch(label) for label in builds} == {base} and max(builds) == patch)
+    if ({numeric_patch(label) for label in current} - allowed_days
+            or (current_revision and current_revision != patch) or not builds_match):
+        raise ValueError("Academy and MetaTFT patches differ")
 
-    # Match v1's patch window check when current-set Academy guides omit a patch.
-    labels = [(row["day"], numeric_patch(game_patch(row))) for row in days]
-    latest_other = min((day for day, label in labels if label != base), default=float("inf"))
-    oldest_current = max(day for day, label in labels if label == base)
-    first_full_day = min(latest_other - 1, oldest_current)
+    academy = {label for row in (*sources, *guides) if (label := patch_id(row.get("patch"))).startswith(prefix)}
+    if not academy and (label := academy_page_patch(fetch)).startswith(prefix):
+        academy.add(label)
+    labels = [(day, numeric_patch(label)) for day, label in days]
     meta_updated = overall.get("updated", 0)
-    current_window = meta_updated // DAY_MS * DAY_MS - (first_full_day - 1) * DAY_MS
-    academy_updated = guide_updated(sources[0].get("lastUpdated")) or max(guide_updated(g.get("updated")) for g in guides)
-    if not (first_full_day >= 1 and 0 < current_window <= academy_updated <= meta_updated):
+    academy_updated = max(guide_updated(sources[0].get("lastUpdated")),
+                          max((guide_updated(g.get("updated")) for g in guides), default=0))
+
+    if academy:
+        academy_bases = {numeric_patch(label) for label in academy}
+        if academy_bases == {base}:
+            return patch, patch
+        if academy_bases != {previous_numeric(base)}:
+            raise ValueError("Academy and MetaTFT patches differ")
+        old = next(iter(academy_bases))
+        # An older numeric patch in the history gives a bounded start for the
+        # Academy patch. A truncated history alone cannot prove staleness.
+        older = [(day, label) for day, label in labels if label and label not in (base, old)]
+        if older:
+            window = patch_window([(day, label) for day, label in labels if label != base], old, meta_updated)
+            if window and academy_updated and academy_updated < window:
+                raise ValueError("Academy guides are stale")
+        return patch, max(academy)
+
+    # If Academy supplies no current-set label, keep the full-day window check.
+    window = patch_window(labels, base, meta_updated)
+    if not (0 < window <= academy_updated <= meta_updated):
         raise ValueError("Academy and MetaTFT patches could not be matched")
-    return patch
+    return patch, patch
 
 
 def augment_id(row) -> str | None:
@@ -360,11 +431,27 @@ def load_catalog(fetch=get_json) -> Catalog:
 
     if any(m.get("unit") != unit or m.get("tft_set") != f"TFTSet{game_set}" for m in (overall, items)):
         raise ValueError("Academy and MetaTFT sets differ")
-    patch = verified_patch(game_set, guides, (guide_data, augments_data, champion_data, item_data), overall, items)
+    patch, academy_patch = verified_patch(game_set, guides, (guide_data, augments_data, champion_data, item_data),
+                                          overall, items, fetch)
+    snapshot = {
+        "patch": patch, "set": game_set, "guides": guides, "champions": champion_data["champions"],
+        "items": item_data["items"], "augments": augments_data["augments"], "traits": traits,
+        "sourceUpdated": max((str(g.get("updated") or "") for g in guides), default=""),
+    }
+    if academy_patch != patch:
+        snapshot["academyPatch"] = academy_patch
+    return catalog_from_snapshot(snapshot, augment_tiers)
 
-    assets = augments_data["augments"]
-    unit_assets = champion_data["champions"]
-    item_rows = item_data["items"]
+
+def catalog_from_snapshot(data: dict, augment_tiers: tuple[tuple[str, int, str, str], ...]) -> Catalog:
+    patch, game_set = data["patch"], data["set"]
+    if type(game_set) is not int or not patch_id(patch).startswith(f"{game_set}."):
+        raise ValueError("Invalid catalog version")
+    if "academyPatch" in data and numeric_patch(patch_id(data["academyPatch"])) != previous_numeric(patch):
+        raise ValueError("Invalid Academy patch")
+    guides, assets, unit_assets, item_rows = data["guides"], data["augments"], data["champions"], data["items"]
+    if any(g.get("set") != game_set or not g.get("isPublic") for g in guides):
+        raise ValueError("Invalid catalog guides")
     if any(a.get("set", game_set) != game_set for a in (*assets, *unit_assets, *item_rows)):
         raise ValueError("Academy returned mixed-set assets")
     components = {row["apiName"] for row in item_rows if not row.get("disabled") and row.get("type") == "components"}
@@ -394,21 +481,60 @@ def load_catalog(fetch=get_json) -> Catalog:
                   for g in guides if g.get("id") and g.get("title") and g.get("tier") in COMP_TIERS)
     if not augments or not comps or not champions or not components or not any(item.recipe for item in items):
         raise ValueError("Empty Academy catalog")
-    # Carousel's original v1 model normalizes these same verified API objects.
-    snapshot = json.dumps({
-        "patch": patch, "set": game_set, "guides": guides, "champions": unit_assets,
-        "items": item_rows, "augments": assets, "traits": traits,
-        "sourceUpdated": max((str(g.get("updated") or "") for g in guides), default=""),
-    }, separators=(",", ":"), allow_nan=False).encode()
+    # Canonical order makes unchanged source objects compare identically.
+    snapshot = json.dumps(data, separators=(",", ":"), allow_nan=False, sort_keys=True).encode()
     return Catalog(patch, game_set, augments, comps, champions, items, snapshot, sha256(snapshot).hexdigest()[:16], augment_tiers)
 
 
-class LiveCatalog:
-    """Publish successful in-memory refreshes and discard them on any failure."""
+def load_saved_catalog(path: Path) -> Catalog | None:
+    try:
+        data = json.loads(path.read_bytes())
+        if type(data["schemaVersion"]) is not int or data["schemaVersion"] != CACHE_SCHEMA:
+            return None
+        if not guide_updated(data["fetchedAt"]) or data["snapshot"]["set"] < BUNDLED_SET:
+            return None
+        tiers = []
+        for stage, rarity, ident, tier in data["augmentTiers"]:
+            if (stage not in ("All", "2-1", "3-2", "4-2") or rarity not in (1, 2, 3)
+                    or not isinstance(ident, str) or tier not in ("S", "A", "B", "C")):
+                raise ValueError("Invalid augment tier")
+            tiers.append((stage, rarity, ident, tier))
+        catalog = catalog_from_snapshot(data["snapshot"], tuple(tiers))
+        return replace(catalog, fetched_at=data["fetchedAt"])
+    except DATA_ERRORS:
+        return None
 
-    def __init__(self, load=load_catalog, clock=perf_counter) -> None:
+
+def save_catalog(path: Path, catalog: Catalog) -> Catalog:
+    fetched_at = datetime.now(timezone.utc).isoformat()
+    record = dict(schemaVersion=CACHE_SCHEMA, fetchedAt=fetched_at, snapshot=json.loads(catalog.carousel_snapshot),
+                  augmentTiers=catalog.augment_tiers)
+    tmp = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False) as file:
+            tmp = Path(file.name)
+            file.write(json.dumps(record, separators=(",", ":"), allow_nan=False, sort_keys=True).encode())
+            file.flush()
+            os.fsync(file.fileno())
+        tmp.replace(path)
+    finally:
+        if tmp is not None:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+    return replace(catalog, fetched_at=fetched_at)
+
+
+class LiveCatalog:
+    """Publish live data and retain the last successfully saved catalog."""
+
+    def __init__(self, load=load_catalog, clock=perf_counter, cache_path: Path | None = None) -> None:
         self._load = load
         self._clock = clock
+        self._cache_path = cache_path
+        self._saved = load_saved_catalog(cache_path) if cache_path is not None else None
         self._lock = Lock()
         self._catalog = None
         self._loaded_at = None
@@ -419,22 +545,29 @@ class LiveCatalog:
 
     def read(self) -> tuple[Catalog | None, str]:
         with self._lock:
-            if self._loaded_at is None:
-                return None, self._status
-            if self._clock() - self._loaded_at >= DATA_TTL_SECONDS:
-                return None, "unavailable"
-            return self._catalog, self._status
+            if self._loaded_at is not None and self._clock() - self._loaded_at < DATA_TTL_SECONDS:
+                return self._catalog, "live"
+            if self._saved is not None and self._saved.game_set >= BUNDLED_SET:
+                return self._saved, "saved"
+            return None, "unavailable" if self._loaded_at is not None else self._status
 
     def refresh(self) -> None:
         with self._lock:
             revision = self._revision
         try:
             catalog = self._load()
-        except (OSError, HTTPException, ValueError, KeyError, TypeError, AttributeError, IndexError):
+        except DATA_ERRORS:
             catalog = None
         with self._lock:
             if revision != self._revision:
                 return
+            if catalog and self._cache_path is not None and (self._saved is None
+                    or catalog.carousel_snapshot != self._saved.carousel_snapshot
+                    or catalog.augment_tiers != self._saved.augment_tiers):
+                try:
+                    self._saved = save_catalog(self._cache_path, catalog)
+                except (OSError, ValueError, TypeError):
+                    pass
             self._catalog = catalog
             self._loaded_at = self._clock() if catalog else None
             self._status = "live" if catalog else "unavailable"

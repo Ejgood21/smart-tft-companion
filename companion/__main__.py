@@ -4,7 +4,7 @@ import sys
 import webbrowser
 
 from companion.capture import CaptureWorker
-from companion.live_data import LiveCatalog
+from companion.live_data import LiveCatalog, catalog_cache_path
 from companion.service import FEED_PORT, LOOPBACK, Feed, make_server
 
 
@@ -12,7 +12,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Serve the visible TFT HUD on your own PC.")
     parser.add_argument("--fixture", type=Path, help="Replay a local screenshot for verification.")
     args = parser.parse_args()
-    catalog = LiveCatalog() if args.fixture is None else None
+    catalog = LiveCatalog(cache_path=catalog_cache_path()) if args.fixture is None else None
     feed = Feed(catalog)
     capture = CaptureWorker(feed, args.fixture)
     try:

@@ -12,8 +12,9 @@ module.exports = function createAcademy({DATA, ACADEMY_BUNDLED, byId, PivotPlann
   /* Public TFT Academy data. Team codes contain champions, never item builds. */
   return {
     cacheKey:'carousel-academy-v7', snapshot:ACADEMY_BUNDLED, itemMap:new Map(),
-    requireLive, live:false, revision:0, liveMetaUnit:'',
-    isCurrent(){return !requireLive||this.live;},
+    requireLive, live:false, status:'loading', fetchedAt:null, revision:0, liveMetaUnit:'',
+    isCurrent(){return !requireLive||this.live||this.status==='saved';},
+    useBundled(){this.useSnapshot(ACADEMY_BUNDLED);},
     normalizeName(s){return String(s).toLowerCase().replace(/[^a-z0-9]/g,'');},
     decodeCode(text){
       const code=String(text).trim();
@@ -147,7 +148,7 @@ module.exports = function createAcademy({DATA, ACADEMY_BUNDLED, byId, PivotPlann
         .filter(t=>t&&typeof t.apiName==='string'&&t.apiName&&typeof t.id==='string'&&t.id&&typeof t.name==='string'&&t.name)
         .map(t=>({apiName:t.apiName,id:t.id,name:t.name}));
       if(!guides.length)throw new Error('Unexpected or empty tierlist data.');
-      return {patch:snapshot.patch,set:snapshot.set,source:academySource,sourceUpdated:String(snapshot.sourceUpdated||snapshot.updated||''),
+      return {patch:snapshot.patch,academyPatch:snapshot.academyPatch,set:snapshot.set,source:academySource,sourceUpdated:String(snapshot.sourceUpdated||snapshot.updated||''),
         curatedAt:snapshot.curatedAt||null,schemaVersion:1,fetchedAt:snapshot.fetchedAt,
         guides,champions,items,traits,augments:this.cleanAugments(snapshot.augments)};
     },
@@ -1224,6 +1225,9 @@ module.exports = function createMetaBuilds({DATA, byId, Academy, OfflineTracker,
     freshness,
     compact(overall, detail, verifiedPatch) {
       if(!overall||!detail||overall.unit!==detail.unit||overall.tft_set!==detail.tft_set||!Array.isArray(overall.levels)||!Array.isArray(detail.builds)||!Array.isArray(detail.items))throw Error('Unrecognized MetaTFT data');
+      const metadata={unit:detail.unit,set:detail.tft_set,patch:verifiedPatch||String(detail.build_games?.[0]?.patch||''),
+        rankFilter:detail.filter_adjustment?.rank_filter||'ALL',updated:Math.min(Number(overall.updated)||0,Number(detail.updated)||0)};
+      if(!detail.builds.length)return {...metadata,builds:[]};
       const sum=a=>a.reduce((s,n)=>s+n,0), total=p=>sum(p.map((n,i)=>n*(i+1)));
       const levels=overall.levels.filter(r=>Number(r.lvl_items[0])<=4&&Number(r.lvl_items[1])===3);
       const count=sum(levels.map(r=>sum(r.places))), mean=sum(levels.map(r=>total(r.places)))/count;
@@ -1243,7 +1247,7 @@ module.exports = function createMetaBuilds({DATA, byId, Academy, OfflineTracker,
       const third=builds[Math.min(2,builds.length-1)]?.score;
       const scale=third>0&&third<.35?.35/third:1;
       for(const b of builds){b.score*=scale;b.tier=b.score>=.35?'S':b.score>=.25?'A':b.score>=.15?'B':b.score>=.05?'C':'D';b.score=+b.score.toFixed(5);b.avg=+b.avg.toFixed(3);}
-      return {unit:detail.unit,set:detail.tft_set,patch:verifiedPatch||String(detail.build_games?.[0]?.patch||''),rankFilter:detail.filter_adjustment?.rank_filter||'ALL',updated:Math.min(Number(overall.updated)||0,Number(detail.updated)||0),builds:builds.filter(b=>b.items.length===3&&b.games>=30)};
+      return {...metadata,builds:builds.filter(b=>b.items.length===3&&b.games>=30)};
     },
     isCurrentSet(data){return data?.set==='TFTSet'+Academy.snapshot.set;},
     isCompatible(data){
@@ -1464,7 +1468,7 @@ module.exports = function createOpenerGuidance({Academy, CompFinder, AugmentAdvi
     source: rules.source,
     forPlan(plan) {
       const live = Academy.snapshot;
-      if (!Academy.live || live.set !== rules.set || plan.activeComp) return [];
+      if (!Academy.isCurrent() || live.set !== rules.set || plan.activeComp) return [];
 
       const unitList = CompFinder.units(plan);
       const units = new Map(unitList.map(unit => [unit.apiName, unit]));
@@ -1912,10 +1916,18 @@ function metaPatch(overall, items) {
   const newest = Math.min(...days.map(row => row.day));
   const latest = new Set(days.filter(row => row.day === newest).map(gamePatch));
   const builds = new Set((items.build_games || []).map(row => patchId(row.patch, row.b_patch_version)));
-  const patch = [...latest].sort().at(-1);
-  const base = numericPatch(patch || '');
-  if (!base || [...latest, ...builds].some(label => numericPatch(label) !== base) ||
-      [...builds].sort().at(-1) !== patch) {
+  const resolved = payload => patchId(payload.resolved_patch?.patch, payload.resolved_patch?.b_patch_version);
+  const resolvedOverall = resolved(overall), resolvedItems = resolved(items);
+  const patch = resolvedOverall || [...latest].sort().at(-1) || '';
+  const base = numericPatch(patch);
+  const [major, minor] = base.split('.');
+  const previous = major + '.' + (Number(minor) - 1);
+  const current = [...latest].filter(label => numericPatch(label) === base).sort().at(-1);
+  const empty = Array.isArray(items.builds) && !items.builds.length && !builds.size;
+  if (!base || resolvedOverall !== resolvedItems ||
+      [...latest].some(label => numericPatch(label) !== base && !(resolvedOverall && numericPatch(label) === previous)) ||
+      current && current !== patch ||
+      !empty && ([...builds].some(label => numericPatch(label) !== base) || [...builds].sort().at(-1) !== patch)) {
     throw new Error('MetaTFT returned inconsistent current patch data');
   }
   return patch;
@@ -2380,34 +2392,37 @@ const AcademyUI=(() => {
   let intent=0,controller,checking=true,error='';
   const bar=document.createElement('div');bar.className='academy-bar';
   document.querySelector('.footer').insertAdjacentHTML('beforeend','<button id="refresh-live-data" class="quiet">Refresh live data</button>');
-  bar.innerHTML='<a id="academy-tierlist" href="https://tftacademy.com/tierlist/comps" target="_blank" rel="noopener noreferrer">TFT Academy ↗</a><span id="academy-status" role="status"></span>';
+  bar.innerHTML='<a id="academy-tierlist" href="https://tftacademy.com/tierlist/comps" target="_blank" rel="noopener noreferrer">TFT Academy ↗</a>';
   document.querySelector('.footer').before(bar);
   const warning=document.createElement('p');warning.id='live-data-warning';warning.className='live-data-warning';warning.setAttribute('role','alert');document.querySelector('.workspace').before(warning);
+  const patches=document.createElement('p');patches.className='academy-bar';patches.id='catalog-patches';warning.after(patches);
   const reference=document.createElement('details');reference.className='academy-reference';
   reference.innerHTML='<summary></summary><ul id="academy-source-guides"></ul>';
   bar.after(reference);
-  const feedback=document.createElement('p');feedback.id='comp-feedback';feedback.className='quick-import-feedback';feedback.setAttribute('role','status');warning.after(feedback);
+  const feedback=document.createElement('p');feedback.id='comp-feedback';feedback.className='quick-import-feedback';feedback.setAttribute('role','status');patches.after(feedback);
   let listed;
   function status(){
-    const s=Academy.snapshot,updated=new Date(s.sourceUpdated||s.fetchedAt);
-    const label=Number.isNaN(updated.getTime())?'unknown time':updated.toLocaleString();
-    const saved=new Date(s.fetchedAt||s.sourceUpdated);
-    const date=Number.isNaN(saved.getTime())?'an unknown date':saved.toISOString().slice(0,10);
-    const el=document.getElementById('academy-status');
-    el.textContent='';
+    const s=Academy.snapshot;
+    const saved=Academy.status==='saved';
+    const mixed=s.academyPatch&&s.academyPatch!==s.patch;
+    const date=new Date(Academy.fetchedAt).toLocaleString();
     document.getElementById('recipe-freshness').hidden=true;
     document.getElementById('refresh-live-data').disabled=checking;
-    warning.hidden=true;
-    const message=`Live data unavailable — showing saved Patch ${s.patch} data from ${date}. Recommendations may be wrong for the current patch.`;
+    const message=saved?`Live data unavailable — showing saved data from ${date} (Patch ${s.patch})`:
+      Academy.status==='unavailable'?`Live data unavailable — showing bundled recipes (Patch ${DATA.patch})`:'';
+    warning.hidden=!message;
     if(warning.textContent!==message)warning.textContent=message;
     warning.title=error;
-    reference.hidden=!Academy.live;
+    patches.hidden=!mixed;
+    const patchLabel=mixed?`Academy Patch ${s.academyPatch} · MetaTFT Patch ${s.patch}`:'';
+    if(patches.textContent!==patchLabel)patches.textContent=patchLabel;
+    reference.hidden=!Academy.isCurrent();
     if(listed!==s){
       listed=s;
       const guides=s.guides.slice().sort((a,b)=>academyTier(a.tier).rank-academyTier(b.tier).rank||a.title.localeCompare(b.title));
       reference.querySelector('ul').innerHTML=guides.map(g=>`<li>${IconUI.comp(g)} ${academyTierBadges(g)} <a href="https://tftacademy.com/tierlist/comps/${encodeURIComponent(g.compSlug)}" target="_blank" rel="noopener">${esc(g.title)}</a></li>`).join('');
     }
-    reference.querySelector('summary').textContent=`${Academy.live?'Live Academy tier list':'Stale Academy tier list · reference only'} · Set ${s.set} · Patch ${s.patch}`;
+    reference.querySelector('summary').textContent=`${Academy.live?'Live Academy tier list':'Saved Academy tier list'} · Set ${s.set} · Patch ${s.academyPatch||s.patch}`;
   }
   const priority=document.createElement('div');priority.id='academy-priority';priority.className='academy-priority';priority.hidden=true;
   document.querySelector('.queuehead').before(priority);
@@ -2443,9 +2458,6 @@ const AcademyUI=(() => {
     const result=await refresh;
     if(controller!==request)return false;
     checking=false;error=result.notice||'';
-    if(result.updated){
-      try{localStorage.setItem(Academy.cacheKey,JSON.stringify(Academy.snapshot));}catch{}
-    }
     render();
     return result.updated;
   }
@@ -2762,7 +2774,7 @@ const AcademyUI=(() => {
   function renderBoard(){
     const guide=Academy.guide(state);overview.hidden=!guide;origin.hidden=!guide;if(!guide)return;
     const activePatch=state.activeComp?.patch;
-    const current=Academy.live&&activePatch===Academy.snapshot.patch&&Academy.currentGuide(state);
+    const current=Academy.isCurrent()&&activePatch===Academy.snapshot.patch&&Academy.currentGuide(state);
     document.getElementById('board-source-status').textContent=current?'':`Saved plan${activePatch?' · Patch '+activePatch:''}`;
     document.getElementById('restore-academy').disabled=!Academy.currentGuide(state);
     const source=document.getElementById('board-source'),sourceGuide=Academy.currentGuide(state)||guide;
@@ -3402,7 +3414,7 @@ const AnvilUI=(()=>{
     results.innerHTML = `<section aria-labelledby="emblem-academy-title">
       <h3 id="emblem-academy-title">TFT Academy comps</h3>
       ${!Academy.isCurrent() ? '<p class="emblem-source">Current Academy routes need a successful live refresh.</p>' :
-        `<p class="emblem-source">Live · Patch ${esc(Academy.snapshot.patch)} · ranked by tier</p>
+        `<p class="emblem-source">${Academy.live?'Live':'Saved'} · Patch ${esc(Academy.snapshot.academyPatch||Academy.snapshot.patch)} · ranked by tier</p>
         ${routes.length?`<ol class="emblem-list">${routes.map(({guide,holders})=>`<li class="emblem-route">
           <div>${IconUI.comp(guide)}<strong>${esc(guide.title)}</strong>${academyTierBadges(guide)}</div>
           <p>${holders.map(holder=>`${esc(holder.name)} · ${labels[holder.use]}`).join(' / ')}</p>

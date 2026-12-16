@@ -1,6 +1,7 @@
 """Verify the vendored Carousel view and its local capture bridge in Chromium."""
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import re
 from threading import Event, Thread
 from time import perf_counter
@@ -9,7 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
-from carousel_fixture import CYBERNETIC_IMPLANTS, PARITY, b_patch_source
+from carousel_fixture import CYBERNETIC_IMPLANTS, PARITY, b_patch_source, patch_day_source
 from companion.augment_capture import OfferReading
 from companion.board_items import BoardReading
 from companion.carousel_advice import Candidate, CarouselReading
@@ -140,8 +141,8 @@ def check_set19_openers(browser):
             worker.join()
 
 
-def check_seraphine_reminder(browser):
-    data = b_patch_source()
+def check_seraphine_reminder(browser, cache_path):
+    data = patch_day_source()
     fast, reroll = data["/api/tierlist/comps"]["guides"]
     unit = {"apiName": SERAPHINE, "items": []}
     fast["finalComp"].append({"boardIndex": 3, **unit})
@@ -149,8 +150,17 @@ def check_seraphine_reminder(browser):
     data["/api/assets/champions"]["champions"].append({
         "apiName": SERAPHINE, "name": "Seraphine", "hexIndex": "24", "cost": 1, "traits": ["K/DA"], "set": 19,
     })
+    data["/api/assets/items"]["items"].append({
+        "apiName": CLASSICAL, "name": "Classical Emblem", "type": "emblems", "set": 19,
+    })
     catalog = load_catalog(lambda host, path, **query: data[path])
-    source = LiveCatalog(lambda: catalog)
+
+    def load():
+        if not data["/tft-stat-api/unit_detail_items"].get("tft_set"):
+            raise OSError("MetaTFT unavailable")
+        return catalog
+
+    source = LiveCatalog(load, cache_path=cache_path)
     source.refresh()
     feed = Feed(source)
     feed.set_capture("fixture")
@@ -168,8 +178,21 @@ def check_seraphine_reminder(browser):
         page = browser.new_page(viewport={"width": 1360, "height": 900})
         origin = f"http://127.0.0.1:{server.server_port}"
         try:
-            page.route("**/meta/**", lambda route: route.fulfill(status=503))
+            page.route(re.compile(r"/meta/(overall|items)\?"), lambda route: route.fulfill(status=503))
             page.goto(origin)
+            warning = page.locator("#live-data-warning")
+            expect(warning).to_be_hidden()
+            expect(page.locator("#catalog-patches")).to_have_text("Academy Patch 19.1c · MetaTFT Patch 19.2")
+            explorer = page.locator("#emblem-explorer")
+            rows = {"data": [{"unit_items": f"{SERAPHINE}&{CLASSICAL}", "placement_count": [200, 0, 0, 0, 0, 0, 0, 0]}]}
+            with patch("companion.service.get_json", return_value=rows) as meta:
+                page.get_by_role("button", name="Explore emblems", exact=True).click()
+                explorer.locator(f'[data-explore-emblem="{CLASSICAL}"]').click()
+                expect(explorer.locator("#emblem-academy-title + .emblem-source")).to_contain_text("Patch 19.1c")
+                expect(explorer.locator("#emblem-meta-results")).to_contain_text("Patch 19.2")
+                expect(explorer.locator(".emblem-holder strong")).to_have_text(["Seraphine"])
+                explorer.get_by_role("button", name="Close emblem explorer").click()
+            assert meta.call_args.kwargs["patch"] == "19.2" and "b_patch" not in meta.call_args.kwargs
             title = page.locator("#app-title")
             dialog = page.locator("#seraphine-reminder")
             confirm = dialog.get_by_role("button", name="Got it — rolling 4×", exact=True)
@@ -245,7 +268,27 @@ def check_seraphine_reminder(browser):
             expect(dialog).to_have_css("animation-duration", "4s")
             page.keyboard.press("Enter")
             expect(dialog).to_be_hidden()
-            print("Seraphine reminder passed selection, dismissal, reset, and stage checks")
+            old_revision = catalog.carousel_revision
+            resolved = data["/tft-stat-api/unit_detail_items"].pop("tft_set")
+            source.refresh()
+            expect(warning).to_be_visible()
+            fetched_at = json.loads(cache_path.read_bytes())["fetchedAt"]
+            date = page.evaluate("(time) => new Date(time).toLocaleString()", fetched_at)
+            expect(warning).to_have_text(f"Live data unavailable — showing saved data from {date} (Patch 19.2)")
+            feed._catalog = LiveCatalog(load, cache_path=cache_path)
+            page.reload()
+            expect(warning).to_be_visible()
+            choose(other_comp)
+            choose(seraphine_comp)
+            expect(dialog).to_be_visible()
+            confirm.click()
+
+            data["/tft-stat-api/unit_detail_items"]["tft_set"] = resolved
+            feed._catalog.refresh()
+            assert feed.catalog()[0].carousel_revision == old_revision
+            expect(warning).to_be_hidden()
+            expect(page.locator("#catalog-patches")).to_be_visible()
+            print("Seraphine reminder, patch labels, emblem lookup, and saved catalog passed Chromium checks")
         finally:
             page.close()
             server.shutdown()
@@ -1038,6 +1081,8 @@ def main():
             overlay_page.route("**/state", lambda route: route.fulfill(json=unavailable))
             expect(overlay_page.get_by_role("region", name="Academy build")).to_be_visible()
             expect(overlay_page.locator("#academy-build-content")).to_have_text("Academy guide unavailable.")
+            expect(overlay_page.locator("#live-data-warning")).to_have_text(
+                "Live data unavailable — showing bundled recipes (Patch 18.7)")
             expect(overlay_page.get_by_role("group", name="Final comp traits")).to_have_count(0)
 
             def serve_mixed_board(route):
@@ -1074,7 +1119,8 @@ def main():
             assert not errors, errors
             print("Goal-scoped decisions, item holder cards, and explicit emblem pivot passed")
             check_set19_openers(browser)
-            check_seraphine_reminder(browser)
+            with TemporaryDirectory() as directory:
+                check_seraphine_reminder(browser, Path(directory) / "catalog.json")
         finally:
             stop.set()
             frames.join()

@@ -532,7 +532,7 @@ class Feed:
                                 "verdict": offer_verdict(picks) if selected else {"action": "hold"}}
         view = self._popup_view
         result = {"open": True, "stage": self._chooser_stage, "fresh": phase, "offers": [], "verdict": {"action": "hold"}, **identity}
-        if view and all(view[key] == value for key, value in identity.items()) and active["dataStatus"] == "live":
+        if view and all(view[key] == value for key, value in identity.items()) and active["dataStatus"] in ("live", "saved"):
             result.update(offers=view["offers"], verdict=view["verdict"])
         elif view:
             result["offers"] = [{**row, "action": "unread", "held": True, "comps": []} for row in view["offers"]]
@@ -803,9 +803,14 @@ def make_server(feed: Feed, port: int = FEED_PORT, restart_capture=None) -> Thre
                 data = json.dumps(feed.read(), allow_nan=False, separators=(",", ":")).encode()
                 self.respond(200, "application/json", data)
             elif self.path == "/catalog":
-                catalog, _ = feed.catalog()
+                catalog, status = feed.catalog()
+                headers = {"X-Catalog-Status": status}
+                if catalog and catalog.carousel_revision:
+                    headers["ETag"] = f'"{catalog.carousel_revision}"'
+                if status == "saved" and catalog and catalog.fetched_at:
+                    headers["X-Catalog-Fetched-At"] = catalog.fetched_at
                 self.respond(200, "application/json", catalog.carousel_snapshot if catalog and catalog.carousel_snapshot else b"null",
-                             {"ETag": f'"{catalog.carousel_revision}"'} if catalog and catalog.carousel_revision else None)
+                             headers)
             elif parsed.path in ("/meta/overall", "/meta/items", "/meta/emblem"):
                 self.serve_meta(parsed.path, parse_qs(parsed.query))
             elif parsed.path == "/site-framing":
