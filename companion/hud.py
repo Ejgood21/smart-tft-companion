@@ -402,7 +402,13 @@ class HudReader:
                     and stage.value is not None and self.candidates[1].name == "Full frame"):
                 # Some captures stretch the entire HUD. Try its full-width
                 # profile in the same first pass when the round is readable.
-                return self.observe(frame)
+                fallback = self.observe(frame)
+                for field, attempts in view.attempts.items():
+                    for attempt in attempts:
+                        position = attempt.get("position")
+                        attempt["position"] = f"115% layout probe · {position}" if position else "115% layout probe"
+                    fallback.attempts[field][:0] = attempts
+                return fallback
 
         result = {"gold": gold, "hp": hp, "level": level, "stage": stage}
         if not trusted and not use_known:
@@ -446,7 +452,7 @@ class HudReader:
             # The enlarged level line sits below the usual tight crop.
             # Isolate it above Buy XP and left of the XP ratio at native scale.
             badge = (325, 887, 508, 938)
-            profiles[:0] = [(badge, 7, None, False, True), (badge, 7, 155, False, True)]
+            profiles[:0] = [(badge, 7, None, False, True), (badge, 11, 155, False, True)]
         preferred = self.level_profiles.get(view.layout)
         if preferred in profiles:
             profiles.remove(preferred)
@@ -455,7 +461,7 @@ class HudReader:
             labels = []
             for word in view.words("level", box, psm=psm, threshold=threshold, native_pixels=native):
                 match = LEVEL_LABEL.fullmatch(word.text.rstrip(".,:"))
-                if match is not None and word.confidence >= 0.50 and 10 <= word.height <= 32:
+                if match is not None and (word.confidence >= 0.50 or native) and 10 <= word.height <= 32:
                     labels.append((word, match[1]))
             if len(labels) != 1:
                 continue
@@ -468,6 +474,15 @@ class HudReader:
             else:
                 left, right = edge, edge + 55
             digits_box = (left, round(anchor.y) - 6, right, round(anchor.y + anchor.height) + 7)
+            if anchor.confidence < 0.50:
+                # A combined "Lvl. 3" line can have low confidence even when its
+                # glyphs are legible. Use it only to locate two independent crops.
+                prefix = (round(anchor.x) - 4, digits_box[1], left + 2, digits_box[3])
+                words = view.words("level", prefix, psm=11, threshold=threshold, native_pixels=True)
+                labels = [word for word in words if word.confidence >= 0.50 and 10 <= word.height <= 32
+                          and (match := LEVEL_LABEL.fullmatch(word.text.rstrip(".,:"))) and not match[1]]
+                if len(labels) != 1:
+                    continue
             reading = unique([
                 Reading(int(word.text), word.confidence)
                 for word in view.words("level", digits_box, psm=7, chars=DIGITS, threshold=threshold,

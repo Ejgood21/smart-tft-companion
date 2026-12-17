@@ -7,7 +7,7 @@ from unittest.mock import patch
 from PIL import Image, ImageDraw, ImageFont
 
 from companion.capture import CaptureWorker, read_packet
-from companion.hud import DIGITS, HudReader, HudView, Layout
+from companion.hud import DIGITS, HudReader, HudView, Layout, Word
 from companion.service import Feed
 from companion.state import ConfirmReadings, Reading
 
@@ -182,6 +182,24 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual((result.readings["stage"].value, result.readings["level"].value), ("2-6", 3),
                          result.attempts)
         self.assertIsNone(result.readings["gold"].value)
+
+    def test_centered_level_rechecks_a_low_confidence_combined_label(self):
+        reader = HudReader()
+        self.addCleanup(reader.close)
+        words = HudView.words
+
+        def combined_label(view, field, box, *args, **kwargs):
+            if field == "level" and box == (325, 887, 508, 938):
+                return [Word("LvL.3", 0.469, 429, 907, 38, 15)]
+            return words(view, field, box, *args, **kwargs)
+
+        with patch.object(HudView, "words", combined_label):
+            result = reader.observe(centered_hud_115())
+
+        self.assertEqual(result.layout, Layout("Centered 16:9 viewport", (440, 0, 3000, 1440), 1.15),
+                         result.attempts)
+        self.assertEqual(result.readings["level"].value, 3, result.attempts)
+        self.assertTrue(any(attempt["psm"] == 11 for attempt in result.attempts["level"]))
 
     def test_centered_text_view_does_not_clip_ultrawide_hp_badge(self):
         reader = HudReader()
