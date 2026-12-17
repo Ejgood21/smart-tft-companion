@@ -62,6 +62,10 @@ class Layout:
     scale: float = 1.0
 
 
+def centered_115(layout: Layout) -> bool:
+    return layout.name == "Centered 16:9 viewport" and layout.scale == 1.15
+
+
 def edge_viewports(frame: Image.Image, layout: Layout) -> tuple[Box, ...]:
     """A centered HUD crop is a text OCR model. Side panels can still use the full width."""
     x0, y0, x1, y1 = layout.viewport
@@ -383,7 +387,9 @@ class HudReader:
         stage, hp = stage_job.result(), hp_job.result()
         xp = xp_job.result() if xp_job else Reading()
         missing = [field for field, reading in (("stage", stage), ("level", level)) if reading.value is None]
-        trusted = not missing and (use_known or not wide_level or gold.value is not None)
+        # On the centered 115% profile the round and scoped level badge
+        # establish the layout even when the separate gold crop is unreadable.
+        trusted = not missing and (use_known or centered_115(layout) or not wide_level or gold.value is not None)
         if trusted:
             self.previous_layout = layout
             self.layout_misses = 0
@@ -433,16 +439,21 @@ class HudReader:
 
     def read_level(self, view: HudView) -> tuple[Reading, Word | None, bool]:
         reading = Reading()
-        profiles = [((240, 863, 538, 916), 7, 172, False),
-                    ((240, 872, 538, 908), 7, None, False),
-                    ((206, 830, 575, 945), 11, None, True)]
+        profiles = [((240, 863, 538, 916), 7, 172, False, False),
+                    ((240, 872, 538, 908), 7, None, False, False),
+                    ((206, 830, 575, 945), 11, None, True, False)]
+        if centered_115(view.layout):
+            # The enlarged level line sits below the usual tight crop.
+            # Isolate it above Buy XP and left of the XP ratio at native scale.
+            badge = (325, 887, 508, 938)
+            profiles[:0] = [(badge, 7, None, False, True), (badge, 7, 155, False, True)]
         preferred = self.level_profiles.get(view.layout)
         if preferred in profiles:
             profiles.remove(preferred)
             profiles.insert(0, preferred)
-        for box, psm, threshold, wide in profiles:
+        for box, psm, threshold, wide, native in profiles:
             labels = []
-            for word in view.words("level", box, psm=psm, threshold=threshold):
+            for word in view.words("level", box, psm=psm, threshold=threshold, native_pixels=native):
                 match = LEVEL_LABEL.fullmatch(word.text.rstrip(".,:"))
                 if match is not None and word.confidence >= 0.50 and 10 <= word.height <= 32:
                     labels.append((word, match[1]))
@@ -459,12 +470,13 @@ class HudReader:
             digits_box = (left, round(anchor.y) - 6, right, round(anchor.y + anchor.height) + 7)
             reading = unique([
                 Reading(int(word.text), word.confidence)
-                for word in view.words("level", digits_box, psm=7, chars=DIGITS, threshold=threshold)
+                for word in view.words("level", digits_box, psm=7, chars=DIGITS, threshold=threshold,
+                                       native_pixels=native)
                 if word.text in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11")
                 and 9 <= word.height <= 32
             ])
             if reading.value is not None:
-                self.level_profiles[view.layout] = box, psm, threshold, wide
+                self.level_profiles[view.layout] = box, psm, threshold, wide, native
                 return reading, anchor, wide
         return reading, None, True
 

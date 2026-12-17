@@ -150,9 +150,9 @@ class CaptureTests(unittest.TestCase):
         frame = centered_hud_115()
         expected = Layout("Centered 16:9 viewport", (440, 0, 3000, 1440), 1.15)
         warm = reader.observe(frame)
-        self.assertEqual(warm.layout, expected)
+        self.assertEqual(warm.layout, expected, warm.attempts)
         self.assertEqual({key: warm.readings[key].value for key in ("stage", "level", "gold")},
-                         {"stage": "2-6", "level": 3, "gold": 47})
+                         {"stage": "2-6", "level": 3, "gold": 47}, warm.attempts)
         for hidden_box, absent, retained, value in (
                 ((1410, 0, 1500, 80), "stage", "gold", 47),
                 ((875, 1155, 996, 1212), "level", "stage", "2-6")):
@@ -162,7 +162,7 @@ class CaptureTests(unittest.TestCase):
             self.assertEqual(observation.layout, expected)
             self.assertEqual(observation.text_layout, expected)
             self.assertEqual(observation.missing_anchors, [absent])
-            self.assertEqual(observation.readings[retained].value, value)
+            self.assertEqual(observation.readings[retained].value, value, observation.attempts)
             self.assertEqual(reader.observe(frame).layout, expected)
 
         with patch.object(reader, "read_gold", return_value=Reading()):
@@ -170,6 +170,18 @@ class CaptureTests(unittest.TestCase):
                 observation = reader.observe(frame)
                 self.assertEqual((observation.layout, observation.text_layout), (expected, expected))
                 self.assertEqual(observation.readings["level"].value, 3)
+
+    def test_cold_centered_layout_does_not_require_gold_when_both_anchors_read(self):
+        reader = HudReader()
+        self.addCleanup(reader.close)
+        frame = centered_hud_115()
+        ImageDraw.Draw(frame).rectangle((1760, 1160, 1850, 1220), fill="#273031")
+        result = reader.observe(frame)
+        self.assertEqual(result.layout, Layout("Centered 16:9 viewport", (440, 0, 3000, 1440), 1.15),
+                         result.attempts)
+        self.assertEqual((result.readings["stage"].value, result.readings["level"].value), ("2-6", 3),
+                         result.attempts)
+        self.assertIsNone(result.readings["gold"].value)
 
     def test_centered_text_view_does_not_clip_ultrawide_hp_badge(self):
         reader = HudReader()
