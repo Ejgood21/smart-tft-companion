@@ -483,6 +483,9 @@ class HudReader:
                           and (match := LEVEL_LABEL.fullmatch(word.text.rstrip(".,:"))) and not match[1]]
                 if len(labels) != 1:
                     continue
+                anchor = labels[0]
+                left = round(anchor.x + anchor.width)
+                digits_box = (left, round(anchor.y) - 6, left + 55, round(anchor.y + anchor.height) + 7)
             reading = unique([
                 Reading(int(word.text), word.confidence)
                 for word in view.words("level", digits_box, psm=7, chars=DIGITS, threshold=threshold,
@@ -580,14 +583,18 @@ class HudReader:
         aspect_correction = (y1 - y0) / ref_height * ref_width / (x1 - x0)
         left, right = (round(ref_width / 2 + offset * aspect_correction) for offset in (16, 108))
         box = (left, center_y - 20, right, center_y + 21)
-        threshold_reads = []
-        for threshold in (158, 180):
-            words = view.words("gold", box, 7, DIGITS, threshold, white_text=True, native_pixels=True)
-            candidates = [
+
+        def read_crop(region: Box, threshold: int | None) -> list[Reading]:
+            words = view.words("gold", region, 7, DIGITS, threshold, white_text=True, native_pixels=True)
+            return [
                 Reading(int(word.text), word.confidence)
                 for word in words if word.text.isascii() and word.text.isdigit() and len(word.text) <= 3
-                and 9 <= word.height <= 31 and left + 2 <= word.x and word.x + word.width <= right - 2
+                and 9 <= word.height <= 31 and region[0] + 2 <= word.x and word.x + word.width <= region[2] - 2
             ]
+
+        threshold_reads = []
+        for threshold in (158, 180):
+            candidates = read_crop(box, threshold)
             reading = unique(candidates)
             if reading.value is not None:
                 return reading
@@ -600,6 +607,15 @@ class HudReader:
             strongest = max(threshold_reads, key=lambda candidate: candidate.confidence)
             if strongest.confidence >= GOLD_AGREEMENT_BEST_MIN:
                 return strongest
+
+        if centered_115(view.layout):
+            # When both thresholds lose detail, keep the grayscale edges of the
+            # digits and retry inside the center badge, away from the streak.
+            tight = (left + 17, center_y - 15, right - 14, center_y + 17)
+            for region in (box, tight):
+                retry = unique(read_crop(region, None))
+                if retry.value is not None and all(r.value == retry.value for r in threshold_reads):
+                    return retry
         return reading
 
     def read_hp(self, view: HudView) -> Reading:

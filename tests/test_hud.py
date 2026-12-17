@@ -141,12 +141,26 @@ class HudTests(unittest.TestCase):
             view = HudView(frame, layout, Mock())
             for name, darker, brighter, expected in cases:
                 with self.subTest(layout=layout.name, attempt=name):
-                    view.words = Mock(side_effect=[darker, brighter])
+                    view.words = Mock(side_effect=[darker, brighter, [], []])
                     gold = reader.read_gold(view, anchor)
                     self.assertEqual(gold.value, expected)
                     if expected == 47:
                         self.assertEqual(gold.confidence, first.confidence)
-                    self.assertEqual([call.args[4] for call in view.words.call_args_list], [158, 180])
+                    self.assertEqual([call.args[4] for call in view.words.call_args_list[:2]], [158, 180])
+
+    def test_centered_gold_rechecks_weak_threshold_reads_with_automatic_contrast(self):
+        reader = HudReader()
+        self.addCleanup(reader.close)
+        layout = Layout("Centered 16:9 viewport", (440, 0, 3000, 1440), 1.15)
+        view = HudView(Image.new("RGB", (3440, 1440)), layout, Mock())
+        anchor = Word("Lvl.", .90, 428, 907, 25, 14)
+        darker = Word("47", .574, 1004, 910, 22, 13)
+        brighter = Word("47", .156, 1004, 910, 22, 13)
+        for retry, expected in (("47", 47), ("7", None)):
+            with self.subTest(retry=retry):
+                view.words = Mock(side_effect=[[darker], [brighter], [Word(retry, .95, 1004, 910, 22, 13)], []])
+                self.assertEqual(reader.read_gold(view, anchor).value, expected)
+                self.assertIsNone(view.words.call_args_list[2].args[4])
 
     def test_non_widescreen_capture_and_padded_viewport(self):
         with Image.open(FIXTURE_DIRECTORY / "standard.png") as source:
