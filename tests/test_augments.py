@@ -188,6 +188,8 @@ class AugmentTests(unittest.TestCase):
     def test_ultrawide_chooser_recovers_after_temporary_round_label_loss(self):
         from types import SimpleNamespace
 
+        from carousel_fixture import carousel_catalog
+
         size = (3440, 1440)
         viewport = Layout("Centered 16:9 viewport", (440, 0, 3000, 1440), 1.0)
         home = Image.new("RGB", size, "#273031")
@@ -199,11 +201,10 @@ class AugmentTests(unittest.TestCase):
                            outline="#b6a58a", width=4, fill="#222730")
         self.assertIsNotNone(reroll_button_row(chooser, viewport))
         self.assertIsNone(reroll_button_row(home, viewport))
-        live = LiveCatalog(catalog_fixture)
+        live = LiveCatalog(carousel_catalog)
         live.refresh()
         feed = Feed(live)
         feed.set_capture("fixture")
-        self.assertTrue(feed.set_comp("fast"))
         worker = CaptureWorker(feed)
         reader = HudReader()
         self.addCleanup(reader.close)
@@ -217,8 +218,16 @@ class AugmentTests(unittest.TestCase):
             worker.analyze(hud, gate, frame, perf_counter())
             return feed.read()["augment"]
 
-        self.assertEqual(analyze(chooser)["offers"], [])
-        self.assertIn("round unverified", feed.diagnostics()["lastAttempt"]["augmentChooser"]["reason"])
+        first = analyze(chooser)
+        self.assertIsNone(first["stage"])
+        self.assertEqual(first["popup"]["verdict"], {"action": "take", "name": "Level Up!"})
+        self.assertEqual(first["basis"]["kind"], "top-ranked")
+        self.assertEqual(first["basis"]["id"], feed.read()["compRecommendation"]["top"][0]["id"])
+        self.assertIsNone(feed.read()["goal"])
+        trace = feed.diagnostics()
+        self.assertEqual(trace["lastAttempt"]["augmentChooser"]["trigger"], "Reroll button rims")
+        self.assertIn("chooser", trace["lastAttempt"]["timingsMs"])
+        self.assertEqual(trace["catalog"]["patch"], live.read()[0].patch)
         stage = "1-4"
         self.assertEqual(analyze(home)["offers"], [])
         stage = None

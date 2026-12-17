@@ -16,14 +16,14 @@ from companion.state import FIELDS, ConfirmReadings, Reading
 OLAF = "Axe Crescendo Olaf"
 
 
-def overlay_frame(title, size=(3440, 1440), *, marker=True):
+def overlay_frame(title, size=(3440, 1440), *, marker=True, offset=(0, 0)):
     frame = Image.new("RGB", size, "#445a68")
     if title is None:
         return frame
     scale = size[1] / 1080
 
     def point(*coords):
-        return tuple(round(coord * scale) for coord in coords)
+        return tuple(round(coord * scale) + offset[i % 2] for i, coord in enumerate(coords))
 
     draw = ImageDraw.Draw(frame)
     draw.rounded_rectangle(point(59, 4, 570, 110), radius=round(8 * scale), fill="#101617")
@@ -57,6 +57,19 @@ class AcademyOverlayTests(unittest.TestCase):
         self.assertTrue(reader.last_attempt["visible"])
         self.assertIsNone(reader.read(overlay_frame(OLAF), None))
 
+    def test_right_shifted_and_lower_overlay_reuses_unchanged_row(self):
+        reader = AcademyOverlayReader(Tesseract())
+        shifted = overlay_frame(OLAF, offset=(1660, 59))
+        self.assertEqual(reader.read(shifted, self.catalog), self.olaf, reader.last_attempt)
+        self.assertTrue(reader.last_attempt["ocrRan"])
+        self.assertGreater(reader._pinned_region[0], 1000)
+        changed = shifted.copy()
+        ImageDraw.Draw(changed).text((220, 40), "New pixels outside the overlay", fill="white")
+        self.assertEqual(reader.read(changed, self.catalog), self.olaf, reader.last_attempt)
+        self.assertFalse(reader.last_attempt["ocrRan"])
+        self.assertEqual(reader.read(overlay_frame(self.other.name, offset=(1700, 54)), self.catalog), self.other)
+        self.assertTrue(reader.last_attempt["ocrRan"])
+
     def test_matching_only_accepts_a_unique_exact_or_ocr_glyph_match(self):
         self.assertEqual(match_comp("Axe Crescend0 Olaf", .94, self.catalog), self.olaf)
         self.assertIsNone(match_comp("Axe Crescend0 Olaf", .73, self.catalog))
@@ -88,13 +101,12 @@ class AcademyOverlayTests(unittest.TestCase):
 
         self.assertIsNone(frame(None))
         self.assertEqual(feed.diagnostics()["lastAttempt"]["academyOverlay"]["reason"], NOT_VISIBLE)
-        self.assertIsNone(frame(OLAF))
-        self.assertIsNone(frame("No Current Guide"))
-        self.assertIsNone(frame(OLAF))
         self.assertEqual(frame(OLAF), {"id": self.olaf.id, "name": OLAF})
+        self.assertEqual(frame("No Current Guide")["id"], self.olaf.id)
         self.assertIsNone(feed.read()["goal"])
         self.assertEqual(frame(None)["id"], self.olaf.id)
         self.assertEqual(frame(self.other.name)["id"], self.olaf.id)
+        self.assertEqual(frame(None)["id"], self.olaf.id)
         self.assertEqual(frame(self.other.name), {"id": self.other.id, "name": self.other.name})
         self.assertEqual(feed.read()["pin"], {"id": None, "source": None})
 
@@ -106,6 +118,5 @@ class AcademyOverlayTests(unittest.TestCase):
         self.assertEqual(feed.read()["pin"], {"id": self.other.id, "source": "manual"})
         feed.new_game()
         self.assertIsNone(feed.read()["academyOverlay"])
-        self.assertIsNone(frame(OLAF))
         self.assertEqual(frame(OLAF), {"id": self.olaf.id, "name": OLAF})
         self.assertIsNone(feed.read()["goal"])

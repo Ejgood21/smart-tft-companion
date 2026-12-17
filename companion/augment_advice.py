@@ -43,8 +43,8 @@ TEMPORARY_TRANSFORM = re.compile(r"\b(?:temporarily|until (?:the end of )?combat
                                  r"for (?:this|next|the next|the (?:rest|duration) of) combat)\b", re.I)
 
 
-def eligible(augment: Augment, stage: str) -> bool:
-    return not augment.stages or stage in augment.stages
+def eligible(augment: Augment, stage: str | None) -> bool:
+    return stage is None or not augment.stages or stage in augment.stages
 
 
 def name_groups(catalog: Catalog, stage: str | None = None) -> dict[str, list[Augment]]:
@@ -104,7 +104,7 @@ def match_name(text: str, confidence: float, groups: dict[str, list[Augment]]) -
 
 @dataclass(frozen=True)
 class MatchContext:
-    stage: str
+    stage: str | None
     gold: int | None = None
     hp: int | None = None
     level: int | None = None
@@ -134,7 +134,7 @@ class Fit:
         return self.damage_mismatch or self.board_transform
 
 
-def effect_ids(augment: Augment, catalog: Catalog, stage: str) -> set[str]:
+def effect_ids(augment: Augment, catalog: Catalog, stage: str | None) -> set[str]:
     # Same-name catalog rows with identical effects can use different IDs.
     return {row.id for row in catalog.augments if eligible(row, stage)
             and normalize_name(row.name) == normalize_name(augment.name)
@@ -224,11 +224,11 @@ def evaluate(augment: Augment, ids: set[str], comp: Comp | None, ctx: MatchConte
     if comp and comp.damage_type and (stat := primary_damage_stat(text)) and DAMAGE_STATS[stat] != comp.damage_type:
         reason = f"{stat.title()} is a poor fit for {comp.name} ({comp.damage_type})."
         return Fit(0, 0, (reason,), damage_mismatch=True)
-    round_index = OFFER_STAGES.index(ctx.stage)
-    urgent = ctx.hp is not None and ctx.hp <= (85, 65, 45)[round_index]
-    low_gold = ctx.gold is not None and ctx.gold < (10, 20, 30)[round_index]
-    expected_level = (4, 6, 8)[round_index]
-    behind_level = ctx.level is not None and ctx.level < expected_level
+    round_index = OFFER_STAGES.index(ctx.stage) if ctx.stage in OFFER_STAGES else None
+    urgent = round_index is not None and ctx.hp is not None and ctx.hp <= (85, 65, 45)[round_index]
+    low_gold = round_index is not None and ctx.gold is not None and ctx.gold < (10, 20, 30)[round_index]
+    expected_level = (4, 6, 8)[round_index] if round_index is not None else None
+    behind_level = expected_level is not None and ctx.level is not None and ctx.level < expected_level
     delayed = bool(DELAYED.search(text) and not re.search(r"\b(?:now|immediately)\b", text, re.I))
     fast = LEVELING.search(f"{comp.style} {comp.name}") if comp else None
     academy = 0
@@ -331,7 +331,7 @@ def recommend(
     best_fit = scored[best][0] if best is not None else None
     suitable = best_fit is not None and (best_fit.academy or best_fit.points >= 4
                                          or best_fit.contextual and best_fit.points > 0)
-    if complete and not (best_fit and best_fit.academy):
+    if complete and ctx.stage is not None and not (best_fit and best_fit.academy):
         choices = (selected,) if selected else catalog.comps
         alternatives = {}
         for a in by_id.values():

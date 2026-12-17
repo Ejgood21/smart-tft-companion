@@ -183,7 +183,7 @@
       if (diagnostics.lastFrameReceivedAgeMs >= 2500) return prefix + "Fresh frames have stopped arriving.";
       if (!diagnostics.lastAttempt) return prefix + (diagnostics.lastSkip ?? "Waiting for the first OCR result.");
       const attempt = diagnostics.lastAttempt;
-      if (attempt.frameAgeAtCompletionMs >= 2500) return prefix + "The OCR result expired before it could be published.";
+      if (attempt.frameAdmitted === false) return prefix + "The OCR result expired before it could be published.";
       if (attempt.missingAnchors.length) {
         return prefix + "The " + attempt.missingAnchors.join(" and ") +
           " HUD labels are hidden or unreadable. Readings resume when the HUD returns.";
@@ -203,7 +203,8 @@
       const skipped = diagnostics.lastSkip == null ? "" : ` Last skip: ${diagnostics.lastSkip}.`;
       const error = diagnostics.captureError == null ? "" : ` ${diagnostics.captureError}.`;
       byId("frame-details").textContent = `Capture ${diagnostics.capture}. ${diagnostics.framesReceived} frames received ` +
-        `(${size}), ${diagnostics.framesAnalyzed} analyzed, ${diagnostics.framesSkipped} skipped.` + receipt + skipped + error;
+        `(${size}), ${diagnostics.framesAnalyzed} analyzed, ${diagnostics.framesSkipped} skipped.` + receipt + skipped + error +
+        (diagnostics.catalog ? ` Catalog ${diagnostics.catalog.status}${diagnostics.catalog.patch ? " · patch " + diagnostics.catalog.patch : ""}.` : "");
       const attempt = diagnostics.lastAttempt;
       const details = byId("ocr-attempts");
       const scan = diagnostics.lastItemScan;
@@ -221,9 +222,12 @@
         details.textContent = scanLines.join("\n");
         return;
       }
-      const lines = [attempt.layout + ` [${attempt.viewport.join(", ")}] · ${Math.round(attempt.hudScaleTried * 100)}% text crop profile`,
+      const textViewport = attempt.textViewport ?? attempt.viewport;
+      const lines = [attempt.layout + ` [${attempt.viewport.join(", ")}] · text crop [${textViewport.join(", ")}] at ${Math.round(attempt.hudScaleTried * 100)}%`,
         `Frame ${attempt.frameSize.join(" × ")}, ${attempt.frameAgeAtCompletionMs} ms old when OCR completed.`, ""];
       if (attempt.layoutChanged) lines.push("Capture layout changed. Frame agreement restarted.", "");
+      if (attempt.timingsMs) lines.push(Object.entries(attempt.timingsMs)
+        .map(([reader, ms]) => `${reader} ${ms} ms`).join(" · "), "");
       function formatCrop(crop) {
         const words = crop.words.map(word => `${JSON.stringify(word.text)} ${Math.round(word.confidence * 100)}%`);
         const mode = crop.threshold == null ? "automatic contrast" : `threshold ${crop.threshold}`;
@@ -254,6 +258,7 @@
       if (attempt.academyOverlay) {
         const overlay = attempt.academyOverlay;
         lines.push("", "ACADEMY OVERLAY", `  ${overlay.reason}`);
+        if (overlay.ocrRan === false) lines.push("  Reused unchanged overlay pixels.");
         if (overlay.title) lines.push(`  Read ${JSON.stringify(overlay.title)} at ${Math.round(overlay.confidence * 100)}%` +
           (overlay.comp ? ` · ${overlay.comp}` : ""));
         if (diagnostics.pinSource) lines.push(`  Active pin source ${diagnostics.pinSource}`);

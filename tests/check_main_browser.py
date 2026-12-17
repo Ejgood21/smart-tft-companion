@@ -468,9 +468,17 @@ def main():
             expect(page.locator("#hud-hp")).to_have_text("?")
             expect(page.locator("#hud-xp")).to_have_text("4/6")
             expect(page.locator("#app-title")).to_have_text("Choose a goal comp")
-            expect(page.locator("#comp-select, #augment-popup:modal, #queue .qcard")).to_have_count(0)
+            expect(page.locator("#comp-select, #queue .qcard")).to_have_count(0)
             expect(page.locator(".comp-suggestion .finder-fit-score")).to_have_count(2)
             assert feed.read()["goal"] is None
+            unpinned = page.locator("#augment-popup:modal")
+            expect(unpinned).to_be_visible()
+            top = feed.read()["compRecommendation"]["top"][0]["name"]
+            expect(page.locator("#augment-recommendation-basis")).to_have_text(f"Top-ranked comp: {top}")
+            expect(page.locator("#captured-augment-verdict")).not_to_be_empty()
+            page.locator("#close-captured-augments").click()
+            flags["round"] = "2-2"
+            expect(page.locator("#hud-stage")).to_have_text("2-2")
 
             frame_results = {"academy": "allowed", "meta": "allowed"}
             page.route("**/site-framing?*", lambda route: route.fulfill(
@@ -516,6 +524,7 @@ def main():
             expect(icons.last.get_by_role("img", name="B Tier")).to_be_visible()
             expect(icons.last.locator(".comp-feature img")).to_have_attribute("src", "/augment-icons/" + implants)
             page.locator(".comp-suggestion h3").first.click()
+            flags["round"] = "2-1"
             expect(page.locator("#captured-augment-verdict")).to_have_text("Reroll — Level Up! is in the pool")
             expect(page.locator("#augment-recommendation-basis")).to_have_text("Goal: High Tower Fast 9")
             expect(page.locator("#app-title")).to_have_text("Goal: High Tower Fast 9")

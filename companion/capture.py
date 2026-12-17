@@ -42,6 +42,14 @@ SCAN_MESSAGES = {
 }
 
 
+def timed(timings: dict, name: str, reader, *args, **kwargs):
+    started = perf_counter()
+    try:
+        return reader(*args, **kwargs)
+    finally:
+        timings[name] = round((perf_counter() - started) * 1000, 1)
+
+
 @dataclass
 class RingMode:
     stage: str
@@ -93,6 +101,7 @@ class CaptureWorker:
         self.held_reader: HeldAugmentReader | None = None
         self.offer_stage: tuple[str, float] | None = None
         self.offer_layout: tuple[tuple[int, int], Layout] | None = None
+        self.checked_chooser_stage: str | None = None
         self.match_stage: str | None = None
         self.match_stage_at: float | None = None
 
@@ -171,6 +180,7 @@ class CaptureWorker:
         if self._match is not None and match != self._match:
             confirmed.reset()
             self.ring_mode = self.last_layout = self.offer_stage = self.offer_layout = None
+            self.checked_chooser_stage = None
             self.match_stage = self.match_stage_at = None
             if self.carousel_reader:
                 self.carousel_reader.reset()
@@ -196,7 +206,9 @@ class CaptureWorker:
         if self.ring_mode:
             self.ring_mode = None
             self.carousel_reader.reset()
-        observation = reader.observe(image)
+        started = perf_counter()
+        timings = {}
+        observation = timed(timings, "hud", reader.observe, image)
         layout_changed = observation.layout != self.last_layout
         if layout_changed:
             confirmed.reset()
@@ -208,6 +220,7 @@ class CaptureWorker:
         if observation.visible_stage:
             if observation.visible_stage.startswith("1-") and self.match_stage and not self.match_stage.startswith("1-"):
                 self.offer_stage = None
+                self.checked_chooser_stage = None
                 if self.board_reader:
                     self.board_reader = BoardItemReader()
                 if self.held_reader:
@@ -223,47 +236,59 @@ class CaptureWorker:
             self.offer_stage = observation.visible_stage, timestamp
         elif observation.visible_stage is not None:
             self.offer_stage = self.offer_layout = None
+            self.checked_chooser_stage = None
         stage = (self.offer_stage[0] if self.offer_stage and timestamp - self.offer_stage[1] < 2 * FRESH_SECONDS else None)
         transition = False
         if (stage is None and observation.visible_stage is None and self.match_stage_at is not None
                 and timestamp - self.match_stage_at < 2 * FRESH_SECONDS):
             stage = {"1-4": "2-1", "3-1": "3-2", "4-1": "4-2"}.get(self.match_stage)
             transition = stage is not None
-        buttons = reroll_button_row(image, observation.layout) if self.offer_reader and stage is None else None
-        if self.offer_reader and (stage is not None or buttons is not None):
-            # The chooser can cover the level badge. Keep the viewport that
-            # actually found its heading while the HUD reader tries alternatives.
-            layout = self.offer_layout[1] if self.offer_layout and self.offer_layout[0] == image.size else observation.layout
-            offer = self.offer_reader.read(image, layout, stage, catalog, button_row=buttons)
+        own_view = observation.readings["level"].value is not None
+        local_hud = own_view or observation.readings["gold"].value is not None
+        chooser_layout = (self.offer_layout[1] if self.offer_layout and self.offer_layout[0] == image.size
+                          else observation.layout)
+        buttons = timed(timings, "chooserCue", reroll_button_row, image, chooser_layout) if self.offer_reader else None
+        # Rims are direct evidence. Use heading OCR around an offer round when
+        # the shop is hidden, or once when it is visible and the round begins.
+        check_heading = stage is not None and (not local_hud or self.offer_layout is not None
+                                              or stage != self.checked_chooser_stage)
+        if self.offer_reader and (buttons is not None or check_heading):
+            offer = timed(timings, "chooser", self.offer_reader.read, image, chooser_layout, stage, catalog,
+                          button_row=buttons)
             chooser = self.offer_reader.last_attempt
+            self.checked_chooser_stage = stage
             if transition:
                 chooser["trigger"] = "Visible chooser after " + self.match_stage
-            if offer is not None:
+            elif buttons is not None:
+                chooser["trigger"] = "Reroll button rims"
+            self.offer_layout = (image.size, chooser_layout) if chooser.get("chooserFound") else None
+            if offer is not None and stage is not None:
                 self.offer_stage = stage, timestamp
-                self.offer_layout = image.size, layout
-            elif layout != observation.layout:
-                self.offer_layout = None
-        else:
-            self.offer_stage = self.offer_layout = None
         chooser_open = bool(chooser.get("chooserFound"))
-        # A visible chooser covers the shop. Avoid running shop OCR on its cards.
-        shop = self.shop_reader.read(image, observation.layout, catalog, timestamp) if self.shop_reader and not chooser_open else None
-        own_view = observation.readings["level"].value is not None
+        shop = (timed(timings, "shop", self.shop_reader.read, image, observation.layout, catalog, timestamp)
+                if self.shop_reader and not chooser_open and local_hud else None)
         ring_stage = observation.visible_stage
         if ring_stage is None and self.match_stage_at is not None and timestamp - self.match_stage_at < FRESH_SECONDS:
             ring_stage = self.match_stage
-        carousel = self.carousel_reader.read(image, observation.layout, catalog, ring_stage,
-                                              own_view, timestamp, fast=True) if self.carousel_reader else None
+        carousel = None
+        if self.carousel_reader:
+            if not own_view and not chooser_open and carousel_round(ring_stage):
+                carousel = timed(timings, "carousel", self.carousel_reader.read, image, observation.layout,
+                                 catalog, ring_stage, own_view, timestamp, fast=True)
+            else:
+                self.carousel_reader.reset()
         if carousel and self.carousel_reader.identified and carousel_round(ring_stage):
             self.ring_mode = RingMode(ring_stage, observation.layout, image.size, timestamp, timestamp)
             confirmed.reset()
-        held = self.held_reader.observe(image, observation.layout, catalog, observation.visible_stage,
-                                        offer, timestamp, own_view) if self.held_reader else ()
+        held = ()
+        if self.held_reader and (offer and offer.stage in OFFER_STAGES or
+                                own_view and not chooser_open and self.held_reader.needs_scan(catalog, observation.visible_stage)):
+            held = timed(timings, "heldAugments", self.held_reader.observe, image, observation.layout, catalog,
+                         observation.visible_stage, offer, timestamp, own_view)
         board = None
         board_attempt = None
         opener_home = False
         if self.board_reader:
-            local_hud = own_view or observation.readings["gold"].value is not None
             named_shop = bool(local_hud and shop and any(slot.champion for slot in shop.slots))
             shop_evidence = "Confirmed shop slot" if named_shop else None
 
@@ -277,9 +302,9 @@ class CaptureWorker:
                     shop_evidence = "Shop controls visible in the arena frame"
                 return shop_evidence is not None
 
-            board = self.board_reader.read(image, observation.layout, catalog, observation.visible_stage, timestamp,
-                                           home_shop=named_shop, overlay=chooser_open or carousel is not None,
-                                           verify_shop=verify_shop)
+            board = timed(timings, "board", self.board_reader.read, image, observation.layout, catalog,
+                          observation.visible_stage, timestamp, home_shop=named_shop,
+                          overlay=chooser_open or carousel is not None, verify_shop=verify_shop)
             if (not self.board_reader.home_view and self.item_reader and catalog is not None and local_hud
                     and observation.visible_stage in ("1-1", *PVE_OPENER) and not chooser_open and carousel is None):
                 # The empty tray at 1-1 predates the first planning transition.
@@ -298,20 +323,19 @@ class CaptureWorker:
                 self.item_reader.reset()
                 self.item_reader.last_attempt = {"visible": False, "attempted": False, "reason": "Return Home control visible"}
             else:
-                tray = self.item_reader.read(image, observation.layout, catalog, timestamp)
-        overlay_comp = self.academy_overlay.read(image, catalog) if self.academy_overlay else None
-        if perf_counter() - timestamp >= FRESH_SECONDS:
-            confirmed.reset()
-            if self.shop_reader:
-                self.shop_reader.agreement.reset()
-            if self.carousel_reader:
-                self.carousel_reader.reset()
+                tray = timed(timings, "tray", self.item_reader.read, image, observation.layout, catalog, timestamp)
+        overlay_comp = (timed(timings, "academyOverlay", self.academy_overlay.read, image, catalog)
+                        if self.academy_overlay else None)
+        timings["pass"] = round((perf_counter() - started) * 1000, 1)
+        text_layout = observation.text_layout or observation.layout
         self.feed.update(readings, timestamp, {
+            "timingsMs": timings,
             "frameSize": image.size,
             "layout": observation.layout.name,
             "viewport": observation.layout.viewport,
             "layoutChanged": layout_changed,
-            "hudScaleTried": observation.layout.scale,
+            "hudScaleTried": text_layout.scale,
+            "textViewport": text_layout.viewport,
             "missingAnchors": observation.missing_anchors,
             "candidates": {field: reading.value for field, reading in candidates.items()},
             "confirmed": [field for field, reading in readings.items() if reading.value is not None],
@@ -415,8 +439,6 @@ class CaptureWorker:
                         self.feed.frame_skipped(reason)
                         confirmed.reset()
                         continue
-                    if timestamp - last_timestamp > FRESH_SECONDS:
-                        confirmed.reset()
                     last_timestamp = timestamp
                     self.analyze(reader, confirmed, image, timestamp)
                     if bool(self.ring_mode) != fast_capture:

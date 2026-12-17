@@ -11,6 +11,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+from .augment_advice import OFFER_STAGES
 from .augment_capture import OfferReading
 from .carousel_advice import Candidate, CarouselReading
 from .comp_recommendation import round_number
@@ -269,6 +270,14 @@ class HeldAugmentReader:
         self._held.clear()
         self._pending = None
 
+    def needs_scan(self, catalog: Catalog | None, stage: str | None) -> bool:
+        current = round_number(stage)
+        if catalog is None or catalog.game_set != 19 or catalog.patch != self._patch or current is None:
+            return False
+        return any(self._offers.get(round_) and round_ not in self._held
+                   and current in ((int(round_[0]), int(round_[2])), (int(round_[0]), int(round_[2]) + 1))
+                   for round_ in OFFER_STAGES)
+
     def observe(self, frame: Image.Image, layout: Layout, catalog: Catalog | None, stage: str | None,
                 offer: OfferReading | None, timestamp: float, own_view: bool) -> tuple[tuple[str, str], ...]:
         if catalog is None:
@@ -276,10 +285,10 @@ class HeldAugmentReader:
         if self._patch != catalog.patch:
             self.reset()
             self._patch = catalog.patch
-        if offer and offer.patch == catalog.patch:
+        if offer and offer.stage in OFFER_STAGES and offer.patch == catalog.patch:
             self._offers.setdefault(offer.stage, set()).update(ident for ident in offer.ids if ident)
             self._pending = None
-        elif catalog.game_set == 19 and stage and own_view:
+        elif own_view and self.needs_scan(catalog, stage):
             stages = [round_ for round_ in self._offers if round_ <= stage and round_ not in self._held]
             if stages:
                 round_ = max(stages)

@@ -2,11 +2,12 @@ from io import BytesIO
 from pathlib import Path
 from time import perf_counter
 import unittest
+from unittest.mock import patch
 
 from PIL import Image, ImageDraw, ImageFont
 
 from companion.capture import CaptureWorker, read_packet
-from companion.hud import DIGITS, HudReader, HudView, Layout
+from companion.hud import DIGITS, HudReader, HudView, Layout, Word
 from companion.service import Feed
 from companion.state import ConfirmReadings, Reading
 
@@ -28,6 +29,15 @@ def ultrawide_ranked_frame(highlighted: tuple[int, ...]) -> Image.Image:
                      outline=outline, width=8 if local else 5)
         draw.text((3279 if local else 3321, y), str(hp), anchor="mm", fill=(248, 246, 235),
                   font=ImageFont.load_default(size=34 if local else 19))
+    return frame
+
+
+def centered_hud_115() -> Image.Image:
+    frame = Image.new("RGB", (3440, 1440), "#273031")
+    draw = ImageDraw.Draw(frame)
+    for x, y, text, size, anchor in ((1452, 27, "2-6", 26, "mm"), (902, 1187, "Lvl. 3", 27, "lm"),
+                                      (1089, 1190, "4/6", 20, "mm"), (1804, 1190, "47", 27, "mm")):
+        draw.text((x, y), text, anchor=anchor, fill="#f6ede0", font=ImageFont.load_default(size=size))
     return frame
 
 
@@ -133,6 +143,63 @@ class CaptureTests(unittest.TestCase):
                 break
         self.assertEqual(recovered["status"], "live")
         self.assertTrue(all(recovered["fields"][field]["fresh"] for field in expected))
+
+    def test_centered_115_layout_stays_locked_when_one_anchor_is_hidden(self):
+        reader = HudReader()
+        self.addCleanup(reader.close)
+        frame = centered_hud_115()
+        expected = Layout("Centered 16:9 viewport", (440, 0, 3000, 1440), 1.15)
+        warm = reader.observe(frame)
+        self.assertEqual(warm.layout, expected, warm.attempts)
+        self.assertEqual({key: warm.readings[key].value for key in ("stage", "level", "gold")},
+                         {"stage": "2-6", "level": 3, "gold": 47}, warm.attempts)
+        for hidden_box, absent, retained, value in (
+                ((1410, 0, 1500, 80), "stage", "gold", 47),
+                ((875, 1155, 996, 1212), "level", "stage", "2-6")):
+            hidden = frame.copy()
+            ImageDraw.Draw(hidden).rectangle(hidden_box, fill="#273031")
+            observation = reader.observe(hidden)
+            self.assertEqual(observation.layout, expected)
+            self.assertEqual(observation.text_layout, expected)
+            self.assertEqual(observation.missing_anchors, [absent])
+            self.assertEqual(observation.readings[retained].value, value, observation.attempts)
+            self.assertEqual(reader.observe(frame).layout, expected)
+
+        with patch.object(reader, "read_gold", return_value=Reading()):
+            for _ in range(3):
+                observation = reader.observe(frame)
+                self.assertEqual((observation.layout, observation.text_layout), (expected, expected))
+                self.assertEqual(observation.readings["level"].value, 3)
+
+    def test_cold_centered_layout_does_not_require_gold_when_both_anchors_read(self):
+        reader = HudReader()
+        self.addCleanup(reader.close)
+        frame = centered_hud_115()
+        ImageDraw.Draw(frame).rectangle((1760, 1160, 1850, 1220), fill="#273031")
+        result = reader.observe(frame)
+        self.assertEqual(result.layout, Layout("Centered 16:9 viewport", (440, 0, 3000, 1440), 1.15),
+                         result.attempts)
+        self.assertEqual((result.readings["stage"].value, result.readings["level"].value), ("2-6", 3),
+                         result.attempts)
+        self.assertIsNone(result.readings["gold"].value)
+
+    def test_centered_level_rechecks_a_low_confidence_combined_label(self):
+        reader = HudReader()
+        self.addCleanup(reader.close)
+        words = HudView.words
+
+        def combined_label(view, field, box, *args, **kwargs):
+            if field == "level" and box == (325, 887, 508, 938):
+                return [Word("LvL.3", 0.469, 429, 907, 38, 15)]
+            return words(view, field, box, *args, **kwargs)
+
+        with patch.object(HudView, "words", combined_label):
+            result = reader.observe(centered_hud_115())
+
+        self.assertEqual(result.layout, Layout("Centered 16:9 viewport", (440, 0, 3000, 1440), 1.15),
+                         result.attempts)
+        self.assertEqual(result.readings["level"].value, 3, result.attempts)
+        self.assertTrue(any(attempt["psm"] == 11 for attempt in result.attempts["level"]))
 
     def test_centered_text_view_does_not_clip_ultrawide_hp_badge(self):
         reader = HudReader()

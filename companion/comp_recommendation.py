@@ -23,7 +23,7 @@ class MatchEvidence:
     level: int | None = None
     components: tuple[tuple[str, int], ...] = ()
     shop: tuple[str, ...] = ()
-    offered: tuple[str, tuple[str, ...]] | None = None
+    offered: tuple[str | None, tuple[str, ...]] | None = None
     held: tuple[tuple[str, str], ...] = ()
     completed: tuple[str, ...] = ()
     equipped: tuple[tuple[str, int], ...] = ()
@@ -158,7 +158,7 @@ def ready_emblems(comp: Comp, index: dict[str, Item], owned: Counter, used: tupl
 def augment_scores(comp: Comp, evidence: MatchEvidence, catalog: Catalog, by_id: dict[str, Augment]):
     def fit(stage, ident, held=False):
         row = by_id.get(ident)
-        if row is None or stage not in OFFER_STAGES or not eligible(row, stage):
+        if row is None or (stage is not None and stage not in OFFER_STAGES) or not eligible(row, stage):
             return 0, ""
         ids = effect_ids(row, catalog, stage)
         result = evaluate(row, ids, comp, MatchContext(stage, evidence.gold, evidence.hp, evidence.level), catalog)
