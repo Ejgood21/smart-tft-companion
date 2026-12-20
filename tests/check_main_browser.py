@@ -375,7 +375,7 @@ def main():
     source.refresh()
     feed = Feed(source)
     feed.set_capture("fixture")
-    flags = {"round": "2-1", "rod": 2, "offers": ("gold", "combat", "reserve")}
+    flags = {"round": "2-1", "rod": 2, "offers": ("gold", "combat", "reserve"), "buttons": (False, False, True)}
     shop = ShopReading(live.patch, tuple(ShopSlot(live.champions[i % 3], .98) for i in range(5)))
     stop = Event()
 
@@ -385,7 +385,8 @@ def main():
         stage = flags["round"]
         hud = {"gold": Reading(20, .98), "hp": Reading(), "level": Reading(4, .98),
                "stage": Reading(stage, .98), "xp": Reading("4/6", .98)}
-        offer = OfferReading(stage, live.patch, flags.get("offers", ("level", "trade", "gold"))) if stage == "2-1" else None
+        offer = (OfferReading(stage, live.patch, flags.get("offers", ("level", "trade", "gold")),
+                              flags.get("buttons", (False, False, False))) if stage == "2-1" else None)
         tray = [(ROD, flags["rod"])] if flags["rod"] else []
         tray.extend((api, 1) for api in flags.get("advisorItems", ()))
         if flags.get("benchCompleted"):
@@ -525,7 +526,7 @@ def main():
             expect(icons.last.locator(".comp-feature img")).to_have_attribute("src", "/augment-icons/" + implants)
             page.locator(".comp-suggestion h3").first.click()
             flags["round"] = "2-1"
-            expect(page.locator("#captured-augment-verdict")).to_have_text("Reroll — Level Up! is in the pool")
+            expect(page.locator("#captured-augment-verdict")).to_have_text("REROLL Fortune Reserve first")
             expect(page.locator("#augment-recommendation-basis")).to_have_text("Goal: High Tower Fast 9")
             expect(page.locator("#app-title")).to_have_text("Goal: High Tower Fast 9")
             expect(page.locator("#capture-augments .offer-tier")).to_have_text(["B", "A", "C"])
@@ -536,6 +537,7 @@ def main():
             assert dialog.evaluate("el => getComputedStyle(el).maxWidth") == page.locator("#anvil-dialog").evaluate("el => getComputedStyle(el).maxWidth")
             expect(page.get_by_text("Don’t take this one", exact=True)).to_have_count(0)
             flags.pop("offers")
+            flags.pop("buttons")
             flags["round"] = "2-2"
             expect(dialog).to_have_count(0)
             expect(page.locator("#app-title")).to_have_text("Goal: High Tower Fast 9")
@@ -733,7 +735,7 @@ def main():
                     pass
                 expect(rod).to_contain_text("×2")
                 expect(page.locator("#augment-popup")).to_be_visible()
-                expect(page.locator("#captured-augment-verdict")).to_have_text("Take " + first_verdict["name"])
+                expect(page.locator("#captured-augment-verdict")).to_have_text("TAKE " + first_verdict["name"])
                 expect(page.locator("#capture-augments article")).to_have_count(3)
                 expect(page.locator("#shop-slots h4").first).to_have_text("Ahri")
                 if attempt % 2 == 0:
@@ -841,39 +843,44 @@ def main():
             observe()
             selected[0] = feed.read()
             cybernetic = page.locator("#capture-augments article").filter(has_text="Cybernetic Implants")
-            expect(cybernetic).to_have_attribute("data-call", "skip")
+            expect(cybernetic).to_have_attribute("data-call", "never")
             expect(cybernetic).to_contain_text("Attack Damage is a poor fit for High Tower Fast 9 (AP).")
             flags["offers"] = ("transform", "trade", "gold")
             observe()
             selected[0] = feed.read()
             board_swap = page.locator("#capture-augments article").filter(has_text="Board Swap")
-            expect(board_swap).to_have_attribute("data-call", "skip")
+            expect(board_swap).to_have_attribute("data-call", "never")
             expect(board_swap).to_contain_text("Replaces your board")
             expect(board_swap.locator(".offer-tier")).to_be_visible()
             flags["offers"] = ("transform", "new-troops", "full-replacement")
             observe()
             selected[0] = feed.read()
-            expect(page.locator("#captured-augment-verdict")).to_have_text("None of these fit High Tower Fast 9 — reroll if you can")
+            expect(page.locator("#captured-augment-verdict")).to_have_text("None of these fit High Tower Fast 9")
             expect(page.locator("#capture-augments [data-call='take']")).to_have_count(0)
-            flags["offers"] = ("level", "trade", "gold")
+            flags["round"] = "2-2"
+            observe()
+            selected[0] = feed.read()
+            expect(dialog).to_have_count(0)
+            flags.update({"round": "2-1", "offers": ("level", "trade", "gold")})
             observe()
             selected[0] = feed.read()
             expect(cybernetic).to_have_count(0)
             expect(page.locator("#capture-augments [data-call='take']")).to_contain_text("Level Up!")
-            expect(page.locator("#captured-augment-verdict")).to_have_text("Take Level Up!")
-            expect(page.get_by_text("Don’t take this one", exact=True)).to_have_count(2)
+            expect(page.locator("#captured-augment-verdict")).to_have_text("TAKE Level Up!")
+            first_card = page.locator("#capture-augments article").first
+            first_card.evaluate("card => { card.dataset.identityCheck = 'stable'; }")
             flags["offers"] = (None, "trade", "gold")
             observe()
             selected[0] = feed.read()
-            expect(page.locator("#capture-augments .held-offer h4")).to_contain_text("Level Up!")
-            expect(page.locator("#capture-augments article").first).to_contain_text("Couldn’t read this one")
-            expect(page.locator("#captured-augment-verdict")).not_to_be_empty()
+            expect(first_card).to_contain_text("Level Up!")
+            expect(first_card).to_have_attribute("data-identity-check", "stable")
+            expect(page.locator("#captured-augment-verdict")).to_have_text("TAKE Level Up!")
             expect(page.locator("#augment-recommendation-basis")).to_have_text("Goal: High Tower Fast 9")
 
             flags["offers"] = ("level", "trade", "gold")
             observe()
             selected[0] = feed.read()
-            expect(page.locator("#captured-augment-verdict")).to_have_text("Take Level Up!")
+            expect(page.locator("#captured-augment-verdict")).to_have_text("TAKE Level Up!")
             old_popup = selected[0]["augment"]["popup"]
             assert feed.set_comp("loop")
             new_plan = feed.read()
@@ -884,7 +891,7 @@ def main():
             expect(page.locator("#captured-augment-verdict")).to_have_text("Waiting for advice for Moon Reroll")
             selected[0] = new_plan
             expect(page.locator("#augment-recommendation-basis")).to_have_text("Goal: Moon Reroll")
-            expect(page.locator("#captured-augment-verdict")).to_have_text("Take Trade Sector")
+            expect(page.locator("#captured-augment-verdict")).to_have_text("TAKE Trade Sector")
             page.get_by_role("button", name="Close captured augment choices").click()
             page.goto(base + "/status")
             expect(page.locator("summary", has_text="Capture and OCR diagnostics")).to_be_visible()
@@ -996,6 +1003,8 @@ def main():
             observe()
             expect(title).to_have_text("Goal: High Tower Fast 9")
             expect(overlay_page.locator("#comp-alternative-title")).to_have_text("Locked in by Lifeguard on Duty")
+            taken = overlay_page.get_by_role("region", name="Taken augments")
+            expect(taken.get_by_role("img", name="Lifeguard on Duty")).to_be_visible()
             expect(overlay_page.locator(".comp-pivot-button")).to_be_hidden()
             expect(strips.first).to_be_empty()
             expect(strips.last.locator(f'[data-item="{STONEPLATE}"]')).to_have_text("×1")

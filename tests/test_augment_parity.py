@@ -24,6 +24,6 @@ class AugmentParityTests(unittest.TestCase):
                 selected = next(comp for comp in catalog.comps if comp.id == row["comp"])
                 plan = AugmentPlan(tuple(row.get("owned", {}).items()), tuple(row.get("targets", selected.item_targets)),
                                    tuple(row.get("completed", ())), tuple(row.get("held", ())), row.get("urgent", False))
-                result = recommend(tuple(row["offers"]), catalog, MatchContext("2-1"), selected,
-                                   frozenset(row.get("seen", ())), plan)
+                result = recommend(tuple(row["offers"]), catalog, MatchContext("2-1"), selected, plan,
+                                   rerollable=tuple(row.get("rerollable", (False, False, False))))
                 self.assertEqual([offer["action"] for offer in result], row.get("liveActions", row["actions"]))

@@ -79,12 +79,12 @@ class AugmentDamageFitTests(unittest.TestCase):
         self.assertEqual(caps["reason"], "Ability Power is a poor fit for Zeri Attack Carry (AD).")
         self.assertEqual(implants["action"], "take")
 
-    def test_only_compatible_same_rarity_reroll_targets_are_named(self):
+    def test_damage_mismatch_is_first_to_reroll_without_a_pool_target(self):
         selected = replace(self.lillia, listed=(CAPS,))
         offers = (IMPLANTS, "epoch", "trade")
-        row = recommend(offers, self.catalog, self.context, selected)[0]
+        row = recommend(offers, self.catalog, self.context, selected, rerollable=(True, True, True))[0]
         self.assertEqual(row["action"], "reroll")
-        self.assertEqual(row["reason"], MISMATCH + " Reroll for a chance at Deadlier Caps.")
+        self.assertEqual(row["reason"], MISMATCH)
         selected = replace(self.zeri, featured=CAPS, listed=())
         row = recommend(("epoch", "epochplus", "trade"), self.catalog, self.context, selected)[0]
         self.assertEqual(row["action"], "skip")

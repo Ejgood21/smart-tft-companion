@@ -29,7 +29,7 @@ def catalog_fixture():
     return load_catalog(lambda host, path, **query: source[path])
 
 
-def offer_frame(names, size=(1920, 1080), heading="Choose One", title_y=472):
+def offer_frame(names, size=(1920, 1080), heading="Choose One", title_y=472, *, buttons=(), button_scale=1.0):
     with Image.open(FIXTURES / "standard.png") as base:
         frame = base.resize(size, Image.Resampling.BICUBIC).convert("RGB")
     w, h = size
@@ -50,6 +50,13 @@ def offer_frame(names, size=(1920, 1080), heading="Choose One", title_y=472):
         draw.text((x, round(title_y * scale)), name, font=title_font, anchor="mm", fill="#f6efdf")
         draw.text((x, round((title_y + 80) * scale)), "Fixture description", font=title_font,
                   anchor="mm", fill="#b6af9f")
+    for slot, available in zip((-410, 0, 410), buttons):
+        if available is None:
+            continue
+        x = center + slot * scale * button_scale
+        span = 50 * scale * button_scale
+        draw.rectangle((round(x - span), round(834 * scale), round(x + span), round(884 * scale)),
+                       outline="#b6a58a" if available else "#585b62", width=round(3 * scale), fill="#222730")
     return frame
 
 
@@ -65,6 +72,29 @@ class AugmentTests(unittest.TestCase):
             with self.subTest(text=text, confidence=confidence):
                 matched = match_name(text, confidence, groups)
                 self.assertEqual(matched.id if matched else None, expected)
+
+    def test_only_unique_high_confidence_multiword_title_fragments_match(self):
+        catalog = catalog_fixture()
+        sample = replace(catalog.augments[0], name="Golden Battles Rhythm")
+        competitor = replace(sample, id="another", name="Golden Battles Strategy")
+        groups = name_groups(replace(catalog, augments=(sample,)))
+        self.assertEqual(match_name("Golden Battles Rhythm", .66, groups), sample)
+        self.assertEqual(match_name("Golden Battles", .95, groups), sample)
+        self.assertIsNone(match_name("Golden Battles", .89, groups))
+        self.assertIsNone(match_name("Golden", .99, groups))
+        ambiguous = name_groups(replace(catalog, augments=(sample, competitor)))
+        self.assertIsNone(match_name("Golden Battles", .99, ambiguous))
+
+    def test_ultrawide_reroll_buttons_distinguish_spent_and_unknown(self):
+        size = (3440, 1440)
+        layout = Layout("Centered 16:9 viewport", (440, 0, 3000, 1440), 1.15)
+        names = ("Level Up!", "Trade Sector", "Windfall")
+        for states in ((True, False, True), (True, None, False), (False, False, False)):
+            with self.subTest(states=states):
+                image = offer_frame(names, size, heading="", buttons=states, button_scale=1.15)
+                reading = reroll_button_row(image, layout, tracking=True)
+                self.assertIsNotNone(reading)
+                self.assertEqual(reading.available, states)
 
     def test_live_fetch_is_set_specific_and_rejects_patch_mismatches(self):
         source, calls = source_fixture(), []
@@ -117,8 +147,7 @@ class AugmentTests(unittest.TestCase):
 
     def test_published_round_tier_controls_unpinned_fallback(self):
         catalog = replace(catalog_fixture(), augment_tiers=(("2-1", 3, "gold", "S"), ("All", 3, "gold", "C")))
-        offers = recommend(("gold", "combat", "reserve"), catalog, MatchContext("2-1"),
-                           seen=frozenset({"level", "trade", "alternate"}))
+        offers = recommend(("gold", "combat", "reserve"), catalog, MatchContext("2-1"))
         self.assertEqual(offers[0]["tier"], "S")
         self.assertTrue(offers[0]["academyTier"])
         self.assertEqual(offer_verdict(offers), {"action": "take", "name": "Windfall"})
@@ -135,11 +164,13 @@ class AugmentTests(unittest.TestCase):
         self.assertEqual(evaluate(xp, {xp.id}, None, MatchContext("2-1", level=3), catalog).points, 2)
         self.assertEqual(evaluate(delayed, {delayed.id}, None, MatchContext("2-1", hp=75), catalog).points, -3)
         result = recommend(("gold", "combat", "reserve"), catalog, MatchContext("2-1", gold=30, hp=75), catalog.comps[1])
-        self.assertEqual([r["action"] for r in result], ["reroll", "take", "reroll"])
+        self.assertEqual([r["action"] for r in result], ["skip", "take", "skip"])
         self.assertNotIn("win rate", json.dumps(result).lower())
-        without_alternatives = recommend(("gold", "combat", "reserve"), catalog, MatchContext("2-1", hp=75),
-                                         catalog.comps[1], frozenset({"trade", "alternate"}))
-        self.assertEqual([r["action"] for r in without_alternatives], ["skip", "take", "skip"])
+        offered_only = replace(catalog, augments=tuple(a for a in catalog.augments if a.id in ("gold", "combat", "reserve")))
+        rows = recommend(("gold", "combat", "reserve"), offered_only, MatchContext("2-1", gold=30, hp=75),
+                         catalog.comps[1], rerollable=(True, True, True))
+        self.assertEqual([r["action"] for r in rows], ["skip", "take", "reroll"])
+        self.assertEqual(offer_verdict(rows), {"action": "reroll", "name": "Fortune Reserve"})
 
     def test_optional_opener_uses_matching_patch_only(self):
         catalog = catalog_fixture()
@@ -191,15 +222,11 @@ class AugmentTests(unittest.TestCase):
         from carousel_fixture import carousel_catalog
 
         size = (3440, 1440)
-        viewport = Layout("Centered 16:9 viewport", (440, 0, 3000, 1440), 1.0)
+        viewport = Layout("Centered 16:9 viewport", (440, 0, 3000, 1440), 1.15)
         home = Image.new("RGB", size, "#273031")
-        chooser = offer_frame(("Level Up!", "Trade Sector", "Windfall"), size, heading="", title_y=542)
-        draw = ImageDraw.Draw(chooser)
-        for x in (550, 960, 1370):
-            convert_x = lambda xx: 440 + round(xx * 4 / 3)
-            draw.rectangle((convert_x(x - 50), 1112, convert_x(x + 50), 1179),
-                           outline="#b6a58a", width=4, fill="#222730")
-        self.assertIsNotNone(reroll_button_row(chooser, viewport))
+        chooser = offer_frame(("Level Up!", "Trade Sector", "Windfall"), size, heading="", title_y=542,
+                              buttons=(True, True, True), button_scale=1.15)
+        self.assertEqual(reroll_button_row(chooser, viewport).available, (True, True, True))
         self.assertIsNone(reroll_button_row(home, viewport))
         live = LiveCatalog(carousel_catalog)
         live.refresh()
@@ -220,7 +247,7 @@ class AugmentTests(unittest.TestCase):
 
         first = analyze(chooser)
         self.assertIsNone(first["stage"])
-        self.assertEqual(first["popup"]["verdict"], {"action": "take", "name": "Level Up!"})
+        self.assertEqual(first["popup"]["verdict"]["action"], "reroll")
         self.assertEqual(first["basis"]["kind"], "top-ranked")
         self.assertEqual(first["basis"]["id"], feed.read()["compRecommendation"]["top"][0]["id"])
         self.assertIsNone(feed.read()["goal"])
@@ -236,7 +263,7 @@ class AugmentTests(unittest.TestCase):
         self.assertEqual(result["offers"][0]["action"], "take")
         self.assertEqual(feed.diagnostics()["lastAttempt"]["augmentChooser"]["trigger"], "Visible chooser after 1-4")
 
-    def test_worker_replays_open_reroll_and_unread_transition_without_stale_calls(self):
+    def test_worker_replays_rerolls_and_holds_the_instruction_on_ocr_misses(self):
         live = LiveCatalog(catalog_fixture)
         live.refresh()
         feed = Feed(live)
@@ -248,30 +275,54 @@ class AugmentTests(unittest.TestCase):
         worker.offer_reader = OfferReader(reader.ocr)
         gate = ConfirmReadings()
 
-        def replay(names):
-            frame = offer_frame(names)
-            feed.frame_received(frame.size)
+        size = (3440, 1440)
+        started_at = []
+        def replay(names, buttons):
+            image = offer_frame(names, size, title_y=542, buttons=buttons, button_scale=1.15)
             started = perf_counter()
-            worker.analyze(reader, gate, frame, started)
-            elapsed.append(perf_counter() - started)
-            return feed.read()["augment"]["offers"]
+            feed.frame_received(image.size, started)
+            worker.analyze(reader, gate, image, started)
+            popup = feed.read()["augment"]["popup"]
+            started_at.append(round(1000 * (perf_counter() - started)))
+            return popup
 
-        elapsed = []
-        opened = replay(("Trade Sector", "Windfall", "Epoch+"))
-        self.assertEqual((opened[0]["name"], opened[0]["action"]), ("Trade Sector", "take"))
-        self.assertEqual(feed.read()["augment"]["popup"]["verdict"], {"action": "take", "name": "Trade Sector"})
-        transition = replay(("Unreadable", "Windfall", "Epoch+"))
-        self.assertEqual((transition[0]["name"], transition[0]["action"]), (None, "unread"))
-        partial = feed.read()["augment"]["popup"]
-        self.assertEqual(partial["offers"][0]["name"], "Trade Sector")
-        self.assertTrue(partial["offers"][0]["held"])
-        self.assertEqual(partial["verdict"], {"action": "hold"})
-        replaced = replay(("Workshop", "Windfall", "Epoch+"))
-        self.assertEqual((replaced[0]["name"], replaced[0]["action"]), ("Workshop", "take"))
-        self.assertEqual(feed.read()["augment"]["popup"]["verdict"], {"action": "take", "name": "Workshop"})
-        exhausted = replay(("Fortune Reserve", "Windfall", "Epoch+"))
-        self.assertEqual(exhausted[0]["action"], "skip")
-        print("Augment replay analyze times (open, unread, reroll, seen):", [round(t, 3) for t in elapsed])
+        opening = replay(("Trade Sector", "Windfall", "Fortune Reserve"), (True, True, True))
+        self.assertEqual(opening["verdict"], {"action": "reroll", "name": "Fortune Reserve"})
+        dropped_titles = replay(("Unreadable", "Windfall", "Unreadable"), (True, True, True))
+        self.assertEqual(dropped_titles, opening)
+        next_card = replay(("Trade Sector", "Windfall", "Epoch+"), (True, True, False))
+        self.assertEqual(next_card["verdict"], {"action": "reroll", "name": "Windfall"})
+        self.assertEqual(next_card["offers"][2]["name"], "Epoch+")
+        final = replay(("Trade Sector", "Frontline Resolve", "Epoch+"), (True, False, False))
+        self.assertEqual(final["verdict"], {"action": "take", "name": "Trade Sector"})
+        self.assertEqual([row["rerollable"] for row in final["offers"]], [True, False, False])
+        print(f"Ultrawide chooser frame to verdict ms (open, unread, reroll, take): {started_at}")
+
+    def test_two_titles_instruct_and_a_used_button_cannot_be_recommended_again(self):
+        source = LiveCatalog(catalog_fixture)
+        source.refresh()
+        catalog, _ = source.read()
+        feed = Feed(source)
+        feed.set_capture("fixture")
+        self.assertTrue(feed.set_comp("reroll"))
+        hud = {**dict.fromkeys(FIELDS, Reading()), "stage": Reading("2-1")}
+
+        def observe(ids, buttons):
+            feed.update(hud, perf_counter(),
+                        offer=OfferReading("2-1", catalog.patch, ids, buttons))
+            return feed.read()["augment"]["popup"]
+
+        first = observe(("trade", None, "reserve"), (True, True, True))
+        self.assertEqual(first["verdict"], {"action": "reroll", "name": "Fortune Reserve"})
+        self.assertIsNone(first["offers"][1]["name"])
+        self.assertEqual(observe((None, None, None), (None, None, None)), first)
+        # The button dims before the replacement title is legible.
+        spent = observe(("trade", None, "reserve"), (True, True, False))
+        self.assertEqual(spent["verdict"], {"action": "take", "name": "Trade Sector"})
+        self.assertIsNone(spent["offers"][2]["name"])
+        self.assertEqual(observe(("trade", None, "reserve"), (True, True, True)), spent)
+        self.assertEqual(observe(("trade", "gold", "epochplus"), (True, True, False))["verdict"],
+                         {"action": "reroll", "name": "Windfall"})
 
     def test_popup_holds_card_and_named_verdict_on_expiry_then_closes_on_home_hud(self):
         catalog = catalog_fixture()
@@ -281,16 +332,13 @@ class AugmentTests(unittest.TestCase):
         feed.set_capture("fixture")
         feed.set_comp("reroll")
         stage = "2-1"
-        offer = OfferReading(stage, catalog.patch, ("reserve", "gold", "epochplus"))
+        offer = OfferReading(stage, catalog.patch, ("reserve", "gold", "epochplus"), (True, False, False))
         hud = dict.fromkeys(FIELDS, Reading())
         with patch("companion.service.perf_counter", return_value=100.2):
             feed.update(hud, 100, offer=offer)
             opened = feed.read()["augment"]["popup"]
         self.assertTrue(opened["open"])
-        self.assertEqual(opened["verdict"], {"action": "reroll", "name": "Trade Sector", "replace": "Fortune Reserve"})
-        target = next(row for row in catalog.augments if row.name == opened["verdict"]["name"])
-        replaced = next(row for row in catalog.augments if row.name == opened["verdict"]["replace"])
-        self.assertEqual(target.rarity, replaced.rarity)
+        self.assertEqual(opened["verdict"], {"action": "reroll", "name": "Fortune Reserve"})
         with patch("companion.service.perf_counter", return_value=103):
             expired = feed.read()["augment"]
             self.assertFalse(expired["offers"])

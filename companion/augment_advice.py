@@ -72,7 +72,7 @@ def name_match(text: str, confidence: float, groups: dict[str, list[Augment]],
                stage: str | None = None) -> tuple[Augment | None, bool]:
     """Return a match and whether conflicting evidence must veto a second OCR pass."""
     key = normalize_name(text)
-    if not key or confidence < 0.70:
+    if not key or confidence < 0.65:
         return None, False
 
     # Do not turn a missing suffix into a different effect, such as Epoch+ into Epoch.
@@ -83,6 +83,22 @@ def name_match(text: str, confidence: float, groups: dict[str, list[Augment]],
             return None, True
         name = key
     else:
+        if not possible and confidence >= 0.93 and len(key) >= 13 and len(text.split()) >= 2:
+            # A clipped multiword title can match all but one word. Require a
+            # unique prefix or suffix across the catalog and keep variants out.
+            possible = [name for name, rows in groups.items() if (name.startswith(key) or name.endswith(key)) and any(
+                key in (normalize_name(" ".join(a.name.split()[:-1])),
+                        normalize_name(" ".join(a.name.split()[1:]))) for a in rows)]
+            if len(possible) == 1 and not has_longer_variant(possible[0], groups):
+                name = possible[0]
+                if (any(variant_base(a.name) != name for a in groups[name]) or
+                        any(other != name and (other.startswith(key) or other.endswith(key)) for other in groups)):
+                    return None, True
+                rows = [a for a in groups[name] if eligible(a, stage)]
+                match = same_effect(rows) if rows and same_effect(groups[name]) else None
+                return match, match is None
+            if possible:
+                return None, True
         if confidence < 0.78 or len(key) < 7 or not possible:
             return None, False
         name = possible[0]
@@ -283,12 +299,12 @@ def evaluate(augment: Augment, ids: set[str], comp: Comp | None, ctx: MatchConte
 
 def recommend(
     offers: tuple[str | None, ...], catalog: Catalog, ctx: MatchContext,
-    selected: Comp | None = None, seen: frozenset[str] = frozenset(), plan: AugmentPlan = AugmentPlan(),
+    selected: Comp | None = None, plan: AugmentPlan = AugmentPlan(),
+    *, rerollable: tuple[bool | None, ...] = (None, None, None),
 ) -> list[dict]:
     by_id = {a.id: a for a in catalog.augments if eligible(a, ctx.stage) and a.id not in plan.held}
     count = Counter(offers)
     resolved = [by_id.get(ident) if count[ident] == 1 else None for ident in offers]
-    complete = all(a is not None for a in resolved)
 
     def study(augment: Augment):
         ids = effect_ids(augment, catalog, ctx.stage)
@@ -323,31 +339,22 @@ def recommend(
         fallback = "S" if fit.academy == 2 else "A" if fit.academy else "B" if fit.contextual or fit.points >= 4 else "C"
         return letter or fallback, bool(letter)
 
-    best = max((i for i, row in enumerate(scored) if row is not None and not row[0].blocked),
-               key=lambda i: (-"SABC".index(tier(resolved[i], scored[i][0])[0]) if selected is None else 0,
-                              bool(scored[i][0].academy), scored[i][0].points, -i), default=None)
-    excluded = {a.name for a in resolved if a is not None} | {by_id[i].name for i in seen if i in by_id}
-    rerolls = {}
-    best_fit = scored[best][0] if best is not None else None
-    suitable = best_fit is not None and (best_fit.academy or best_fit.points >= 4
-                                         or best_fit.contextual and best_fit.points > 0)
-    if complete and ctx.stage is not None and not (best_fit and best_fit.academy):
-        choices = (selected,) if selected else catalog.comps
-        alternatives = {}
-        for a in by_id.values():
-            if a.name not in excluded and a.rarity not in alternatives and any(
-                a.id in (comp.featured, *comp.listed)
-                and not evaluate(a, {a.id}, comp, ctx, catalog).blocked for comp in choices
-            ):
-                alternatives[a.rarity] = a.name
-        rerolls = {i: alternatives[augment.rarity] for i, augment in enumerate(resolved)
-                   if augment.rarity in alternatives and not scored[i][0].contextual and scored[i][0].points < 4
-                   and not (scored[i][0].board_transform and suitable)}
-    take = best if best_fit and (best_fit.academy or complete and (
-        best_fit.points >= 4 and best_fit.live_bonus > 0
-        or not rerolls and (best_fit.points >= 4 or best_fit.contextual and best_fit.points > 0)
-    )) else None
-    fallback = complete and best is not None and (selected is None or suitable)
+    def rank(i):
+        fit = scored[i][0]
+        letter = tier(resolved[i], fit)[0]
+        return (-"SABC".index(letter) if selected is None else 0, bool(fit.academy), fit.points, -i)
+
+    known = [i for i, row in enumerate(scored) if row is not None]
+    best = max((i for i in known if not scored[i][0].blocked), key=rank, default=None)
+    fit = scored[best][0] if best is not None else None
+    suitable = fit and (fit.academy or fit.points >= 4 or fit.contextual and fit.points > 0)
+    take = best if fit and (fit.academy or len(known) >= 2 and suitable) else None
+    fallback = len(known) >= 2 and (selected is None or suitable or all(button is False for button in rerollable))
+    # Spend a visible reroll on the worst card before committing to the best.
+    # A veto outranks every ordinary reroll, even if the best card is strong.
+    keep = best if take is not None or fallback else None
+    reroll = min((i for i in known if i != keep and rerollable[i] is True),
+                 key=lambda i: (not scored[i][0].blocked, rank(i)), default=None)
     result = []
     for i, augment in enumerate(resolved):
         if augment is None:
@@ -356,28 +363,23 @@ def recommend(
         fit, matches = scored[i]
         letter, academy_tier = tier(augment, fit)
         action, reasons = ("take" if i == take else "skip"), list(fit.reasons)
-        if i in rerolls:
+        if i == reroll:
             action = "reroll"
-            if not fit.board_transform:
-                reasons.append(f"Reroll for a chance at {rerolls[i]}.")
         result.append({"name": augment.name, "tier": letter, "academyTier": academy_tier, "action": action,
                        "comps": [{"name": comp.name, "tier": comp.tier} for comp in matches],
                        "reason": " ".join(reasons), "damageMismatch": fit.damage_mismatch,
                        "boardTransform": fit.board_transform,
                        "fitsSelected": selected is not None and selected in matches and not fit.blocked,
-                       "rerollTarget": rerolls.get(i), "fallbackPick": bool(fallback and i == best)})
+                       "rerollable": rerollable[i], "fallbackPick": bool(fallback and i == best)})
     return result
 
 
 def offer_verdict(offers: list[dict]) -> dict:
+    reroll = next((row for row in offers if row["action"] == "reroll" and row.get("rerollable") is True), None)
+    if reroll:
+        return {"action": "reroll", "name": reroll["name"]}
     selectable = [row for row in offers if not (row.get("damageMismatch") or row.get("boardTransform"))]
-    taken = next((row for row in selectable if row["action"] == "take"), None)
+    taken = next((row for row in selectable if row["action"] == "take" or row.get("fallbackPick")), None)
     if taken:
         return {"action": "take", "name": taken["name"]}
-    reroll = next((row for row in offers if row["action"] == "reroll" and row.get("rerollTarget")), None)
-    if reroll:
-        return {"action": "reroll", "name": reroll["rerollTarget"], "replace": reroll["name"]}
-    fallback = next((row for row in selectable if row.get("fallbackPick")), None)
-    if fallback:
-        return {"action": "take", "name": fallback["name"]}
-    return {"action": "hold"} if len(offers) != 3 or any(not row["name"] for row in offers) else {"action": "pass"}
+    return {"action": "hold"} if sum(bool(row["name"]) for row in offers) < 2 else {"action": "pass"}

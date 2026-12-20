@@ -227,7 +227,7 @@ class FeedServerTests(unittest.TestCase):
         self.assertEqual(cleared["inventory"]["entered"], {})
         self.assertEqual(cleared["inventory"]["completed"], [])
         self.assertEqual(cleared["inputs"]["held"], [])
-        self.assertFalse(self.feed._seen_offers)
+        self.assertEqual(cleared["augment"]["taken"], [])
         self.assertEqual(cleared["carousel"]["candidates"], [])
         self.assertIsNone(self.feed.diagnostics()["lastAttempt"])
         self.assertEqual(self.feed.diagnostics()["itemHistory"], [])

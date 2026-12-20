@@ -1,7 +1,9 @@
 from dataclasses import replace
 from io import BytesIO
 from time import perf_counter
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from PIL import Image
 
@@ -9,10 +11,11 @@ from carousel_fixture import carousel_catalog
 from companion.augment_capture import OfferReading
 from companion.board_items import BoardReading
 from companion.carousel_capture import HeldAugmentReader, artwork
-from companion.hud import Layout
+from companion.capture import CaptureWorker
+from companion.hud import Layout, Observation
 from companion.live_data import Augment, LiveCatalog
 from companion.service import Feed
-from companion.state import Reading
+from companion.state import ConfirmReadings, FIELDS, Reading
 
 HERO = "DA_Renekton19_HeroAugment"
 RIVAL = "Vayne Graves"
@@ -78,6 +81,30 @@ class HeroGoalTests(unittest.TestCase):
         self.feed.update(self.hud, perf_counter())
         self.assert_locked()
         self.assertFalse(self.feed.set_plan(plan))
+
+    def test_held_icon_without_a_chooser_read_at_115_percent_ultrawide(self):
+        frame = Image.new("RGB", (3440, 1440), "#384253")
+        layout = Layout("Centered 16:9 viewport", (440, 0, 3000, 1440), 1.15)
+        with Image.open(BytesIO(artwork()["augments"][HERO])) as icon:
+            frame.paste(icon.convert("RGB").resize((51, 51), Image.Resampling.LANCZOS), (1089, 305))
+        worker = CaptureWorker(self.feed)
+        worker.held_reader = HeldAugmentReader()
+        # The HUD digits drop out on this frame. The observed round still
+        # identifies normal play well after the augment was chosen.
+        hud = SimpleNamespace(observe=lambda _: Observation(layout, {}, dict.fromkeys(FIELDS, Reading()), [], "3-7"))
+        gate = ConfirmReadings()
+        for now in (100., 101.):
+            with patch("companion.service.perf_counter", return_value=now + .2):
+                worker.analyze(hud, gate, frame, now)
+                taken = self.feed.read()["augment"]["taken"]
+                self.assertEqual(taken, [] if now == 100 else [{"round": "2-1", "id": HERO, "name": "Lifeguard on Duty"}])
+                self.assertIn("heldAugments", self.feed.diagnostics()["lastAttempt"]["timingsMs"])
+        self.assertTrue(self.feed.set_plan({"id": None, "match": 0, "components": {}, "queue": [],
+                                           "completed": [], "enteredAugments": ["level"]}))
+        self.assertEqual(self.feed.read()["augment"]["taken"][0]["id"], "level")
+        self.feed.new_game()
+        self.assertEqual(self.feed.read()["augment"]["taken"], [])
+        self.assertEqual(self.feed.read()["inputs"]["held"], [])
 
     def test_other_featured_augment_leaves_the_plan_unlocked(self):
         self.catalog = replace(self.catalog, comps=(replace(self.rival, featured="level"), self.hero))

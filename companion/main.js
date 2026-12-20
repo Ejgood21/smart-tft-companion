@@ -118,6 +118,11 @@ window.smartTftCarousel = (() => {
     detectedComp.hidden = true;
     el("comp-suggestions").before(detectedComp);
     document.querySelector(".bench").append(el("capture-decisions").content.cloneNode(true));
+    const takenAugments = document.createElement("section");
+    takenAugments.id = "taken-augments";
+    takenAugments.setAttribute("aria-label", "Taken augments");
+    takenAugments.hidden = true;
+    document.querySelector(".workspace").before(takenAugments);
     document.querySelector(".workspace").before(el("academy-build-template").content.cloneNode(true));
     const buildPanel = el("academy-build");
     const augmentTooltip = el("academy-augment-tooltip");
@@ -266,7 +271,7 @@ window.smartTftCarousel = (() => {
         queue: known.filter(row => !row.done).slice(0, 128).map(row => [items.get(row.item), names.get(row.champion) ?? ""]),
         completed: known.filter(row => row.done).slice(0, 128).map(row => items.get(row.item)),
         completedOverrides: [...enteredCompleted(state)].map(id => items.get(id)).filter(Boolean).slice(0, 128),
-        enteredAugments: AugmentAdvisor.slots(state).map((id, index) => id && id !== autoAugments[index] ? id : null),
+        enteredAugments: AugmentAdvisor.slots(state).map(id => id || null),
         urgent: state.tempo === "urgent",
       };
     };
@@ -298,6 +303,12 @@ window.smartTftCarousel = (() => {
       const points = Math.min(12, fitted.length * 3);
       const names = [...new Set(fitted)].map(id => byId[id].name).join(", ");
       return { ...fit, fitScore: fit.fitScore + points, reasons: [...fit.reasons, { points, text: `${names} on board` }] };
+    };
+    const augmentSlots = state => AugmentAdvisor.slots(state).map((id, index) => id || autoAugments[index] || "");
+    const heldAugments = CompFinder.heldAugments;
+    CompFinder.heldAugments = function (state) {
+      const slots = augmentSlots(state);
+      return heldAugments.call(this, {...state, firstAugment: slots[0], chosenAugments: slots});
     };
     const signalCount = CompFinder.signalCount;
     CompFinder.signalCount = function (state) {
@@ -534,14 +545,15 @@ window.smartTftCarousel = (() => {
     function displayPlan(state) {
       const counts = new Map();
       for (const {item} of observedCompleted(state)) counts.set(item, (counts.get(item) ?? 0) + 1);
-      if (!counts.size) return state;
-      const queue = state.queue.filter(row => {
+      if (!counts.size && !Object.keys(autoAugments).length) return state;
+      const queue = !counts.size ? state.queue : state.queue.filter(row => {
         const available = counts.get(row.item) ?? 0;
         if (row.done || !available) return true;
         counts.set(row.item, available - 1);
         return false;
       });
-      return {...state, queue};
+      const slots = augmentSlots(state);
+      return {...state, queue, firstAugment: slots[0], chosenAugments: slots};
     }
     view.setDisplayPlan(displayPlan);
 
@@ -727,7 +739,8 @@ window.smartTftCarousel = (() => {
       dismissedAugmentRound = activeAugmentRound = null;
       document.querySelectorAll("dialog[open]").forEach(dialog => dialog.close());
       Object.keys(badgeFields).forEach(field => show("hud-" + field, "?"));
-      for (const id of ["shop-slots", "capture-craftable", "carousel-pick", "carousel-alternatives"]) put(id, "");
+      for (const id of ["shop-slots", "capture-craftable", "carousel-pick", "carousel-alternatives", "taken-augments"]) put(id, "");
+      takenAugments.hidden = true;
       ring.hidden = true;
       show("tempo", "");
       draw();
@@ -783,18 +796,20 @@ window.smartTftCarousel = (() => {
         bag = nextBag;
         changed = true;
       }
-      for (const { round, id } of data.inputs.held) {
-        const index = AugmentAdvisor.stages.indexOf(round);
-        if (index < 0) continue;
-        state.chosenAugments ??= ["", "", ""];
-        const original = AugmentAdvisor.slots(state)[index];
-        if (original === id || (original && original !== autoAugments[index])) continue;
-        state.chosenAugments[index] = id;
-        if (index === 0) state.firstAugment = id;
-        autoAugments[index] = id;
+      const nextAugments = Object.fromEntries(data.inputs.held
+        .map(({round, id}) => [AugmentAdvisor.stages.indexOf(round), id]).filter(([index]) => index >= 0));
+      if (JSON.stringify(nextAugments) !== JSON.stringify(autoAugments)) {
+        autoAugments = nextAugments;
         changed = true;
       }
       return changed;
+    }
+
+    function renderTakenAugments(rows) {
+      takenAugments.hidden = !rows?.length;
+      put(takenAugments.id, rows?.length ? "<strong>Taken augments</strong>" + rows.map(row =>
+        `<img src="/augment-icons/${encodeURIComponent(row.id)}" alt="${esc(row.name)}" title="${esc(row.name)} · ${esc(row.round)}">`
+      ).join("") : "");
     }
 
     function renderAugments(data, current, state) {
@@ -810,41 +825,32 @@ window.smartTftCarousel = (() => {
       const guide = Academy.currentGuide(state);
       const top = !state.activeComp && popup.basis?.kind === "top-ranked" ? popup.basis : null;
       const name = guide?.title ?? top?.name;
-      const advice = current && (guide ? popup.selectedComp === guide.id : Boolean(top) && popup.selectedComp === null);
+      const advice = current && (guide ? popup.selectedComp === guide.id : popup.selectedComp === null);
       const verdict = advice ? popup.verdict : {action: "unavailable"};
       augmentDialog.dataset.verdict = verdict.action;
-      const lines = {pass: `None of these fit ${name} — reroll if you can`, hold: "Wait for the remaining offers",
-        unavailable: guide ? `Waiting for advice for ${guide.title}` : "Waiting for a comp recommendation"};
-      const noFit = popup.offers.length === 3 && popup.offers.every(row => row.name && !row.held && !row.fallbackPick);
-      const reroll = noFit ? `None of these fit ${name} — reroll for ${verdict.name}`
-        : `Reroll — ${verdict.name} is in the pool`;
-      show("captured-augment-verdict", verdict.action === "take" ? "Take " + verdict.name :
-        verdict.action === "reroll" ? reroll : lines[verdict.action]);
+      const lines = {pass: name ? `None of these fit ${name}` : "No good pick here",
+        hold: "Can’t read enough offers yet",
+        unavailable: guide && current ? `Waiting for advice for ${guide.title}` : "Augment advice unavailable"};
+      show("captured-augment-verdict", verdict.action === "take" ? "TAKE " + verdict.name :
+        verdict.action === "reroll" ? `REROLL ${verdict.name} first` : lines[verdict.action]);
       const basis = el("augment-recommendation-basis");
       basis.hidden = !name;
       show(basis.id, guide ? `Goal: ${name}` : top ? `Top-ranked comp: ${name}` : "");
       put("capture-augments", Array.from({ length: 3 }, (_, slot) => {
         const row = popup.offers[slot];
-        const readable = row?.name && !row.held;
-        let action = "";
-        let label = "";
-        if (readable && row.boardTransform) {
-          action = "skip";
-        } else if (readable && verdict?.action === "take") {
-          action = row.name === verdict.name ? "take" : "skip";
-          label = action === "skip" ? "Don’t take this one" : "";
-        } else if (readable && verdict?.action === "reroll" && row.name === verdict.replace) {
-          action = "reroll";
-          label = "Replace this one";
-        }
-        const selectedFit = advice && name && readable && row.fitsSelected;
-        const reason = readable && (row.boardTransform || advice && (row.damageMismatch || action === "take"))
-          ? row.reason : selectedFit ? `Fits ${name}` : "";
-        return `<article class="capture-card${row?.held ? " held-offer" : ""}" data-call="${esc(action)}">
+        const veto = advice && (row?.boardTransform || row?.damageMismatch);
+        const named = row?.name && row.name === verdict.name;
+        const action = named && verdict.action === "reroll" ? "reroll" :
+          !veto && named && verdict.action === "take" ? "take" : veto ? "never" :
+          advice && verdict.action === "reroll" && row?.action === "take" ? "keep" : "";
+        const label = {take: "Take", reroll: "Reroll", never: "Never take", keep: "Keep"}[action] ?? "";
+        const fits = advice ? row?.comps?.map(comp => comp.name).join(", ") : "";
+        return `<article class="capture-card" data-call="${action}">
           <h4>${row?.name ? esc(row.name) : "—"}
-            <span class="academy-tier offer-tier tier-${esc(row?.tier ?? "c")}" title="${row?.academyTier ? "TFTAcademy tier" : row?.tier ? "Companion fit tier" : "Tier unavailable"}">${esc(row?.tier ?? "?")}</span></h4>
-          ${!readable ? "<p>Couldn’t read this one</p>" : label ? `<p class="capture-call">${label}</p>` : ""}
-          ${reason ? `<p>${esc(reason)}</p>` : ""}
+            <span class="academy-tier offer-tier tier-${esc(row?.tier ?? "C")}" title="${row?.academyTier ? "TFTAcademy tier" : row?.tier ? "Companion fit tier" : "Tier unavailable"}">${esc(row?.tier ?? "?")}</span></h4>
+          ${label ? `<p class="capture-call">${label}</p>` : ""}
+          ${veto ? `<p>${esc(row.reason)}</p>` : ""}
+          ${fits ? `<p>${esc(fits)}</p>` : ""}
           </article>`;
       }).join(""));
       if (!augmentDialog.open && !seraphineReminder.open) augmentDialog.showModal();
@@ -887,13 +893,14 @@ window.smartTftCarousel = (() => {
     function renderDecisions(data) {
       const state = view.getState();
       const current = usableCatalog(data);
-      const payload = [current, state.activeComp?.id, data.game, data.fields.stage.fresh, data.inputs.hud, data.augment.popup,
+      const payload = [current, state.activeComp?.id, data.game, data.fields.stage.fresh, data.inputs.hud, data.augment.popup, data.augment.taken,
         data.shop.slots, data.inputs.shop, data.compRecommendation.tempo, data.itemBench.fresh];
       const key = JSON.stringify(payload);
       if (key === lastDecisionKey) return;
       lastDecisionKey = key;
 
       renderAugments(data, current, state);
+      renderTakenAugments(data.augment.taken);
       renderShop(data, current, state);
       const actual = data.capture === "capturing" || data.capture === "fixture";
       for (const field of Object.keys(badgeFields)) {
