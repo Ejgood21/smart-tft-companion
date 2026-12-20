@@ -5,6 +5,7 @@ from collections import Counter
 from dataclasses import dataclass
 from functools import lru_cache
 from io import BytesIO
+from itertools import combinations
 import json
 from pathlib import Path
 
@@ -22,7 +23,8 @@ from .state import FRESH_SECONDS
 
 ASSET_FILE = Path(__file__).with_name("set19_icons.json")
 CAROUSEL_BOX = (465, 205, 1455, 842)
-AUGMENT_BOX = (405, 135, 660, 345)
+AUGMENT_BOX = (391, 133, 673, 348)
+HELD_ICON_SIZES = (14, 16, 17, 18, 20, 22, 24, 26)
 ITEM_SIZES = (12, 14, 16, 18, 20, 22)
 MIN_COARSE = .84
 MIN_FINE = .84
@@ -254,64 +256,80 @@ class CarouselReader:
 
 
 class HeldAugmentReader:
-    """A chosen augment needs its own visible pedestal icon after an observed choice."""
+    """Confirm the left-side pedestal icons even if no offer was observed."""
 
     def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
         self._patch = None
         self._matcher = None
         self._offers: dict[str, set[str]] = {}
         self._held: dict[str, str] = {}
         self._pending = None
+        self._last_scan = None
+        self.last_attempt: dict | None = None
 
-    def reset(self) -> None:
-        self._patch = None
-        self._matcher = None
-        self._offers.clear()
-        self._held.clear()
-        self._pending = None
-
-    def needs_scan(self, catalog: Catalog | None, stage: str | None) -> bool:
+    def needs_scan(self, catalog: Catalog | None, stage: str | None, timestamp: float) -> bool:
         current = round_number(stage)
-        if catalog is None or catalog.game_set != 19 or catalog.patch != self._patch or current is None:
+        if catalog is None or catalog.game_set != 19 or current is None or current < (2, 1):
             return False
-        return any(self._offers.get(round_) and round_ not in self._held
-                   and current in ((int(round_[0]), int(round_[2])), (int(round_[0]), int(round_[2]) + 1))
-                   for round_ in OFFER_STAGES)
+        slots = sum(round_number(round_) <= current for round_ in OFFER_STAGES)
+        interval = .8 if len(self._held) < slots else 2.5
+        return self._patch != catalog.patch or self._last_scan is None or timestamp - self._last_scan >= interval
 
     def observe(self, frame: Image.Image, layout: Layout, catalog: Catalog | None, stage: str | None,
                 offer: OfferReading | None, timestamp: float, own_view: bool) -> tuple[tuple[str, str], ...]:
-        if catalog is None:
+        if catalog is None or catalog.game_set != 19:
             return ()
         if self._patch != catalog.patch:
-            self.reset()
+            # A patch label change within a match need not forget its choices.
+            self._pending = None
+            self._matcher = None
             self._patch = catalog.patch
         if offer and offer.stage in OFFER_STAGES and offer.patch == catalog.patch:
             self._offers.setdefault(offer.stage, set()).update(ident for ident in offer.ids if ident)
-            self._pending = None
-        elif own_view and self.needs_scan(catalog, stage):
-            stages = [round_ for round_ in self._offers if round_ <= stage and round_ not in self._held]
-            if stages:
-                round_ = max(stages)
-                self.find(frame, layout, catalog, round_, timestamp)
+        elif own_view and (current := round_number(stage)) is not None and current >= (2, 1):
+            self._last_scan = timestamp
+            stages = [round_ for round_ in OFFER_STAGES if round_number(round_) <= current]
+            self.find(frame, layout, catalog, stages, timestamp)
         return tuple(sorted(self._held.items()))
 
-    def find(self, frame, layout, catalog, stage, timestamp) -> None:
+    def find(self, frame: Image.Image, layout: Layout, catalog: Catalog, stages: list[str], timestamp: float) -> None:
+        by_id = {a.id: a for a in catalog.augments}
         if self._matcher is None:
             gallery = artwork()["augments"]
-            self._matcher = ArtMatcher({a.id: gallery[a.id] for a in catalog.augments if a.id in gallery})
-        candidates = frozenset(self._offers[stage] - set(self._held.values()))
-        if not candidates:
-            return
-        area = viewport_frame(frame, layout).crop(AUGMENT_BOX)
-        area = area.resize((area.width // 2, area.height // 2), Image.Resampling.BILINEAR)
-        matches = {tile.ident for tile in self._matcher.locate(area, (16, 17, 18, 20, 22), candidates, maximum=4)
-                   if tile.ident and tile.confidence >= .91}
-        ident = next(iter(matches)) if len(matches) == 1 else None
-        if ident is None:
+            self._matcher = ArtMatcher({ident: gallery[ident] for ident in by_id if ident in gallery})
+        eligible = frozenset(ident for ident, augment in by_id.items()
+                             if not augment.stages or set(stages).intersection(augment.stages))
+        x, y, right, bottom = AUGMENT_BOX
+        x0, y0, x1, _ = viewport_box(layout)
+        unit = (x1 - x0) / REFERENCE_SIZE[0]
+        region = (x0 + x * unit, y0 + y * unit, x0 + right * unit, y0 + bottom * unit)
+        area = frame.resize(((right - x) // 2, (bottom - y) // 2), Image.Resampling.BILINEAR, box=region)
+        tiles = sorted((tile for tile in self._matcher.locate(area, HELD_ICON_SIZES, eligible, maximum=5)
+                        if tile.ident and tile.confidence >= .91), key=lambda tile: tile.x)
+        self.last_attempt = {"region": [round(n) for n in region], "sizes": HELD_ICON_SIZES,
+                             "icons": [[tile.ident, round(tile.confidence, 3)] for tile in tiles]}
+        ids = tuple(tile.ident for tile in tiles)
+        if not ids or len(ids) != len(set(ids)) or len(ids) > len(stages):
             self._pending = None
             return
-        if self._pending and self._pending[:2] == (stage, ident) and 0 < timestamp - self._pending[2] < FRESH_SECONDS:
-            self._held[stage] = ident
-            self._pending = None
-        else:
-            self._pending = (stage, ident, timestamp)
+
+        # The pedestals display picks in round order. If one icon is obscured,
+        # only assign a round when every eligible alignment agrees on it.
+        assignments = []
+        for rounds in combinations(stages, len(ids)):
+            if all(
+                (not by_id[ident].stages or round_ in by_id[ident].stages)
+                and self._held.get(round_, ident) == ident
+                and (ident not in self._held.values() or self._held.get(round_) == ident)
+                and (ident in self._offers.get(round_, ()) or all(ident not in seen for seen in self._offers.values()))
+                for round_, ident in zip(rounds, ids)
+            ):
+                assignments.append(set(zip(rounds, ids)))
+        sample = set.intersection(*assignments) if assignments else set()
+        self.last_attempt["matched"] = sorted(sample)
+        if self._pending and 0 < timestamp - self._pending[0] < 4:
+            self._held.update(sample & self._pending[1])
+        self._pending = (timestamp, sample)

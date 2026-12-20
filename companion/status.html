@@ -254,6 +254,12 @@
           if (chooser[part]?.length) lines.push(`  ${part}`, ...chooser[part].map(formatCrop));
         }
         if (chooser.ids) lines.push(`  Matched slots ${JSON.stringify(chooser.ids)}`);
+        if (chooser.rerollable) lines.push(`  Reroll buttons ${JSON.stringify(chooser.rerollable)}`);
+      }
+      if (attempt.heldAugments) {
+        const held = attempt.heldAugments;
+        lines.push("", "TAKEN AUGMENTS", `  [${held.region.join(", ")}] · ${JSON.stringify(held.icons)}`,
+          `  Matched rounds ${JSON.stringify(held.matched ?? [])}`);
       }
       if (attempt.academyOverlay) {
         const overlay = attempt.academyOverlay;

@@ -35,6 +35,9 @@ class BoardTransformTests(unittest.TestCase):
         self.assertEqual(rows[0]["reason"], "Replaces your board — you’d lose the Renekton you’ve built.")
         self.assertIn("Sparring Gloves helps finish", rows[1]["reason"])
         self.assertEqual(offer_verdict(rows), {"action": "take", "name": "Fighter Apprentice"})
+        reroll = recommend(ids, self.catalog, self.context, self.guide, rerollable=(True, True, True))
+        self.assertEqual(offer_verdict(reroll), {"action": "reroll", "name": "Recombobulator"})
+        self.assertNotEqual(reroll[0]["action"], "take")
 
     def test_replacement_clause_vetoes_before_all_rewards_and_academy_fit(self):
         grants = "Gain Sparring Gloves, 30 gold, 4 XP, 40% Attack Speed and 10 free rerolls."
@@ -53,9 +56,10 @@ class BoardTransformTests(unittest.TestCase):
     def test_no_fit_and_all_vetoes_pass_and_vetoes_are_never_reroll_targets(self):
         other = tuple(replace(self.recomb, id=key, name=key) for key in ("replace", "swap"))
         with_target = replace(self.catalog, augments=(self.recomb, *other, self.catalog.augments[-1]))
-        rows = recommend((self.recomb.id, "replace", "swap"), with_target, self.context, self.guide)
+        rows = recommend((self.recomb.id, "replace", "swap"), with_target, self.context, self.guide,
+                         rerollable=(True, False, False))
         self.assertTrue(all(row["boardTransform"] and not row["fallbackPick"] for row in rows))
-        self.assertEqual(offer_verdict(rows), {"action": "reroll", "name": "Marksman Apprentice", "replace": "Recombobulator"})
+        self.assertEqual(offer_verdict(rows), {"action": "reroll", "name": "Recombobulator"})
         for offers in (other, tuple(replace(row, description="Gain a Training Dummy.") for row in other)):
             catalog = replace(self.catalog, augments=(self.recomb, *offers))
             rows = recommend(tuple(row.id for row in catalog.augments), catalog, self.context, self.guide)

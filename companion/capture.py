@@ -247,14 +247,18 @@ class CaptureWorker:
         local_hud = own_view or observation.readings["gold"].value is not None
         chooser_layout = (self.offer_layout[1] if self.offer_layout and self.offer_layout[0] == image.size
                           else observation.layout)
-        buttons = timed(timings, "chooserCue", reroll_button_row, image, chooser_layout) if self.offer_reader else None
+        buttons = (timed(timings, "chooserCue", reroll_button_row, image, chooser_layout,
+                         tracking=self.offer_layout is not None) if self.offer_reader else None)
+        if stage is None and buttons is not None:
+            stage = {"1-4": "2-1", "3-1": "3-2", "4-1": "4-2"}.get(observation.visible_stage)
+            transition = stage is not None
         # Rims are direct evidence. Use heading OCR around an offer round when
         # the shop is hidden, or once when it is visible and the round begins.
         check_heading = stage is not None and (not local_hud or self.offer_layout is not None
                                               or stage != self.checked_chooser_stage)
         if self.offer_reader and (buttons is not None or check_heading):
             offer = timed(timings, "chooser", self.offer_reader.read, image, chooser_layout, stage, catalog,
-                          button_row=buttons)
+                          button_row=buttons, buttons_checked=True)
             chooser = self.offer_reader.last_attempt
             self.checked_chooser_stage = stage
             if transition:
@@ -280,11 +284,6 @@ class CaptureWorker:
         if carousel and self.carousel_reader.identified and carousel_round(ring_stage):
             self.ring_mode = RingMode(ring_stage, observation.layout, image.size, timestamp, timestamp)
             confirmed.reset()
-        held = ()
-        if self.held_reader and (offer and offer.stage in OFFER_STAGES or
-                                own_view and not chooser_open and self.held_reader.needs_scan(catalog, observation.visible_stage)):
-            held = timed(timings, "heldAugments", self.held_reader.observe, image, observation.layout, catalog,
-                         observation.visible_stage, offer, timestamp, own_view)
         board = None
         board_attempt = None
         opener_home = False
@@ -316,6 +315,15 @@ class CaptureWorker:
                              "viewport": observation.layout.viewport, "window": self.board_reader.window.reason,
                              "overlay": chooser_open or carousel is not None}
         home_planning = bool(self.board_reader and self.board_reader.home_view)
+        held = None
+        held_stage = observation.visible_stage
+        if held_stage is None and self.match_stage_at is not None and timestamp - self.match_stage_at < 2 * FRESH_SECONDS:
+            held_stage = self.match_stage
+        local_board = not (board_attempt or {}).get("scouting") and not (chooser_open or carousel or carousel_round(held_stage))
+        if self.held_reader and (offer and offer.stage in OFFER_STAGES or
+                                local_board and self.held_reader.needs_scan(catalog, held_stage, timestamp)):
+            held = timed(timings, "heldAugments", self.held_reader.observe, image, observation.layout, catalog,
+                         held_stage, offer, timestamp, local_board)
         tray = None
         if self.item_reader:
             scouting = (board_attempt or {}).get("scouting")
@@ -342,11 +350,12 @@ class CaptureWorker:
             "attempts": observation.attempts,
             "xp": observation.xp_reason,
             "augmentChooser": chooser,
+            "heldAugments": self.held_reader.last_attempt if self.held_reader else None,
             "itemBench": self.item_reader.last_attempt if self.item_reader else None,
             "boardItems": board_attempt,
             "academyOverlay": self.academy_overlay.last_attempt if self.academy_overlay else None,
             "carouselCandidates": len(carousel.candidates) if carousel else None,
-        }, offer, shop, tray, carousel, (catalog.patch, held) if catalog and held else None,
+        }, offer, shop, tray, carousel, (catalog.patch, held) if catalog and held is not None else None,
             board, academy_pin=(catalog, overlay_comp) if catalog and overlay_comp else None,
             loot_eligible=home_planning or opener_home)
 

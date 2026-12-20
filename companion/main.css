@@ -121,7 +121,9 @@
 #augment-popup .capture-card { min-height: 104px; padding: 9px; }
 #augment-popup .capture-card h4 { font-size: 14px; margin-bottom: 4px; }
 #augment-popup .capture-card p { line-height: 1.4; font-size: 12px; margin: 3px 0 0; }
-#augment-popup .held-offer { opacity: .7; }
+#augment-popup .capture-card[data-call="never"] .capture-call { color: #f3979b; }
+#taken-augments:not([hidden]) { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0 0 10px; }
+#taken-augments img { width: 30px; height: 30px; border-radius: 5px; object-fit: contain; }
 .capture-tempo { min-height: 22px; margin: 0 0 6px; font-size: 13px; }
 .capture-offers, .capture-shop { display: grid; gap: 5px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .capture-shop { grid-template-columns: repeat(5, minmax(0, 1fr)); }

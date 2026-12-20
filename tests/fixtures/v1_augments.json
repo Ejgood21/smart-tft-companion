@@ -20,7 +20,7 @@
     {"label":"owned covers recipe","comp":"fast","offers":["rod","random","plain"],"owned":{"DA_Component_NeedlesslyLargeRod":3,"DA_Component_SparringGloves":1},"actions":["skip","skip","skip"]},
     {"label":"finished item already in plan","comp":"fast","offers":["item","random","plain"],"targets":[],"completed":["DA_RabadonsDeathcap"],"actions":["take","skip","skip"]},
     {"label":"carry role fits damage","comp":"fast","offers":["plain","power","plain2"],"actions":["skip","take","skip"]},
-    {"label":"reroll precedes contextual lean","comp":"loop","offers":["rod","weak","plain"],"actions":["skip","reroll","skip"]},
+    {"label":"reroll precedes contextual lean","comp":"loop","offers":["rod","weak","plain"],"actions":["skip","reroll","skip"],"rerollable":[true,true,true],"liveActions":["take","skip","reroll"]},
     {"label":"same round seen excludes alternatives","comp":"loop","offers":["rod","weak","plain"],"seen":["trade","workshop"],"actions":["take","skip","skip"]},
     {"label":"urgent player favors immediate item","comp":"fast","offers":["delay","rod","plain"],"urgent":true,"actions":["skip","take","skip"]},
     {"label":"previously held removes invalid offer","comp":"loop","offers":["trade","workshop","plain"],"held":["trade"],"actions":["unread","take","skip"]},

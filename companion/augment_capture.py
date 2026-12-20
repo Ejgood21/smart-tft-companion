@@ -20,6 +20,13 @@ class OfferReading:
     stage: str | None
     patch: str | None
     ids: tuple[str | None, ...]
+    rerollable: tuple[bool | None, ...] = (None, None, None)
+
+
+@dataclass(frozen=True)
+class RerollButtons:
+    y: float
+    available: tuple[bool | None, ...]
 
 
 def text_lines(words: list[Word], tolerance: float) -> list[list[Word]]:
@@ -37,41 +44,54 @@ def line_text(line: list[Word]) -> str:
     return " ".join(word.text for word in line)
 
 
-def reroll_button_row(image: Image.Image, layout: Layout) -> float | None:
-    """Find the three aligned reroll-button rims on the chooser's lower edge."""
+def reroll_button_row(image: Image.Image, layout: Layout, *, tracking: bool = False) -> RerollButtons | None:
+    """Find the chooser controls and distinguish bright, dim and unverified buttons."""
     x0, y0, x1, y1 = layout.viewport
     height = y1 - y0
     width = min(x1 - x0, height * 16 / 9)
     center = (x0 + x1) / 2
-    # In the reference chooser the buttons are centered at x=550, 960, 1370,
-    # each with matching bright rims near y=834 and y=884 on a 1080p frame.
     top, bottom = 770, 952
     search = image.resize((1920, bottom - top), Image.Resampling.BILINEAR,
                           box=(center - width / 2, y0 + top * height / 1080,
                                center + width / 2, y0 + bottom * height / 1080))
     gray = np.asarray(search.convert("L"), dtype=np.int16)
-    for scale in dict.fromkeys((1.0, layout.scale, 1.15, .85)):
+    best = None
+    for scale in dict.fromkeys((layout.scale, 1.0, 1.15, .85)):
         centers = (round(960 - 410 * scale), 960, round(960 + 410 * scale))
         profiles = np.stack([gray[:, x - 26:x + 26].mean(axis=1) for x in centers])
-        # Top and bottom rims must enclose the same dark interior in all
-        # three columns. A single outlined control cannot pass this check.
         before = profiles[:, :-8] - profiles[:, 6:-2]
         after = profiles[:, 6:] - profiles[:, :-6]
-        upper = np.flatnonzero(before.min(axis=0) >= 30)
-        lower = np.flatnonzero(after.min(axis=0) >= 30) + 6
+        upper = np.flatnonzero(before.max(axis=0) >= 17)
+        lower = np.flatnonzero(after.max(axis=0) >= 17) + 6
         for y in upper:
-            for end in lower:
-                if not 38 <= end - y <= 66 or profiles[:, y + 9:end - 7].mean(axis=1).max() >= 92:
-                    continue
-                section = gray[y + 9:end - 7].mean(axis=0)
-                for center_x in centers:
+            for end in lower[(lower - y >= 38) & (lower - y <= 66)]:
+                band = gray[y + 9:end - 7]
+                section = band.mean(axis=0)
+                states = []
+                for slot, center_x in enumerate(centers):
                     left = np.arange(center_x - round(62 * scale), center_x - round(41 * scale))
                     right = np.arange(center_x + round(41 * scale), center_x + round(62 * scale))
-                    if min((section[left] - section[left + 5]).max(), (section[right] - section[right - 5]).max()) < 25:
-                        break
-                else:
-                    return (top + (y + end) / 2) / 1080
-    return None
+                    strength = min(before[slot, y], after[slot, end - 6],
+                                   (section[left] - section[left + 5]).max(),
+                                   (section[right] - section[right - 5]).max())
+                    dark = profiles[slot, y + 9:end - 7].mean() < 92
+                    if not dark or strength < 17:
+                        states.append(None)
+                        continue
+                    # A dim outline is only authoritative at a known row. Use
+                    # absolute rim brightness so a dark background can't make
+                    # a disabled control look like a bright one.
+                    rim = max(profiles[slot, y], profiles[slot, end])
+                    states.append(True if strength >= 25 and rim >= 116 else False if rim < 100 else None)
+                bright, dim = states.count(True), states.count(False)
+                if bright == 3:
+                    return RerollButtons((top + (y + end) / 2) / 1080, tuple(states))
+                if bright + dim < 2 or not (bright or tracking):
+                    continue
+                score = bright + dim, bright
+                if best is None or score > best[0]:
+                    best = score, RerollButtons((top + (y + end) / 2) / 1080, tuple(states))
+    return best[1] if best else None
 
 
 class OfferReader:
@@ -87,7 +107,7 @@ class OfferReader:
             return []
 
     def read(self, image: Image.Image, layout: Layout, stage: str | None, catalog: Catalog | None,
-             *, button_row: float | None = None) -> OfferReading | None:
+             *, button_row: RerollButtons | None = None, buttons_checked: bool = False) -> OfferReading | None:
         self.last_attempt = {"stage": stage, "viewport": list(layout.viewport), "headingFound": False,
                              "heading": [], "titles": [], "reason": "Chooser heading not found"}
         x0, y0, x1, y1 = layout.viewport
@@ -110,21 +130,22 @@ class OfferReader:
                     break
             if heading_y is not None:
                 break
-        if heading_y is None and button_row is None:
-            button_row = reroll_button_row(image, layout)
-        self.last_attempt.update(headingFound=heading_y is not None, buttonRow=button_row,
-                                 chooserFound=heading_y is not None or button_row is not None)
+        if not buttons_checked and button_row is None:
+            button_row = reroll_button_row(image, layout, tracking=heading_y is not None)
+        available = button_row.available if button_row is not None else (None, None, None)
+        self.last_attempt.update(headingFound=heading_y is not None, buttonRow=button_row.y if button_row else None,
+                                 rerollable=available, chooserFound=heading_y is not None or button_row is not None)
         if heading_y is None and button_row is None:
             return None
         self.last_attempt["reason"] = "Item catalog unavailable" if catalog is None else "Checking titles"
         if catalog is None:
-            return OfferReading(stage, None, (None, None, None))
+            return OfferReading(stage, None, (None, None, None), available)
 
         groups = name_groups(catalog)
         # Title text is below the choice heading. Three aligned label columns
         # distinguish the choice cards from text elsewhere in the game window.
         strip = (region(-0.42, heading_y + 0.09, 0.42, min(heading_y + 0.36, 0.73)) if heading_y is not None
-                 else region(-0.42, button_row - 0.43, 0.42, button_row - 0.19))
+                 else region(-0.42, button_row.y - 0.49, 0.42, button_row.y - 0.19))
         readings = self.titles(image, strip, center, width, height, groups, stage, None)
         # An empty string marks a conflicting read. A second profile can fill
         # a missing OCR result but cannot turn conflicting evidence into advice.
@@ -136,7 +157,7 @@ class OfferReader:
         ids = tuple(ident if ident and ident not in duplicated else None for ident in readings)
         self.last_attempt.update(reason="Titles read" if all(ids) else "Some or all titles unread", ids=ids,
                                  stageVerified=stage is not None)
-        return OfferReading(stage, catalog.patch, ids)
+        return OfferReading(stage, catalog.patch, ids, available)
 
     def log_crop(self, part: str, region, threshold, words: list[Word]) -> None:
         self.last_attempt[part].append({"region": list(region), "threshold": threshold,
