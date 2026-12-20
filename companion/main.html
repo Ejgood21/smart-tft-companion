@@ -10,6 +10,7 @@
   <script src="/ring.js" defer></script>
   <script src="/comp_icons.js" defer></script>
   <script src="/item_advisor.js" defer></script>
+  <script src="/smeech.js" defer></script>
   <script src="/main.js" defer></script>
   <script src="/carousel.js" defer></script>
 </head>
@@ -27,6 +28,15 @@
     <p id="captured-augment-verdict" role="status"></p>
     <p id="augment-recommendation-basis" class="decision-note" hidden></p>
     <div id="capture-augments" class="capture-offers"></div>
+    <p id="augment-mark-note" role="status"></p>
+  </dialog>
+  <dialog id="smeech-dialog" aria-labelledby="smeech-title">
+    <div class="modal-heading"><h2 id="smeech-title">Smeech</h2><button type="button" id="close-smeech" aria-label="Close Smeech">×</button></div>
+    <div id="smeech-picks" aria-label="Your emblems"></div>
+    <input type="search" class="search" id="smeech-search" aria-label="Search emblems" placeholder="Search emblems" autocomplete="off">
+    <div id="smeech-emblems"></div>
+    <p id="smeech-status" role="status"></p>
+    <div id="smeech-results"></div>
   </dialog>
   <template id="academy-build-template">
     <section id="academy-build" class="panel" aria-label="Academy build" hidden>

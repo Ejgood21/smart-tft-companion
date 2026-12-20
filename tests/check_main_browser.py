@@ -295,6 +295,99 @@ def check_seraphine_reminder(browser, cache_path):
             worker.join()
 
 
+def check_smeech_and_augment_marks(browser):
+    data = b_patch_source()
+    fast, _ = data["/api/tierlist/comps"]["guides"]
+    emblems = [(EMBLEM, "Arcanist Emblem", "DA_Arcanist19"),
+               (UNUSED_EMBLEM, "K/DA Emblem", "DA_KDA19"),
+               (CLASSICAL, "Classical Emblem", "DA_Virtuosos19")]
+    items = data["/api/assets/items"]["items"]
+    items[:] = [item for item in items if item["apiName"] not in {row[0] for row in emblems}]
+    items.extend({"apiName": api, "name": name, "type": "emblems", "set": 19, "trait": trait}
+                 for api, name, trait in emblems)
+    data["/api/assets/traits"] = {"traits": [
+        {"apiName": trait, "id": trait.lower(), "name": name.removesuffix(" Emblem"), "set": 19, "breakpoints": [2, 4]}
+        for _, name, trait in emblems
+    ]}
+    ahri, annie, zeri = data["/api/assets/champions"]["champions"]
+    for unit in (ahri, annie, zeri):
+        unit["traitContributions"] = {}
+    data["/api/assets/champions"]["champions"].append({
+        "apiName": "DA_Mel19", "name": "Mel", "cost": 5, "set": 19,
+        "traitContributions": {trait: 1 for _, _, trait in emblems},
+    })
+    fast.update(tier="X", gatedBy={"type": "emblem", "id": CLASSICAL}, finalComp=[
+        {"apiName": row["apiName"], "items": [api, "DA_JeweledGauntlet"], "boardIndex": i}
+        for i, (row, (api, _, _)) in enumerate(zip((ahri, annie, zeri), emblems))
+    ] + [{"apiName": "DA_Mel19", "items": [], "boardIndex": 25}])
+    catalog = load_catalog(lambda host, path, **query: data[path])
+    source = LiveCatalog(lambda: catalog)
+    source.refresh()
+    feed = Feed(source)
+    feed.set_capture("fixture")
+    stage = "2-1"
+    hud = {"gold": Reading(4), "hp": Reading(100), "level": Reading(3), "stage": Reading(stage)}
+    feed.update(hud, perf_counter(), offer=OfferReading(stage, catalog.patch, ("trade", "gold", "level")))
+    with make_server(feed, port=0) as server:
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        page = browser.new_page(viewport={"width": 3440, "height": 1440})
+        try:
+            page.route("**/meta/**", lambda route: route.fulfill(json={"data": []}))
+            page.goto(f"http://127.0.0.1:{server.server_port}/")
+            popup = page.get_by_role("dialog", name="Augment choices")
+            instruction = popup.locator("#captured-augment-verdict")
+            trade = popup.get_by_role("button", name="Mark taken Trade Sector")
+            trade.click()
+            expect(instruction).to_have_text("Taken · Trade Sector")
+            popup.get_by_role("button", name="Mark taken Windfall").click()
+            expect(instruction).to_have_text("Taken · Windfall")
+            expect(popup.get_by_role("button", name="Undo Windfall")).to_have_attribute("aria-pressed", "true")
+            popup.get_by_role("button", name="Undo Windfall").click()
+            expect(trade).to_be_visible()
+            trade.click()
+            expect(instruction).to_have_text("Taken · Trade Sector")
+            feed.update({**hud, "stage": Reading("2-2")}, perf_counter())
+            expect(popup).to_be_hidden()
+            taken = page.get_by_role("region", name="Taken augments")
+            taken.get_by_role("button", name="Undo Trade Sector").click()
+            expect(taken).to_be_hidden()
+
+            page.get_by_role("button", name="Smeech", exact=True).click()
+            smeech = page.get_by_role("dialog", name="Smeech")
+            smeech.get_by_role("searchbox", name="Search emblems").fill("Arcanist")
+            smeech.get_by_role("button", name="Arcanist Emblem", exact=True).click()
+            smeech.get_by_role("button", name="K/DA Emblem", exact=True).click()
+            smeech.get_by_role("button", name="Classical Emblem", exact=True).click()
+            best = smeech.locator(".smeech-result").first
+            expect(best).to_contain_text("Best overall")
+            expect(best).to_contain_text("High Tower Fast 9")
+            expect(best).to_contain_text("X · Unlocked")
+            expect(best).to_contain_text("3/3 emblems")
+            expect(best).to_contain_text("Arcanist Emblem · Ahri · Arcanist 2")
+            best.get_by_role("button", name="Aim for High Tower Fast 9").click()
+            expect(smeech).to_be_hidden()
+            expect(page.locator("#app-title")).to_have_text("Goal: High Tower Fast 9")
+            page.wait_for_function("""async () => {
+                const {goal, inventory} = await (await fetch('/state')).json();
+                return goal?.id === 'fast' && inventory.completed.includes('DA_Virtuosos19_Emblem');
+            }""")
+
+            def unavailable():
+                raise OSError("fixture outage")
+
+            source._load = unavailable
+            source.refresh()
+            page.get_by_role("button", name="Smeech", exact=True).click()
+            expect(smeech.get_by_role("status")).to_have_text("Live data unavailable.")
+            expect(smeech.locator(".smeech-result")).to_have_count(0)
+            print("Popup marks, undo, and Smeech's one-tap unlocked goal passed Chromium checks")
+        finally:
+            page.close()
+            server.shutdown()
+            thread.join()
+
+
 def main():
     data = b_patch_source()
     implants = CYBERNETIC_IMPLANTS["apiName"]
@@ -1137,6 +1230,7 @@ def main():
             assert not errors, errors
             print("Goal-scoped decisions, item holder cards, and explicit emblem pivot passed")
             check_set19_openers(browser)
+            check_smeech_and_augment_marks(browser)
             with TemporaryDirectory() as directory:
                 check_seraphine_reminder(browser, Path(directory) / "catalog.json")
         finally:

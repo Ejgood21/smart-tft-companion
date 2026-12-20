@@ -37,6 +37,7 @@ VIEW_FILES = {
     "/main.css": ("main.css", "text/css; charset=utf-8"),
     "/main.js": ("main.js", "text/javascript; charset=utf-8"),
     "/item_advisor.js": ("item_advisor.js", "text/javascript; charset=utf-8"),
+    "/smeech.js": ("smeech.js", "text/javascript; charset=utf-8"),
     "/ring.js": ("ring.js", "text/javascript; charset=utf-8"),
     "/comp_icons.js": ("comp_icons.js", "text/javascript; charset=utf-8"),
     "/carousel.js": ("carousel.js", "text/javascript; charset=utf-8"),
@@ -125,6 +126,8 @@ class Feed:
         self._ring_only = False
         self._held: tuple[str, tuple[tuple[str, str], ...]] | None = None
         self._hero_lock: tuple[str, str] | None = None
+        self._before_hero = None
+        self._marked_augments: dict[str, str] = {}
         self._item_scan: tuple[float, str, str | None] | None = None
         self._last_item_scan: dict | None = None
         self._loot = OpenerLoot()
@@ -205,11 +208,41 @@ class Feed:
                                board_partial=bool(board and board.unread),
                                tray_cleared=Counter(dict(bench.cleared)) if bench else None)
 
+    def held_augments(self, catalog: Catalog | None) -> dict[str, str]:
+        detected = dict(self._held[1]) if self._held and catalog and self._held[0] == catalog.patch else {}
+        entered = {stage: ident for stage, ident in zip(OFFER_STAGES, self._entered_augments) if ident}
+        return {**detected, **entered, **self._marked_augments}
+
+    def mark_augment(self, match: int, stage: str, ident: str) -> bool:
+        with self._lock:
+            if match != self._match:
+                return False
+            catalog, _ = self.catalog()
+            if self._marked_augments.get(stage) == ident:
+                del self._marked_augments[stage]
+            else:
+                offer = self._chooser_offer
+                if not (catalog and offer and offer.patch == catalog.patch and offer.stage == stage and ident in offer.ids):
+                    return False
+                self._marked_augments[stage] = ident
+            # An explicit correction can undo the anchor it displaced. Icon
+            # misses alone still leave a confirmed hero lock in place.
+            if self._hero_lock and catalog:
+                locked = next((comp for comp in catalog.comps if comp.id == self._hero_lock[0]), None)
+                if locked and locked.featured not in self.held_augments(catalog).values():
+                    comp, queue, source = self._before_hero
+                    if comp != self._comp:
+                        self._comp, self._queue = comp, queue
+                    self._pin_source = source
+                    self._hero_lock = self._before_hero = None
+            self.lock_hero_goal(catalog)
+            self._popup_sample = None
+            return True
+
     def lock_hero_goal(self, catalog: Catalog | None) -> None:
         if self._hero_lock or catalog is None or self._comp is None:
             return
-        taken = dict(self._held[1]) if self._held and self._held[0] == catalog.patch else {}
-        taken.update((stage, ident) for stage, ident in zip(OFFER_STAGES, self._entered_augments) if ident)
+        taken = self.held_augments(catalog)
         hero_ids = {ident for ident in taken.values() if ident.endswith("_HeroAugment")}
         if not hero_ids:
             return
@@ -217,6 +250,7 @@ class Feed:
         choices = [comp for comp in catalog.comps if comp.featured in heroes]
         if choices:
             chosen = next((comp for comp in choices if comp.id == self._comp), choices[0])
+            self._before_hero = self._comp, self._queue, self._pin_source
             self._hero_lock = chosen.id, heroes[chosen.featured]
             if self._comp != chosen.id:
                 self._comp, self._queue = chosen.id, None
@@ -284,7 +318,8 @@ class Feed:
         self._completed = ()
         self._completed_overrides = frozenset()
         self._entered_augments = ()
-        self._hero_lock = None
+        self._hero_lock = self._before_hero = None
+        self._marked_augments.clear()
         self._item_scan = None
         self._last_item_scan = None
         self._urgent = False
@@ -572,7 +607,9 @@ class Feed:
         if sample != self._popup_sample:
             ctx = MatchContext(offer.stage, self.measured("gold", live), self.measured("hp", live),
                                self.measured("level", live))
-            offers = recommend(offer.ids, catalog, ctx, advice_comp, plan, rerollable=offer.rerollable)
+            marked = self._marked_augments.get(offer.stage)
+            chooser_plan = replace(plan, held=tuple(ident for ident in plan.held if ident != marked))
+            offers = recommend(offer.ids, catalog, ctx, advice_comp, chooser_plan, rerollable=offer.rerollable)
             self._popup_view = {"basis": basis, "offers": offers, "verdict": offer_verdict(offers),
                                 "basedOn": ["Academy augment fit", *[key for key, value in (
                                     ("gold", ctx.gold), ("HP", ctx.hp), ("level", ctx.level),
@@ -580,6 +617,11 @@ class Feed:
             self._popup_sample = sample
         view = self._popup_view
         popup.update(basis=view["basis"], offers=view["offers"], verdict=view["verdict"])
+        if ident := self._marked_augments.get(offer.stage):
+            popup["marked"] = ident
+            augment = next((row for row in catalog.augments if row.id == ident), None)
+            if augment:
+                popup["verdict"] = {"action": "taken", "name": augment.name}
         if fresh:
             offers = view["offers"]
             result.update(stage=offer.stage, offers=offers, basedOn=view["basedOn"], basis=view["basis"],
@@ -660,8 +702,9 @@ class Feed:
                                             bench.unread if fresh_bench else 0) if catalog and inventory_known else None)
             live_champions = set(catalog.champions) if catalog and shop else set()
             held = self._held[1] if self._held and self._held[0] == patch else ()
-            augment_held = {**dict(held), **{round_: ident for round_, ident in zip(OFFER_STAGES, self._entered_augments) if ident}}
-            offered = tuple(ident for ident in offer.ids if ident) if offer and offer.patch == patch else ()
+            augment_held = self.held_augments(catalog)
+            offered = (tuple(ident for ident in offer.ids if ident)
+                       if offer and offer.patch == patch and offer.stage not in self._marked_augments else ())
             stage = self._readings.get("stage", Reading()).value if live else None
             evidence = MatchEvidence(
                 stage if isinstance(stage, str) else (carousel.stage if carousel and carousel.patch == patch else None),
@@ -678,7 +721,8 @@ class Feed:
                                target_holders=tuple(holder for _, holder in self._queue))
             current_plan = remaining_targets(plan, automatic if self._queue is not None else Counter(completed))
             decisions, advice_comp = comp_state(catalog, evidence, selected, locked=self._hero_lock is not None)
-            if advice_comp is None and catalog and self._chooser_offer and self._chooser_offer.patch == patch:
+            if (advice_comp is None and catalog and self._chooser_offer and self._chooser_offer.patch == patch
+                    and self._chooser_offer.stage not in self._marked_augments):
                 held_offers = tuple(ident for ident in self._chooser_offer.ids if ident)
                 if held_offers:
                     _, advice_comp = comp_state(
@@ -717,6 +761,7 @@ class Feed:
                           for ident, count in board_counts.items() if ident in item_names]
             augment = self.augment_state(now, live, catalog, data_status, selected, advice_comp, augment_plan)
             augment["taken"] = taken
+            augment["marks"] = self._marked_augments.copy()
             ring = carousel_state(catalog, ring_plan, carousel, ring_evidence, ring_inventory, bag, self._component_pins)
             ring["queue"] = list(ring_plan.item_targets) if ring_plan else []
             if carousel:
@@ -816,7 +861,7 @@ def make_server(feed: Feed, port: int = FEED_PORT, restart_capture=None) -> Thre
                     restart_capture()
                 self.respond(200, "application/json", json.dumps({"match": match}).encode())
                 return
-            if parsed.path in ("/comp", "/plan-context") and self.command == "POST":
+            if parsed.path in ("/comp", "/plan-context", "/mark-augment") and self.command == "POST":
                 self.apply_plan(parsed.path, origin == location)
                 return
             if self.command not in ("GET", "HEAD"):
@@ -903,13 +948,19 @@ def make_server(feed: Feed, port: int = FEED_PORT, restart_capture=None) -> Thre
                 return
             try:
                 length = int(self.headers.get("Content-Length", "0"))
-                if not 0 < length <= (1024 if path == "/comp" else 32768):
+                if not 0 < length <= (32768 if path == "/plan-context" else 1024):
                     raise ValueError
                 entry = json.loads(self.rfile.read(length))
                 if path == "/plan-context":
                     if not valid_plan(entry):
                         raise ValueError
                     saved = feed.set_plan(entry)
+                elif path == "/mark-augment":
+                    if (not isinstance(entry, dict) or set(entry) != {"match", "stage", "id"}
+                            or type(entry["match"]) is not int or entry["stage"] not in OFFER_STAGES
+                            or not isinstance(entry["id"], str) or not 0 < len(entry["id"]) <= 120):
+                        raise ValueError
+                    saved = feed.mark_augment(entry["match"], entry["stage"], entry["id"])
                 else:
                     if not isinstance(entry, dict) or set(entry) != {"id"}:
                         raise ValueError
@@ -923,7 +974,7 @@ def make_server(feed: Feed, port: int = FEED_PORT, restart_capture=None) -> Thre
             if saved:
                 self.respond(204, "text/plain", b"")
             else:
-                self.respond(409, "text/plain", b"Comp unavailable")
+                self.respond(409, "text/plain", b"Offer unavailable" if path == "/mark-augment" else b"Comp unavailable")
 
         def respond(
             self, status: int, content_type: str, body: bytes, headers: dict | None = None

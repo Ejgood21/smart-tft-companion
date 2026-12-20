@@ -21,6 +21,12 @@ When you receive an off-plan item, check **Item advice** for a holder, three ite
 
 At **2-1**, **3-2**, or **4-2**, compare the popup with the three cards in TFT. Follow the named **REROLL** instruction using that card's game button. Each reroll should update the popup, and it should never ask you to use an already-spent button. After choosing an augment, check for its symbol in **Taken augments** during normal play. Start a **New game** and check that the symbols clear. For a missed read, the direct status page shows the chooser titles, button states, and taken-icon matches under **Capture and OCR diagnostics**.
 
+Click an offer card to record it as taken. Click it again or use **Undo** in **Taken augments** to remove your mark. Clicking a different card in the same round replaces the mark.
+
+### Use Smeech’s three emblems
+
+Open **Smeech** and click your three emblems. Search is optional. Read **Best overall** for the goal comp, holders, and any emblem to leave out. Close alternatives appear below it. **Aim here** sets the goal and records the three emblems in your inventory. The finder needs the live catalog to recommend a comp.
+
 ### Check carousel picks against the queue
 
 For Hyperpop Reroll, with Gargoyle Stoneplate first and a Chain Vest already owned, check that the carousel leads with Negatron Cloak when it is present. The list and the live ring use the same queue order. An early pick can prioritize a later component if the companion observed it drop and the first item's component still has enough chances to drop. The ring gives the reason on that pick.

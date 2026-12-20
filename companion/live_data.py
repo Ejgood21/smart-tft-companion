@@ -395,12 +395,19 @@ def academy_augment_tiers(fetch, game_set: int) -> tuple[tuple[str, int, str, st
 def academy_traits(fetch, game_set: int) -> list[dict]:
     try:
         assets = fetch(ACADEMY, "/api/assets/traits", set=game_set)
-        return [
-            {field: trait[field] for field in ("id", "apiName", "name")}
-            for trait in assets["traits"] if isinstance(trait, dict)
-            and trait.get("set") == game_set and not trait.get("disabled")
-            and all(isinstance(trait.get(field), str) and trait[field].strip() for field in ("id", "apiName", "name"))
-        ]
+        traits = []
+        fields = ("id", "apiName", "name")
+        for trait in assets["traits"]:
+            if not isinstance(trait, dict) or trait.get("set") != game_set or trait.get("disabled"):
+                continue
+            if not all(isinstance(trait.get(field), str) and trait[field].strip() for field in fields):
+                continue
+            row = {field: trait[field] for field in fields}
+            breakpoints = trait.get("breakpoints")
+            if isinstance(breakpoints, list):
+                row["breakpoints"] = sorted({n for n in breakpoints if type(n) is int and n > 0})
+            traits.append(row)
+        return traits
     except (OSError, HTTPException, ValueError, KeyError, TypeError):
         return []
 

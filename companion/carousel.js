@@ -146,7 +146,8 @@ module.exports = function createAcademy({DATA, ACADEMY_BUNDLED, byId, PivotPlann
       const guides=snapshot.guides.map(g=>this.cleanGuide(g,items)).filter(Boolean);
       const traits=(Array.isArray(snapshot.traits)?snapshot.traits:[])
         .filter(t=>t&&typeof t.apiName==='string'&&t.apiName&&typeof t.id==='string'&&t.id&&typeof t.name==='string'&&t.name)
-        .map(t=>({apiName:t.apiName,id:t.id,name:t.name}));
+        .map(t=>({apiName:t.apiName,id:t.id,name:t.name,
+          breakpoints:Array.isArray(t.breakpoints)?t.breakpoints.filter(n=>Number.isInteger(n)&&n>0):[]}));
       if(!guides.length)throw new Error('Unexpected or empty tierlist data.');
       return {patch:snapshot.patch,academyPatch:snapshot.academyPatch,set:snapshot.set,source:academySource,sourceUpdated:String(snapshot.sourceUpdated||snapshot.updated||''),
         curatedAt:snapshot.curatedAt||null,schemaVersion:1,fetchedAt:snapshot.fetchedAt,
@@ -3532,7 +3533,8 @@ const AnvilUI=(()=>{
 })();
 
   live.attach({
-    Academy, DATA, byId, CompFinder, DecisionPlanner, AugmentAdvisor, Tracker, LootTracker, componentOrder,
+    Academy, DATA, byId, CompFinder, DecisionPlanner, AugmentAdvisor, EmblemExplorer, Tracker, LootTracker, componentOrder,
+    fetchEmblemHolders: (id, patch, signal) => fetchMetaEmblem(id, patch, {signal}).then(data=>EmblemExplorer.metaHolders(id,data)),
     fetchStrictBuilds: async (unit, snapshot) => {
       const result = await fetchMetaTFT(unit,{strict:true});
       if(result.patch!==snapshot.patch||result.overall.tft_set!=='TFTSet'+snapshot.set)throw Error('MetaTFT patch or set changed');
