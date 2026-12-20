@@ -87,11 +87,12 @@ const SmeechFinder = (() => {
         if (used.some(row => !row.trait.breakpoints.includes((base.get(row.trait.apiName) ?? 0) + additions.get(row.trait)))) return;
         const swaps = [...equipped].map(([unit, count]) => Math.max(0, count + used.find(row => row.unit === unit).slots - 3));
         if (swaps.some(count => count > 1)) return;
-        const forced = used.reduce((score, row) => score + usePenalty[row.use], 0) + swaps.reduce((n, count) => n + count, 0) * swapPenalty;
+        const replacements = swaps.reduce((n, count) => n + count, 0);
+        const forced = used.reduce((score, row) => score + usePenalty[row.use], 0) + replacements * swapPenalty;
         const score = tierPoints[tier] + used.length * emblemPoints - forced;
         const previous = best.get(used.length);
         if (!previous || score > previous.score) {
-          best.set(used.length, {guide, tier, score, forced,
+          best.set(used.length, {guide, tier, score, forced, replacements,
             used: used.map(row => ({...row, breakpoint: (base.get(row.trait.apiName) ?? 0) + additions.get(row.trait)})),
             dropped: picks.filter((_, i) => !used.some(row => row.index === i))});
         }
@@ -123,11 +124,18 @@ const SmeechFinder = (() => {
   function dropReason(row, ranked) {
     if (!row.dropped.length) return "";
     const names = row.dropped.map(item => item.name).join(" and ");
-    const strongTriple = ranked.some(option => option.used.length === 3 && advisor.recommended(option.tier));
-    if (row.used.length === 2 && !strongTriple) {
+    const fuller = ranked.find(option => option.used.length > row.used.length && advisor.recommended(option.tier)
+      && row.used.every(pick => option.used.some(other => other.index === pick.index)));
+    if (!fuller && row.used.length === 2) {
       return `Drop ${names} — no S/A fit uses all three with verified holders.`;
     }
-    return `Drop ${names} — ${row.guide.title} is the stronger fit with these emblems.`;
+    if (!fuller) return `Drop ${names} — no S/A fit reaches another breakpoint with these emblems.`;
+    if (tierPoints[row.tier] > tierPoints[fuller.tier] && row.score >= fuller.score) {
+      return `Drop ${names} — ${row.guide.title} is ${row.tier} tier and ${fuller.guide.title} is ${fuller.tier} tier.`;
+    }
+    if (row.replacements < fuller.replacements) return `Drop ${names} — the fuller fit replaces more guide items.`;
+    if (row.forced < fuller.forced) return `Drop ${names} — the fuller fit needs less-supported holders.`;
+    return `Drop ${names} — this guide only reaches breakpoints with the listed emblems.`;
   }
 
   return {rank, groups, dropReason};

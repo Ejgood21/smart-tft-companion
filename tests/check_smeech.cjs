@@ -57,5 +57,7 @@ const forced = {...strong3, finalComp: board([]), altBuilds: [{apiName: "Carry",
   {apiName: "Tank", items: [body.apiName]}, {apiName: "Support", items: [klass.apiName]}]};
 forced.finalComp = forced.finalComp.map(row => row.items.length ? {...row, items: ["Core", "Second", "Third"]} : row);
 assert.equal(rank(academy([forced, strong2]), emblems)[0].guide.id, strong2.id, "several displaced items can outweigh an extra emblem");
+ranked = rank(academy([forced, {...strong2, tier: "A"}]), emblems);
+assert.match(dropReason(ranked[0], ranked), /Drop Classical Emblem — the fuller fit replaces more guide items/);
 assert.deepEqual(rank({...academy([strong3]), live: false}, emblems), []);
 console.log("Smeech ranked confirmed breakpoints, legal holders, close fits, and emblem gates.");
