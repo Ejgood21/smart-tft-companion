@@ -365,7 +365,7 @@ def recommend(
         action, reasons = ("take" if i == take else "skip"), list(fit.reasons)
         if i == reroll:
             action = "reroll"
-        result.append({"name": augment.name, "tier": letter, "academyTier": academy_tier, "action": action,
+        result.append({"id": augment.id, "name": augment.name, "tier": letter, "academyTier": academy_tier, "action": action,
                        "comps": [{"name": comp.name, "tier": comp.tier} for comp in matches],
                        "reason": " ".join(reasons), "damageMismatch": fit.damage_mismatch,
                        "boardTransform": fit.board_transform,

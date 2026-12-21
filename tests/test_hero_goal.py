@@ -9,6 +9,7 @@ from PIL import Image
 
 from carousel_fixture import carousel_catalog
 from companion.augment_capture import OfferReading
+from companion.augment_advice import recommend
 from companion.board_items import BoardReading
 from companion.carousel_capture import HeldAugmentReader, artwork
 from companion.capture import CaptureWorker
@@ -112,3 +113,35 @@ class HeroGoalTests(unittest.TestCase):
         self.assertTrue(self.feed.set_plan({"id": self.rival.id, "match": 0, "components": {}, "queue": [],
                                             "completed": [], "enteredAugments": ["level"]}))
         self.assertNotIn("lock", self.feed.read()["compRecommendation"])
+
+    def test_explicit_click_toggles_replaces_icon_and_can_undo_the_anchor(self):
+        self.assertTrue(self.feed.set_comp(self.rival.id))
+        offer = OfferReading("2-1", self.catalog.patch, (HERO, "trade", "gold"))
+        self.feed.update(self.hud, perf_counter(), offer=offer,
+                         held=(self.catalog.patch, (("2-1", "gold"),)),
+                         board=BoardReading(self.catalog.patch, tuple((item, 1) for item in RIVAL_ITEMS), .99))
+        self.assertTrue(self.feed.mark_augment(0, "2-1", HERO))
+        self.assert_locked()
+        marked = self.feed.read()["augment"]
+        self.assertEqual(marked["taken"][0]["id"], HERO)
+        self.assertEqual(marked["popup"]["verdict"], {"action": "taken", "name": "Lifeguard on Duty"})
+        self.assertEqual(marked["popup"]["offers"][0]["id"], HERO)
+        self.assertTrue(self.feed.mark_augment(0, "2-1", "trade"))
+        state = self.feed.read()
+        self.assertEqual(state["augment"]["taken"][0]["id"], "trade")
+        self.assertEqual(state["goal"]["id"], self.rival.id)
+        self.assertNotIn("lock", state["compRecommendation"])
+        self.assertFalse(self.feed.mark_augment(0, "3-2", "trade"))
+        self.assertFalse(self.feed.mark_augment(0, "2-1", "level"))
+        self.assertTrue(self.feed.mark_augment(0, "2-1", "trade"))
+        self.assertEqual(self.feed.read()["augment"]["taken"][0]["id"], "gold")
+
+        self.assertTrue(self.feed.mark_augment(0, "2-1", HERO))
+        self.feed.update({**self.hud, "stage": Reading("3-2")}, perf_counter(),
+                         offer=OfferReading("3-2", self.catalog.patch, ("level", "trade", "gold")))
+        with patch("companion.service.recommend", wraps=recommend) as advise:
+            self.feed.read()
+            self.assertIn(HERO, advise.call_args.args[4].held)
+        self.feed.new_game()
+        self.assertEqual(self.feed.read()["augment"]["marks"], {})
+        self.assertFalse(self.feed.mark_augment(0, "2-1", HERO))

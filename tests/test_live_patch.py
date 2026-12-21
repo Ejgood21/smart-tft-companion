@@ -73,7 +73,7 @@ class LivePatchTests(unittest.TestCase):
             {"id": "missing-name", "apiName": "DA_Incomplete19", "set": 19},
         ]}
         with_traits = self.load()
-        self.assertEqual(json.loads(with_traits.carousel_snapshot)["traits"], [arcanist])
+        self.assertEqual(json.loads(with_traits.carousel_snapshot)["traits"], [{**arcanist, "breakpoints": [2, 4, 6]}])
         self.assertEqual(with_traits.comps, base.comps)
 
     def test_builds_must_include_the_current_revision_and_no_other_numeric_patch(self):

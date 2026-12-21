@@ -26,10 +26,11 @@ const ItemAdvisor = (() => {
       || b.games - a.games || a.avg - b.avg || a.unit.localeCompare(b.unit));
   }
 
+  const itemedUnits = (rows, known) => rows.filter(row => row.items?.length && known.has(row.apiName));
+
   function adviseGoal(item, goal, lookup, known, stage) {
     const early = /^[1-3]-\d+$/.test(stage ?? "") ? goal.earlyComp ?? [] : [];
-    const holders = new Set([...goal.finalComp, ...early]
-      .filter(row => row.items?.length && known.units.has(row.apiName)).map(row => row.apiName));
+    const holders = new Set(itemedUnits([...goal.finalComp, ...early], known.units).map(row => row.apiName));
     const snapshots = new Map([...holders].map(unit => [unit, lookup(unit)]));
     const builds = matchingBuilds(item, snapshots, known.items);
     if (builds.length) {
@@ -112,6 +113,6 @@ const ItemAdvisor = (() => {
     };
   }
 
-  return {advise, badge, loader, recommended, PLACEHOLDER};
+  return {advise, badge, itemedUnits, loader, recommended, PLACEHOLDER};
 })();
 if (typeof module !== "undefined") module.exports = ItemAdvisor;

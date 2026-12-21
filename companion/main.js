@@ -84,7 +84,7 @@ window.smartTftCarousel = (() => {
   }
 
   function attach(view) {
-    const { Academy, DATA, byId, componentOrder, CompFinder, DecisionPlanner, AugmentAdvisor, Tracker, LootTracker, esc } = view;
+    const { Academy, DATA, byId, componentOrder, CompFinder, DecisionPlanner, AugmentAdvisor, EmblemExplorer, Tracker, LootTracker, esc } = view;
     const seraphineReminder = el("seraphine-reminder");
     seraphineReminder.addEventListener("cancel", event => event.preventDefault());
     el("confirm-seraphine-reminder").addEventListener("click", () => {
@@ -101,6 +101,11 @@ window.smartTftCarousel = (() => {
     )).join("");
     document.querySelector(".topright").prepend(hud);
     const actions = document.querySelector(".topright .actions");
+    const smeechButton = document.createElement("button");
+    smeechButton.type = "button";
+    smeechButton.textContent = "Smeech";
+    smeechButton.setAttribute("aria-haspopup", "dialog");
+    actions.append(smeechButton);
     for (const [id, label, url] of [
       ["academy", "TFTAcademy", "https://tftacademy.com/tierlist/comps"],
       ["meta", "MetaTFT", "https://www.metatft.com"],
@@ -304,7 +309,8 @@ window.smartTftCarousel = (() => {
       const names = [...new Set(fitted)].map(id => byId[id].name).join(", ");
       return { ...fit, fitScore: fit.fitScore + points, reasons: [...fit.reasons, { points, text: `${names} on board` }] };
     };
-    const augmentSlots = state => AugmentAdvisor.slots(state).map((id, index) => id || autoAugments[index] || "");
+    const augmentSlots = state => AugmentAdvisor.slots(state).map((id, index) =>
+      lastSnapshot?.augment.marks?.[AugmentAdvisor.stages[index]] || id || autoAugments[index] || "");
     const heldAugments = CompFinder.heldAugments;
     CompFinder.heldAugments = function (state) {
       const slots = augmentSlots(state);
@@ -545,7 +551,7 @@ window.smartTftCarousel = (() => {
     function displayPlan(state) {
       const counts = new Map();
       for (const {item} of observedCompleted(state)) counts.set(item, (counts.get(item) ?? 0) + 1);
-      if (!counts.size && !Object.keys(autoAugments).length) return state;
+      if (!counts.size && !Object.keys(autoAugments).length && !Object.keys(lastSnapshot?.augment.marks ?? {}).length) return state;
       const queue = !counts.size ? state.queue : state.queue.filter(row => {
         const available = counts.get(row.item) ?? 0;
         if (row.done || !available) return true;
@@ -673,6 +679,7 @@ window.smartTftCarousel = (() => {
       for (const [id, label] of Object.entries(sides)) show(id, goal ? `${label} for ${goal.title}` : label);
       drawOwnership();
       drawDetectedComp();
+      drawSmeech();
       drawAcademyBuild(goal, Boolean(state.activeComp));
       drawBoardItems(state);
       prepareItemAdvice(state);
@@ -737,6 +744,7 @@ window.smartTftCarousel = (() => {
       view.getHistory().length = 0;
       view.save();
       dismissedAugmentRound = activeAugmentRound = null;
+      clearSmeech();
       document.querySelectorAll("dialog[open]").forEach(dialog => dialog.close());
       Object.keys(badgeFields).forEach(field => show("hud-" + field, "?"));
       for (const id of ["shop-slots", "capture-craftable", "carousel-pick", "carousel-alternatives", "taken-augments"]) put(id, "");
@@ -805,16 +813,42 @@ window.smartTftCarousel = (() => {
       return changed;
     }
 
-    function renderTakenAugments(rows) {
+    function renderTakenAugments(rows, marks) {
       takenAugments.hidden = !rows?.length;
-      put(takenAugments.id, rows?.length ? "<strong>Taken augments</strong>" + rows.map(row =>
-        `<img src="/augment-icons/${encodeURIComponent(row.id)}" alt="${esc(row.name)}" title="${esc(row.name)} · ${esc(row.round)}">`
-      ).join("") : "");
+      put(takenAugments.id, rows?.length ? "<strong>Taken augments</strong>" + rows.map(row => {
+        const icon = `<img src="/augment-icons/${encodeURIComponent(row.id)}" alt="${esc(row.name)}" title="${esc(row.name)} · ${esc(row.round)}">`;
+        return marks?.[row.round] === row.id
+          ? `<button type="button" data-mark-augment="${esc(row.id)}" data-round="${esc(row.round)}" aria-label="Undo ${esc(row.name)}">${icon}Undo</button>`
+          : icon;
+      }).join("") : "");
+    }
+
+    let markingAugment = false;
+    async function markAugment(event) {
+      const button = event.target.closest("[data-mark-augment]");
+      if (!button || markingAugment || resetting || match === undefined) return;
+      markingAugment = true;
+      const matchAtClick = match;
+      try {
+        const response = await fetch("/mark-augment", {
+          method: "POST", headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({match, stage: button.dataset.round, id: button.dataset.markAugment}),
+          signal: AbortSignal.timeout(1800),
+        });
+        if (matchAtClick === match && augmentDialog.open) {
+          show("augment-mark-note", response.ok ? "" : "That offer is no longer open.");
+        }
+      } catch {
+        if (matchAtClick === match && augmentDialog.open) show("augment-mark-note", "Couldn’t mark the augment.");
+      } finally {
+        markingAugment = false;
+      }
     }
 
     function renderAugments(data, current, state) {
       const popup = data.augment.popup;
       if (!popup?.open) {
+        show("augment-mark-note", "");
         augmentDialog.close();
         dismissedAugmentRound = null;
         return;
@@ -826,13 +860,14 @@ window.smartTftCarousel = (() => {
       const top = !state.activeComp && popup.basis?.kind === "top-ranked" ? popup.basis : null;
       const name = guide?.title ?? top?.name;
       const advice = current && (guide ? popup.selectedComp === guide.id : popup.selectedComp === null);
-      const verdict = advice ? popup.verdict : {action: "unavailable"};
+      const verdict = popup.verdict.action === "taken" || advice ? popup.verdict : {action: "unavailable"};
       augmentDialog.dataset.verdict = verdict.action;
       const lines = {pass: name ? `None of these fit ${name}` : "No good pick here",
         hold: "Can’t read enough offers yet",
         unavailable: guide && current ? `Waiting for advice for ${guide.title}` : "Augment advice unavailable"};
       show("captured-augment-verdict", verdict.action === "take" ? "TAKE " + verdict.name :
-        verdict.action === "reroll" ? `REROLL ${verdict.name} first` : lines[verdict.action]);
+        verdict.action === "reroll" ? `REROLL ${verdict.name} first` :
+        verdict.action === "taken" ? `Taken · ${verdict.name}` : lines[verdict.action]);
       const basis = el("augment-recommendation-basis");
       basis.hidden = !name;
       show(basis.id, guide ? `Goal: ${name}` : top ? `Top-ranked comp: ${name}` : "");
@@ -845,12 +880,15 @@ window.smartTftCarousel = (() => {
           advice && verdict.action === "reroll" && row?.action === "take" ? "keep" : "";
         const label = {take: "Take", reroll: "Reroll", never: "Never take", keep: "Keep"}[action] ?? "";
         const fits = advice ? row?.comps?.map(comp => comp.name).join(", ") : "";
-        return `<article class="capture-card" data-call="${action}">
+        const marked = Boolean(row?.id && row.id === popup.marked);
+        const canMark = row?.id && AugmentAdvisor.stages.includes(round);
+        return `<article class="capture-card" data-call="${action}" data-taken="${marked}">
           <h4>${row?.name ? esc(row.name) : "—"}
             <span class="academy-tier offer-tier tier-${esc(row?.tier ?? "C")}" title="${row?.academyTier ? "TFTAcademy tier" : row?.tier ? "Companion fit tier" : "Tier unavailable"}">${esc(row?.tier ?? "?")}</span></h4>
           ${label ? `<p class="capture-call">${label}</p>` : ""}
           ${veto ? `<p>${esc(row.reason)}</p>` : ""}
           ${fits ? `<p>${esc(fits)}</p>` : ""}
+          ${canMark ? `<button class="mark-augment" type="button" aria-pressed="${marked}" aria-label="${marked ? "Undo" : "Mark taken"} ${esc(row.name)}" data-mark-augment="${esc(row.id)}" data-round="${esc(round)}">${marked ? "✓ Taken · Undo" : "Mark taken"}</button>` : ""}
           </article>`;
       }).join(""));
       if (!augmentDialog.open && !seraphineReminder.open) augmentDialog.showModal();
@@ -858,11 +896,151 @@ window.smartTftCarousel = (() => {
 
     const augmentDialog = el("augment-popup");
     let activeAugmentRound, dismissedAugmentRound;
+    augmentDialog.addEventListener("click", markAugment);
+    takenAugments.addEventListener("click", markAugment);
     el("close-captured-augments").addEventListener("click", () => {
       dismissedAugmentRound = activeAugmentRound;
       augmentDialog.close();
     });
     augmentDialog.addEventListener("cancel", () => { dismissedAugmentRound = activeAugmentRound; });
+
+    const smeechDialog = el("smeech-dialog");
+    const smeechSearch = el("smeech-search");
+    let smeechPicks = [];
+    let smeechRequest, smeechMetaKey, smeechMeta, smeechRankingKey;
+    let smeechRows = [];
+
+    function cancelSmeechLookup() {
+      smeechRequest?.abort();
+      smeechRequest = smeechMetaKey = smeechMeta = smeechRankingKey = undefined;
+    }
+
+    function clearSmeech() {
+      cancelSmeechLookup();
+      smeechPicks = [];
+      smeechRows = [];
+      smeechSearch.value = "";
+    }
+
+    function readSmeechHolders(picks) {
+      const key = JSON.stringify([revision, smeechPicks]);
+      if (key === smeechMetaKey) return;
+      cancelSmeechLookup();
+      smeechMetaKey = key;
+      const request = new AbortController();
+      smeechRequest = request;
+      const signal = AbortSignal.any([request.signal, AbortSignal.timeout(5000)]);
+      const ids = [...new Set(picks.map(item => item.apiName))];
+      const patch = Academy.snapshot.patch;
+      void Promise.allSettled(ids.map(id => view.fetchEmblemHolders(id, patch, signal))).then(results => {
+        if (request.signal.aborted) return;
+        smeechMeta = {
+          holders: new Map(ids.flatMap((id, i) => results[i].status === "fulfilled" ? [[id, results[i].value]] : [])),
+          missing: results.some(result => result.status === "rejected"),
+        };
+        drawSmeech();
+      });
+    }
+
+    function drawSmeech() {
+      if (!smeechDialog.open) return;
+      const live = Academy.live && lastSnapshot?.augment.dataStatus === "live";
+      const catalog = live ? EmblemExplorer.catalog().filter(item => item.apiName !== ItemAdvisor.PLACEHOLDER) : [];
+      const byApi = new Map(catalog.map(item => [item.apiName, item]));
+      if (live) smeechPicks = smeechPicks.filter(id => byApi.has(id));
+      const picks = live ? smeechPicks.map(id => byApi.get(id)) : [];
+      const full = picks.length === 3;
+      const query = smeechSearch.value.trim().toLowerCase();
+      const emblemIcon = id => icon(Academy.itemMap.get(id));
+      put("smeech-picks", picks.map((item, index) => `<button type="button" data-remove-smeech="${index}" aria-label="Remove ${esc(item.name)}">${emblemIcon(item.apiName)}${esc(item.name)} ×</button>`).join(""));
+      smeechSearch.hidden = !live || full;
+      put("smeech-emblems", full ? "" : catalog.filter(item => item.name.toLowerCase().includes(query)).map(item =>
+        `<button type="button" data-pick-smeech="${esc(item.apiName)}" aria-label="${esc(item.name)}">${emblemIcon(item.apiName)}${esc(item.name)}</button>`).join(""));
+      if (!full) {
+        cancelSmeechLookup();
+        smeechRows = [];
+        put("smeech-results", "");
+        show("smeech-status", live ? `Choose ${3 - picks.length} ${picks.length === 2 ? "emblem" : "emblems"}` :
+          Academy.status === "saved" ? "Live data unavailable. The app is showing saved data." : "Live data unavailable.");
+        return;
+      }
+      readSmeechHolders(picks);
+      const state = view.getState();
+      const owned = state.queue.filter(row => row.done).map(row => Academy.itemInfo(row.item)?.apiName);
+      const held = CompFinder.heldAugments(state);
+      const key = JSON.stringify([smeechMetaKey, owned, held, Boolean(smeechMeta)]);
+      if (key !== smeechRankingKey) {
+        smeechRankingKey = key;
+        const ranked = SmeechFinder.rank(Academy, picks, {meta: smeechMeta?.holders, completed: owned, held});
+        smeechRows = SmeechFinder.groups(ranked);
+        put("smeech-results", smeechRows.map(({label, row}, index) => {
+          const tier = row.guide.tier === "X" ? "X · Unlocked" : row.tier;
+          const holders = row.used.map(pick => `<span>${emblemIcon(pick.itemId)}${esc(pick.emblem.name)} · ${esc(pick.holder)} · ${esc(pick.trait.name)} ${pick.breakpoint}</span>`).join("");
+          const reason = SmeechFinder.dropReason(row, ranked);
+          return `<article class="smeech-result"><small>${label}</small><header><h3>${esc(row.guide.title)}</h3>
+            <span class="academy-tier tier-${row.tier}">${tier}</span><span>${row.used.length}/3 emblems</span></header>
+            <div class="smeech-holders">${holders}</div>${reason ? `<p>${esc(reason)}</p>` : ""}
+            <button type="button" data-aim-smeech="${index}" aria-label="Aim for ${esc(row.guide.title)}">Aim here</button></article>`;
+        }).join(""));
+      }
+      show("smeech-status", smeechRows.length ? smeechMeta?.missing ? "MetaTFT holder data is incomplete. Showing verified fits." : "" :
+        !smeechMeta ? "Checking MetaTFT holders…" :
+        smeechMeta.missing ? "No verified fit. Some MetaTFT holder data is unavailable." : "No guide reaches a breakpoint with a verified holder.");
+    }
+
+    function aimSmeech(row) {
+      if (!Academy.live || lastSnapshot?.augment.dataStatus !== "live") return;
+      const state = view.getState();
+      const next = {...state, queue: state.queue.map(item => ({...item}))};
+      const counted = new Set();
+      const offered = EmblemExplorer.catalog();
+      for (const [index, id] of smeechPicks.entries()) {
+        const emblem = offered.find(item => item.apiName === id);
+        const destination = row.used.find(pick => pick.index === index);
+        const item = Academy.itemMap.get(destination?.itemId ?? id);
+        const recorded = next.queue.find(row => row.done && !counted.has(row.uid)
+          && emblem.apiNames.has(Academy.itemInfo(row.item)?.apiName));
+        if (recorded) {
+          recorded.item = item;
+          counted.add(recorded.uid);
+        } else {
+          const uid = crypto.randomUUID();
+          next.queue.push({uid, item, done: true, received: true, used: {}, usedSources: {}, champion: ""});
+          counted.add(uid);
+        }
+      }
+      try {
+        CompFinder.choose(next, row.guide.id);
+        view.getMutate()(() => view.setState(next), `${row.guide.title} selected.`);
+        smeechDialog.close();
+      } catch (error) {
+        show("smeech-status", error.message);
+      }
+    }
+
+    smeechButton.addEventListener("click", () => {
+      smeechDialog.showModal();
+      drawSmeech();
+    });
+    el("close-smeech").addEventListener("click", () => smeechDialog.close());
+    smeechDialog.addEventListener("close", cancelSmeechLookup);
+    smeechSearch.addEventListener("input", drawSmeech);
+    smeechDialog.addEventListener("click", event => {
+      const button = event.target.closest("button");
+      if (!button) return;
+      if (button.dataset.aimSmeech !== undefined) {
+        const match = smeechRows[Number(button.dataset.aimSmeech)];
+        if (match) aimSmeech(match.row);
+        return;
+      }
+      if (button.dataset.removeSmeech !== undefined) {
+        smeechPicks.splice(Number(button.dataset.removeSmeech), 1);
+      } else if (button.dataset.pickSmeech && smeechPicks.length < 3) {
+        smeechPicks.push(button.dataset.pickSmeech);
+        smeechSearch.value = "";
+      } else return;
+      drawSmeech();
+    });
 
     function renderShop(data, current, state) {
       const guide = Academy.currentGuide(state);
@@ -893,14 +1071,14 @@ window.smartTftCarousel = (() => {
     function renderDecisions(data) {
       const state = view.getState();
       const current = usableCatalog(data);
-      const payload = [current, state.activeComp?.id, data.game, data.fields.stage.fresh, data.inputs.hud, data.augment.popup, data.augment.taken,
+      const payload = [current, state.activeComp?.id, data.game, data.fields.stage.fresh, data.inputs.hud, data.augment.popup, data.augment.taken, data.augment.marks,
         data.shop.slots, data.inputs.shop, data.compRecommendation.tempo, data.itemBench.fresh];
       const key = JSON.stringify(payload);
       if (key === lastDecisionKey) return;
       lastDecisionKey = key;
 
       renderAugments(data, current, state);
-      renderTakenAugments(data.augment.taken);
+      renderTakenAugments(data.augment.taken, data.augment.marks);
       renderShop(data, current, state);
       const actual = data.capture === "capturing" || data.capture === "fixture";
       for (const field of Object.keys(badgeFields)) {
@@ -1042,6 +1220,7 @@ window.smartTftCarousel = (() => {
         if (resetting || match !== undefined && next.match < match) return;
         const stageChanged = lastSnapshot?.inputs.hud.stage !== next.inputs.hud.stage;
         const detectionChanged = lastSnapshot?.academyOverlay?.id !== next.academyOverlay?.id;
+        const marksChanged = JSON.stringify(lastSnapshot?.augment.marks) !== JSON.stringify(next.augment.marks);
         lastSnapshot = next;
         let redraw = false;
         if (match !== undefined && match !== next.match) {
@@ -1089,7 +1268,7 @@ window.smartTftCarousel = (() => {
           boardKey = nextBoardKey;
           DecisionPlanner.carouselRevision = (DecisionPlanner.carouselRevision ?? 0) + 1;
         }
-        redraw = applyReadings(next) || redraw;
+        redraw = applyReadings(next) || marksChanged || redraw;
         if (next.pin && usableCatalog(next) && (lock || !pendingSelection && version === pinVersion)) {
           if (lock && pendingSelection) selectPin(null);
           redraw = applyPin(next.pin) || redraw;
@@ -1101,6 +1280,7 @@ window.smartTftCarousel = (() => {
         }
         void syncPlan();
         renderDecisions(next);
+        drawSmeech();
         renderCarousel(next, true);
       } catch {
         // Keep card layout during a missed poll, but suppress expired calls.
