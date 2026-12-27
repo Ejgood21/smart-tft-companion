@@ -81,6 +81,20 @@ def carousel_frame(size, scale=1.0, move=0, removed=()):
 
 
 class DecisionTests(unittest.TestCase):
+    def test_manually_selected_lower_tiers_keep_default_recommendation_order(self):
+        live = catalog()
+        inputs = evidence(components=((ROD, 2),))
+        defaults, _ = comp_state(live, inputs, None)
+        for tier in ("C", "D"):
+            with self.subTest(tier=tier):
+                chosen = replace(live.comps[0], id=f"manual-{tier}", tier=tier)
+                with_choice = replace(live, comps=(*live.comps, chosen))
+                result, goal = comp_state(with_choice, inputs, chosen)
+                self.assertEqual(goal, chosen)
+                self.assertEqual(result["pinned"]["tier"], tier)
+                self.assertIsNone(result["pinned"]["rank"])
+                self.assertEqual(result["top"], defaults["top"])
+
     def test_pinned_queue_reserves_components_and_offers_similar_pivots(self):
         live = catalog()
         comp = replace(live.comps[0], item_targets=("shojin", "shojin"),

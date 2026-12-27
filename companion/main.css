@@ -139,6 +139,9 @@
 #smeech-search { width: 100%; margin-bottom: 7px; }
 #smeech-emblems { max-height: 28vh; overflow: auto; }
 #smeech-results { display: grid; gap: 8px; }
+#smeech-browse-comps { margin-top: 8px; }
+#comp-picker { width: 94vw; max-width: 640px; max-height: 88vh; }
+#comp-picker-results { max-height: 58vh; overflow: auto; margin-top: 8px; }
 .smeech-result { display: grid; gap: 6px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 9px; }
 .smeech-result:first-child { border-color: var(--green); }
 .smeech-result header { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }

@@ -191,7 +191,7 @@ def score_comp(comp: Comp, evidence: MatchEvidence, catalog: Catalog, index: dic
     else:
         unlocked = bool(comp.gate and comp.gate[1] in evidence.completed)
     blocked = (comp.gate is not None or comp.tier == "X") and not unlocked
-    bonus = 12 if comp.tier == "X" and unlocked else TIER_POINTS[comp.tier]
+    bonus = 12 if comp.tier == "X" and unlocked else TIER_POINTS.get(comp.tier, 0)
     owned = Counter(dict(evidence.components))
     completed = Counter(evidence.completed)
     matched = []
@@ -329,14 +329,19 @@ def comp_state(catalog: Catalog | None, evidence: MatchEvidence, selected: Comp 
     result["tempo"]["basedOn"] = hud + ([chosen.name] if chosen and hud else [])
     if selected:
         pinned = next((row for row in rows if row.comp.id == selected.id), None)
-        if pinned:
-            result["pinned"] = view(pinned)
+        if pinned is None:
+            pinned = score_comp(selected, evidence, catalog, {item.id: item for item in catalog.items},
+                                {unit.id: unit.name for unit in catalog.champions},
+                                {augment.id: augment for augment in catalog.augments})
+        result["pinned"] = view(pinned)
         alternative = next((row for row in candidates if row.comp.id != selected.id), None) if any_evidence and not locked else None
         if alternative:
             result["alternative"] = view(alternative)
             outlook = alternative.driver
-            if pinned is None or pinned.blocked:
+            if pinned.blocked:
                 change = "Already playable while the pinned line has an unmet or unread requirement."
+            elif selected.id not in standing:
+                change = "The pinned line is outside the ranked recommendations."
             elif standing[alternative.comp.id] < standing[selected.id]:
                 change = "Already ranks ahead on current evidence."
                 outlook = f"{alternative.driver}. Already ranks ahead."
