@@ -1,6 +1,6 @@
 from dataclasses import replace
 from email.message import Message
-from http.client import HTTPConnection
+from http.client import HTTPConnection, IncompleteRead, RemoteDisconnected
 import json
 from threading import Event, Thread
 from time import perf_counter
@@ -40,6 +40,45 @@ class FeedServerTests(unittest.TestCase):
             return response.status, response.headers, response.read()
         finally:
             connection.close()
+
+    def test_client_disconnects_during_response_do_not_reach_server_error_handler(self):
+        source = LiveCatalog(carousel_catalog)
+        source.refresh()
+        self.feed._catalog = source
+        unit = source.read()[0].champions[0].id
+        origin = {"Origin": f"http://127.0.0.1:{self.server.server_port}"}
+        handler = self.server.RequestHandlerClass
+        setup = handler.setup
+        cases = (
+            ("GET", f"/meta/items?id={unit}", {}, ConnectionAbortedError, 2),
+            ("HEAD", "/main.js", {}, BrokenPipeError, 1),
+            ("POST", "/analyze-items", origin, ConnectionResetError, 2),
+            ("TRACE", "/state", {}, BrokenPipeError, 2),
+        )
+        for method, path, headers, error, failed_write in cases:
+            with self.subTest(method=method, path=path):
+                def disconnect_during_write(request):
+                    setup(request)
+                    write = request.wfile.write
+                    writes = 0
+
+                    def disconnect(data):
+                        nonlocal writes
+                        writes += 1
+                        if writes == failed_write:
+                            raise error("Client disconnected")
+                        return write(data)
+
+                    request.wfile.write = disconnect
+
+                with (patch.object(handler, "setup", disconnect_during_write),
+                      patch.object(self.server, "handle_error") as handle_error,
+                      patch("companion.service.get_json", return_value={"unit": unit})):
+                    with self.assertRaises((IncompleteRead, RemoteDisconnected)):
+                        self.request(method, path, headers)
+                    handle_error.assert_not_called()
+                status, _, body = self.request()
+                self.assertEqual((status, json.loads(body)["status"]), (200, "idle"))
 
     def test_feed_transitions_idle_live_stale_and_recovers(self):
         idle = json.loads(self.request()[2])
