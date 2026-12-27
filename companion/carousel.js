@@ -825,12 +825,12 @@ module.exports = function createCompFinder(model) {
         const seen=new Set();beam=next.sort((a,b)=>b.score-a.score||b.used.length-a.used.length||b.ready.length-a.ready.length).filter(s=>{const key=componentOrder.map(c=>s.pool[c]||0).join(',');if(seen.has(key))return false;seen.add(key);return true;}).slice(0,40);
       }return beam[0];
     },
-    choose(plan,id,{alreadyPinned=false}={}){
+    choose(plan,id,{alreadyPinned=false,manual=false}={}){
       if(this.goalLock&&this.goalLock.comp!==id)throw new Error('Locked in by '+this.goalLock.augment);
       if(!Academy.isCurrent())throw new Error('Refresh live data to choose a current comp.');
       const guide=Academy.snapshot.guides.find(g=>g.id===id);if(!guide)throw new Error('This comp is no longer available.');
       const fit=this.evaluate(plan,guide);if(!fit.selectable)throw new Error('This guide’s items are not available yet.');
-      if(fit.blocked&&!alreadyPinned)throw new Error(fit.gateReason);
+      if(fit.blocked&&!alreadyPinned&&!manual)throw new Error(fit.gateReason);
       // Preserve every physical item, and import the remaining variant scored in
       // discovery. Empty holder fields adopt the suggested destination.
       for(const p of fit.placements){const q=plan.queue.find(q=>q.uid===p.uid);if(q&&!q.champion)q.champion=p.champion;}
@@ -886,17 +886,39 @@ module.exports = function createDecisionPlanner({Academy, MetaBuilds, PlanAdviso
       // Existing unfinished intentions may be replaced by this explicit pivot.
       return this.builds(plan,name,{item:id,allowSpecial:true,keepIntents:false,includeBelow})[0]||null;
     },
+    manualPivot(plan,name,id){
+      const item=byId[id],info=Academy.itemInfo(id);
+      if(!item||DATA.components.some(part=>part.id===id)||['charms','consumables'].includes(info?.type)||
+         info?.apiName===ItemAdvisor.PLACEHOLDER)return null;
+      const equipped=this.equipped(plan,name);
+      const slots=item=>CompFinder.slotCost(item);
+      let free=3-equipped.reduce((count,item)=>count+slots(item),0)-slots(id);
+      if(free<0||info?.unique&&equipped.includes(id))return null;
+      const ranked=this.pivot(plan,name,id,true);
+      if(ranked)return ranked;
+      const remaining=[id];
+      const pending=this.pending(plan,name).map(row=>row.item);
+      const existing=pending.indexOf(id);
+      if(existing>=0)pending.splice(existing,1);
+      for(const target of pending){
+        if(slots(target)>free||Academy.itemInfo(target)?.unique&&[...equipped,...remaining].includes(target))continue;
+        remaining.push(target);
+        free-=slots(target);
+      }
+      return {champion:name,source:'manual',equipped,remaining,items:[...equipped,...remaining]};
+    },
     applyBuild(plan,choice){
       const pending=this.pending(plan,choice.champion),pool=[...pending],replacements=choice.remaining.map(id=>{
         const at=pool.findIndex(q=>q.item===id),old=at>=0?pool.splice(at,1)[0]:null;
-        return old?{...old,planSource:choice.source==='academy'?'academy':'meta'}:{uid:crypto.randomUUID(),item:id,champion:choice.champion,done:false,used:{},usedSources:{},planSource:choice.source==='academy'?'academy':'meta',sourceComp:plan.activeComp?.title||''};
+        const planSource=choice.source==='manual'?(old?.planSource||'manual'):choice.source==='academy'?'academy':'meta';
+        return old?{...old,planSource}:{uid:crypto.randomUUID(),item:id,champion:choice.champion,done:false,used:{},usedSources:{},planSource,sourceComp:plan.activeComp?.title||''};
       });
       QueueOrder.inherit(plan,pending,replacements);
       const oldIds=new Set(pending.map(q=>q.uid)),at=plan.queue.findIndex(q=>oldIds.has(q.uid));
       plan.queue=plan.queue.filter(q=>!oldIds.has(q.uid));plan.queue.splice(at<0?plan.queue.length:at,0,...replacements);
     },
     applyPivot(plan,name,id,mode='plan'){
-      const choice=this.pivot(plan,name,id,true);if(!choice)return false;
+      const choice=this.manualPivot(plan,name,id);if(!choice)return false;
       if(mode==='craft'&&!OfflineTracker.canCraft(plan.owned,byId[id]))return false;
       const owned=mode==='owned'?plan.queue.find(q=>q.done&&q.item===id&&!q.champion):null;
       if(mode==='owned'&&!owned)return false;
@@ -2389,6 +2411,56 @@ function academyTierBadges(guide,label=guide.tier){
     :' <span class="academy-tier">Secondary tier unavailable</span>');
 }
 
+const CompPicker=(() => {
+  const dialog=document.createElement('dialog');
+  dialog.id='comp-picker';
+  dialog.setAttribute('aria-labelledby','comp-picker-title');
+  dialog.innerHTML=`<div class="modal-heading"><h2 id="comp-picker-title">Choose a comp</h2><button type="button" aria-label="Close comp picker">×</button></div>
+    <input type="search" class="search" aria-label="Search comps or champions" placeholder="Search comps or champions…">
+    <div id="comp-picker-results"></div><p class="finder-note" role="status"></p>`;
+  document.body.append(dialog);
+  const search=dialog.querySelector('input'),results=dialog.querySelector('#comp-picker-results'),note=dialog.querySelector('p');
+  let onChoose;
+  function draw(){
+    if(!Academy.isCurrent()){
+      results.replaceChildren();note.textContent='Comp data unavailable.';return;
+    }
+    note.textContent='';
+    const words=search.value.trim().split(/\s+/).map(Academy.normalizeName).filter(Boolean);
+    const names=new Map(Academy.snapshot.champions.map(unit=>[unit.apiName,unit.name]));
+    const guides=Academy.snapshot.guides.filter(guide=>{
+      const terms=[guide.title,...guide.finalComp.map(unit=>names.get(unit.apiName)||'')].map(Academy.normalizeName);
+      return words.every(word=>terms.some(term=>term.includes(word)));
+    }).sort((a,b)=>academyTier(a.tier).rank-academyTier(b.tier).rank||a.title.localeCompare(b.title));
+    results.innerHTML=guides.map(guide=>{
+      const prerequisite=CompFinder.requirements(state,guide).gateReason;
+      return `<article class="comp-suggestion"><div class="finder-comp"><div class="finder-titleline">${IconUI.comp(guide)}<h3>${esc(guide.title)}</h3>${academyTierBadges(guide)}</div>
+        ${prerequisite?`<p class="finder-note">${esc(prerequisite)}</p>`:''}</div>
+        <button type="button" data-manual-comp="${esc(guide.id)}" aria-label="Aim for ${esc(guide.title)}">Aim here</button></article>`;
+    }).join('')||'<p class="finder-note">No matching comps.</p>';
+  }
+  function choose(id){
+    mutate(()=>CompFinder.choose(state,id,{manual:true}),'Academy plan loaded. Board and inventory kept.');
+  }
+  dialog.querySelector('.modal-heading button').addEventListener('click',()=>dialog.close());
+  search.addEventListener('input',draw);
+  results.addEventListener('click',event=>{
+    const id=event.target.closest('[data-manual-comp]')?.dataset.manualComp;
+    if(!id)return;
+    try{(onChoose||choose)(id);dialog.close();}
+    catch(error){note.textContent=error.message;}
+  });
+  let revision=Academy.revision;
+  const prior=render;
+  render=function(){
+    prior();
+    if(dialog.open&&revision!==Academy.revision){revision=Academy.revision;draw();}
+  };
+  return {choose,open(query='',selected=null){
+    onChoose=selected;search.value=query;revision=Academy.revision;draw();dialog.showModal();search.focus();
+  }};
+})();
+
 const AcademyUI=(() => {
   let intent=0,controller,checking=true,error='';
   const bar=document.createElement('div');bar.className='academy-bar';
@@ -2651,7 +2723,7 @@ const AcademyUI=(() => {
 (() => {
   document.querySelector('.shoppingfoot').textContent='★ Pin to put first';
   const makeDialog=(id,html)=>{const d=document.createElement('dialog');d.id=id;d.innerHTML=html;document.body.append(d);return d;};
-  const reference=makeDialog('meta-reference','<div class="modal-heading"><h2 id="reference-title">MetaTFT item builds</h2><button data-close="meta-reference" aria-label="Close builds">×</button></div><div class="reference-controls"><label>Champion <select id="reference-champion"></select></label><label>Containing item <select id="reference-item"><option value="">Any item</option></select></label></div><div class="reference-options"><label><input type="checkbox" id="reference-equipped" checked> Match completed items</label><button id="reference-pivot">Pivot to an item…</button><button id="reference-site">Open MetaTFT here ↗</button></div><div id="reference-owned" class="reference-owned"></div><div class="reference-hint"><span>Green ✓ = completed on this champion</span><button id="reference-clear">Clear item filter</button></div><details class="reference-data"><summary id="reference-data-summary">Data details</summary><p id="reference-date" class="reference-date"></p></details><div class="reference-table-heading"><span>Build</span><span>Tier</span><span>Avg place</span><span>Games</span></div><div id="reference-results"></div>');
+  const reference=makeDialog('meta-reference','<div class="modal-heading"><h2 id="reference-title">MetaTFT item builds</h2><button data-close="meta-reference" aria-label="Close builds">×</button></div><div class="reference-controls"><label>Champion <select id="reference-champion"></select></label><label>Containing item <select id="reference-item"><option value="">Any item</option></select></label></div><div class="reference-options"><label><input type="checkbox" id="reference-equipped" checked> Match completed items</label><button id="reference-pivot">Pivot to an item…</button><button id="reference-comp">Choose a comp</button><button id="reference-site">Open MetaTFT here ↗</button></div><div id="reference-owned" class="reference-owned"></div><div class="reference-hint"><span>Green ✓ = completed on this champion</span><button id="reference-clear">Clear item filter</button></div><details class="reference-data"><summary id="reference-data-summary">Data details</summary><p id="reference-date" class="reference-date"></p></details><div class="reference-table-heading"><span>Build</span><span>Tier</span><span>Avg place</span><span>Games</span></div><div id="reference-results"></div>');
   reference.setAttribute('aria-labelledby','reference-title');
   const site=makeDialog('meta-site','<div class="modal-heading"><h2 id="site-title">MetaTFT</h2><a id="site-external" target="_blank" rel="noopener noreferrer">Open in new tab ↗</a><button data-close="meta-site" aria-label="Close site">×</button></div><p class="frame-note" id="site-note" role="status"></p><iframe id="meta-frame" title="MetaTFT champion page" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox" referrerpolicy="strict-origin-when-cross-origin"></iframe>');
   site.setAttribute('aria-labelledby','site-title');
@@ -2684,7 +2756,7 @@ const AcademyUI=(() => {
     document.getElementById('reference-title').innerHTML=IconUI.champion(selected)+'<span>'+esc(selected)+' <small>MetaTFT builds</small></span>';
     document.getElementById('reference-data-summary').textContent=`${filtered.length} builds · ${connection.source}${data&&!MetaBuilds.isCompatible(data)?' · stale data · reference only':''}${connection.error?' · refresh unavailable':''}`;
     document.getElementById('reference-owned').innerHTML=equipped.length?'<span>Equipped</span>'+equipped.map(id=>`<span class="equipped-chip" title="${esc(byId[id].name)}">${icon(id)}<b>✓</b></span>`).join(''):'<span>No completed items assigned to this champion</span>';
-    document.getElementById('reference-pivot').disabled=!MetaBuilds.isCompatible(data);
+    document.getElementById('reference-pivot').disabled=!Academy.isCurrent()||!MetaBuilds.champion(selected);
     document.getElementById('reference-clear').disabled=!itemFilter;
     document.getElementById('reference-results').innerHTML=filtered.map(b=>{
       const copies=[...equipped];
@@ -2726,6 +2798,7 @@ const AcademyUI=(() => {
     }
   }
   window.MetaReference={open:openReference,selected:()=>selected,filter(id){itemFilter=id;matchEquipped=true;document.getElementById('reference-equipped').checked=true;drawReference();},refresh:drawReference,openPage};
+  document.getElementById('reference-comp').addEventListener('click',()=>CompPicker.open(selected, id=>{CompPicker.choose(id);reference.close();}));
   document.getElementById('reference-pivot').addEventListener('click',()=>DecisionUI.openPivot(selected));
   document.getElementById('reference-clear').addEventListener('click',()=>{itemFilter='';drawReference();});
   document.addEventListener('click',e=>{const b=e.target.closest('[data-champion-builds]');if(b)openReference(b.dataset.championBuilds,b);});
@@ -2790,7 +2863,7 @@ const AcademyUI=(() => {
       const baseline=u.items.map(id=>Academy.itemMap.get(id));const actual=items.map(q=>q.item);
       const adjusted=baseline.length!==actual.length||!MetaBuilds.fits(baseline,actual);
       const color=['','#a5a5a5','#19bc69','#158ee8','#a046d0','#eacb4e'][Math.min(5,c.cost)]||'#a5a5a5';
-      return `<div class="board-cell unit-cell" style="--unit-color:${color}" aria-label="${esc(c.name)}, Academy target ${u.stars||1} star${u.stars===1?'':'s'}"><button class="board-champion" data-champion-builds="${esc(c.name)}" aria-label="Open ${esc(c.name)} S/A item builds" aria-haspopup="dialog" aria-expanded="false" title="${esc(c.name)} · S/A item builds"><span class="champion-hex"><img class="champion-portrait" src="${esc(c.src)}" alt="" width="64" height="64"></span>${u.stars===3?'<span class="board-stars">★★★</span>':''}<span class="board-name">${esc(c.name)}</span></button><div class="board-items">${items.map(q=>{
+      return `<div class="board-cell unit-cell" style="--unit-color:${color}" aria-label="${esc(c.name)}, Academy target ${u.stars||1} star${u.stars===1?'':'s'}"><button class="board-champion" data-champion-builds="${esc(c.name)}" aria-label="Open ${esc(c.name)} item builds" aria-haspopup="dialog" aria-expanded="false" title="${esc(c.name)} · item builds"><span class="champion-hex"><img class="champion-portrait" src="${esc(c.src)}" alt="" width="64" height="64"></span>${u.stars===3?'<span class="board-stars">★★★</span>':''}<span class="board-name">${esc(c.name)}</span></button><div class="board-items">${items.map(q=>{
         const r=rows.get(q.uid),ready=!q.done&&r?.slots.length===2&&r.slots.every(s=>s.have),label=q.done?'Completed':ready?'Components ready':'Planned';
         return `<button class="board-item ${q.done?'is-done':ready?'is-ready':'is-planned'}" ${q.done?`data-assign-holder="${q.uid}"`:`data-board-target="${q.uid}"`} title="${esc(byId[q.item].name)} · ${label}${q.done?' · click to change holder':' · click to pivot'}" aria-label="${esc(c.name)}: ${esc(byId[q.item].name)}, ${label}">${icon(q.item)}<b>${q.done?'✓':ready?'◐':''}</b></button>`;
       }).join('')}</div>${adjusted?'<span class="board-adjusted" title="Your item plan differs from Academy">↔</span>':''}</div>`;
@@ -2840,6 +2913,9 @@ const DialogDismiss = {
   const paste=document.createElement('button');paste.id='paste-comp';paste.type='button';
   paste.textContent='Paste a comp';panel.querySelector('.finder-heading').append(paste);
   paste.addEventListener('click',()=>AcademyUI.openImport());
+  const browseComps=document.createElement('button');browseComps.type='button';browseComps.textContent='Choose a comp';
+  browseComps.addEventListener('click',()=>CompPicker.open());
+  paste.before(browseComps);
   const openerGuide=panel.querySelector('#opener-guide');
   const openerContent=openerGuide.querySelector('div');
   const exploreInputs=panel.querySelector('.explore-inputs');
@@ -3084,12 +3160,22 @@ const DecisionUI = (()=>{
   function drawPivot(){
     document.getElementById('champion-pivot-title').innerHTML=IconUI.champion(pivotChampion)+'<span>Pivot '+esc(pivotChampion)+'</span>';
     const query=Academy.normalizeName(pivotQuery),rows=[];
-    for(const i of DATA.items){if(!Academy.normalizeName(i.name).includes(query))continue;const choice=DecisionPlanner.pivot(state,pivotChampion,i.id,true);if(choice)rows.push({item:i,choice,ready:OfflineTracker.canCraft(state.owned,i)});}
-    rows.sort((a,b)=>'SABCD'.indexOf(a.choice.tier)-'SABCD'.indexOf(b.choice.tier)||Number(b.ready)-Number(a.ready)||b.choice.score-a.choice.score||a.item.name.localeCompare(b.item.name));
-    document.getElementById('champion-pivot-results').innerHTML=rows.map(({item:i,choice:b,ready})=>{
+    const references=MetaBuilds.referenceBuilds(pivotChampion,MetaBuilds.dataFor({champion:pivotChampion})??null);
+    const tiers=new Map();
+    for(const build of references)for(const id of build.ids)if(!tiers.has(id))tiers.set(id,build.tier);
+    for(const item of DATA.items){
+      if(!Academy.normalizeName(item.name).includes(query))continue;
+      const choice=DecisionPlanner.manualPivot(state,pivotChampion,item.id);
+      if(choice)rows.push({item,choice,tier:choice.tier||tiers.get(item.id),ready:OfflineTracker.canCraft(state.owned,item)});
+    }
+    const tierOrder=tier=>tier?'SABCD'.indexOf(tier):5;
+    rows.sort((a,b)=>tierOrder(a.tier)-tierOrder(b.tier)||Number(b.ready)-Number(a.ready)||(b.choice.score??0)-(a.choice.score??0)||a.item.name.localeCompare(b.item.name));
+    document.getElementById('champion-pivot-results').innerHTML=rows.map(({item:i,choice:b,tier,ready})=>{
       const owned=state.queue.some(q=>q.done&&q.item===i.id&&!q.champion);
-      return `<article class="decision-row"><div class="decision-primary">${icon(i.id)}<div>${ItemAdvisor.badge(b.tier)}<small>${b.games.toLocaleString()} games</small></div></div><div class="pivot-combination">${b.items.map(id=>`<span class="${DecisionPlanner.equipped(state,pivotChampion).some(x=>Academy.itemMatches(id,x))?'is-equipped':''}">${compactItem(id)}</span>`).join('')}</div><div class="decision-actions"><button data-plan-pivot="${esc(i.id)}">Plan pivot</button>${ready?`<button data-build-pivot="${esc(i.id)}">Build now</button>`:''}${owned?`<button data-owned-pivot="${esc(i.id)}">Use owned</button>`:''}</div></article>`;
-    }).join('')||'<p class="decision-note">No supported combination contains that item alongside your completed items. Your current plan stays intact.</p>';
+      const note=b.source==='manual'?(tier?'MetaTFT reference · manual plan':'Unranked · manual plan'):`${b.games.toLocaleString()} games`;
+      const badge=b.source==='manual'&&tier?`<span class="academy-tier tier-${esc(tier)}">${esc(tier)}</span>`:ItemAdvisor.badge(tier);
+      return `<article class="decision-row"><div class="decision-primary">${icon(i.id)}<div><strong>${esc(i.name)}</strong>${badge}<small>${note}</small></div></div><div class="pivot-combination">${b.items.map(id=>`<span class="${b.equipped.some(x=>Academy.itemMatches(id,x))?'is-equipped':''}">${compactItem(id)}</span>`).join('')}</div><div class="decision-actions"><button data-plan-pivot="${esc(i.id)}">Plan pivot</button>${ready?`<button data-build-pivot="${esc(i.id)}">Build now</button>`:''}${owned?`<button data-owned-pivot="${esc(i.id)}">Use owned</button>`:''}</div></article>`;
+    }).join('')||'<p class="decision-note">No matching item fits the champion’s open slots.</p>';
   }
   function openPivot(name){pivotChampion=name;pivotQuery='';document.getElementById('champion-pivot-search').value='';drawPivot();pivot.showModal();MetaBuilds.request(name);document.getElementById('champion-pivot-search').focus();}
   function draw(){
@@ -3391,7 +3477,7 @@ const AnvilUI=(()=>{
         <ol class="emblem-list">${holders.map(holder=>`<li class="emblem-holder">
           <div><strong>${esc(holder.name)}</strong><span>${holder.avg.toFixed(2)} avg · ${holder.samples.toLocaleString()} samples</span></div>
           ${holder.comps.length?`<details><summary>Academy comps featuring ${esc(holder.name)} (${holder.comps.length})</summary>
-          <ul>${holder.comps.map(guide=>`<li>${esc(guide.title)} ${academyTierBadges(guide)}</li>`).join('')}</ul></details>`:'<p class="emblem-source">No current Academy comp features this holder.</p>'}
+          <ul>${holder.comps.map(guide=>`<li>${esc(guide.title)} ${academyTierBadges(guide)} ${aimButton(guide)}</li>`).join('')}</ul></details>`:'<p class="emblem-source">No current Academy comp features this holder.</p>'}
         </li>`).join('')}</ol>`
         : '<p class="emblem-source">Too few MetaTFT samples to rank holders for this emblem.</p>');
     } catch {
@@ -3399,6 +3485,19 @@ const AnvilUI=(()=>{
     }
   }
 
+  function aimButton(guide) {
+    return `<button type="button" data-emblem-goal="${esc(guide.id)}" aria-label="Aim for ${esc(guide.title)}">Aim here</button>`;
+  }
+
+  results.addEventListener('click', event=>{
+    if(event.target.closest('[data-emblem-browse]')){
+      CompPicker.open('',id=>{CompPicker.choose(id);dialog.close();});return;
+    }
+    const id=event.target.closest('[data-emblem-goal]')?.dataset.emblemGoal;
+    if(!id)return;
+    try{CompPicker.choose(id);dialog.close();}
+    catch(error){results.querySelector('[role="status"]').textContent=error.message;}
+  });
   function explore(emblem, moveFocus = true) {
     request?.abort();
     const id = Academy.itemMap.get(emblem), item = Academy.itemInfo(id);
@@ -3417,10 +3516,10 @@ const AnvilUI=(()=>{
       ${!Academy.isCurrent() ? '<p class="emblem-source">Current Academy routes need a successful live refresh.</p>' :
         `<p class="emblem-source">${Academy.live?'Live':'Saved'} · Patch ${esc(Academy.snapshot.academyPatch||Academy.snapshot.patch)} · ranked by tier</p>
         ${routes.length?`<ol class="emblem-list">${routes.map(({guide,holders})=>`<li class="emblem-route">
-          <div>${IconUI.comp(guide)}<strong>${esc(guide.title)}</strong>${academyTierBadges(guide)}</div>
+          <div>${IconUI.comp(guide)}<strong>${esc(guide.title)}</strong>${academyTierBadges(guide)}${aimButton(guide)}</div>
           <p>${holders.map(holder=>`${esc(holder.name)} · ${labels[holder.use]}`).join(' / ')}</p>
         </li>`).join('')}</ol>`:'<p class="emblem-source">No current Academy guide lists a holder for this emblem.</p>'}`}
-    </section>${Academy.live?'<section aria-labelledby="emblem-meta-title"><h3 id="emblem-meta-title">MetaTFT best holders</h3><div id="emblem-meta-results" aria-live="polite"></div></section>':''}`;
+    </section><button type="button" data-emblem-browse>Browse all comps</button><p class="finder-note" role="status"></p>${Academy.live?'<section aria-labelledby="emblem-meta-title"><h3 id="emblem-meta-title">MetaTFT best holders</h3><div id="emblem-meta-results" aria-live="polite"></div></section>':''}`;
     if (moveFocus) {
       back.focus();
       dialog.scrollTop = 0;
@@ -3533,7 +3632,7 @@ const AnvilUI=(()=>{
 })();
 
   live.attach({
-    Academy, DATA, byId, CompFinder, DecisionPlanner, AugmentAdvisor, EmblemExplorer, Tracker, LootTracker, componentOrder,
+    Academy, DATA, byId, CompFinder, CompPicker, DecisionPlanner, AugmentAdvisor, EmblemExplorer, Tracker, LootTracker, componentOrder,
     fetchEmblemHolders: (id, patch, signal) => fetchMetaEmblem(id, patch, {signal}).then(data=>EmblemExplorer.metaHolders(id,data)),
     fetchStrictBuilds: async (unit, snapshot) => {
       const result = await fetchMetaTFT(unit,{strict:true});

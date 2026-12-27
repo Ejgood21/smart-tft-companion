@@ -320,6 +320,8 @@ def check_smeech_and_augment_marks(browser):
         {"apiName": row["apiName"], "items": [api, "DA_JeweledGauntlet"], "boardIndex": i}
         for i, (row, (api, _, _)) in enumerate(zip((ahri, annie, zeri), emblems))
     ] + [{"apiName": "DA_Mel19", "items": [], "boardIndex": 25}])
+    data["/api/tierlist/comps"]["guides"].append({**fast, "id": "bench-line", "title": "Bench Line",
+        "tier": "C", "gatedBy": None, "finalComp": [{"apiName": ahri["apiName"], "items": ["DA_JeweledGauntlet"]}]})
     catalog = load_catalog(lambda host, path, **query: data[path])
     source = LiveCatalog(lambda: catalog)
     source.refresh()
@@ -373,6 +375,15 @@ def check_smeech_and_augment_marks(browser):
                 return goal?.id === 'fast' && inventory.completed.includes('DA_Virtuosos19_Emblem');
             }""")
 
+            page.get_by_role("button", name="Smeech", exact=True).click()
+            expect(smeech.get_by_role("button", name="Aim for Bench Line")).to_have_count(0)
+            smeech.get_by_role("button", name="Browse all comps").click()
+            picker = page.get_by_role("dialog", name="Choose a comp")
+            picker.get_by_role("searchbox").fill("Bench Line")
+            expect(picker.locator(".academy-tier")).to_have_text("C")
+            picker.get_by_role("button", name="Aim for Bench Line").click()
+            expect(page.locator("#app-title")).to_have_text("Goal: Bench Line")
+
             def unavailable():
                 raise OSError("fixture outage")
 
@@ -382,6 +393,118 @@ def check_smeech_and_augment_marks(browser):
             expect(smeech.get_by_role("status")).to_have_text("Live data unavailable.")
             expect(smeech.locator(".smeech-result")).to_have_count(0)
             print("Popup marks, undo, and Smeech's one-tap unlocked goal passed Chromium checks")
+        finally:
+            page.close()
+            server.shutdown()
+            thread.join()
+
+
+def check_manual_pivots(browser):
+    data = b_patch_source()
+    guides = data["/api/tierlist/comps"]["guides"]
+    fast, _ = guides
+    for tier, title, ident in (("B", "Brawler B", "brawler"), ("C", "Classic C", "classic"),
+                               ("D", "Draft D", "draft"), ("X", "Situational X", "situational")):
+        guide = {**fast, "id": ident, "title": title, "tier": tier, "mainItem": None, "mainAugment": None,
+                 "gatedBy": None, "finalComp": [dict(unit) for unit in fast["finalComp"]]}
+        if tier == "C":
+            guide["finalComp"][1]["items"] = ["DA_JeweledGauntlet", CLASSICAL]
+        guides.append(guide)
+    items = data["/api/assets/items"]["items"]
+    items.extend([
+        {"apiName": VEST, "name": "Chain Vest", "type": "components", "set": 19},
+        {"apiName": CLOAK, "name": "Negatron Cloak", "type": "components", "set": 19},
+        {"apiName": STONEPLATE, "name": "Gargoyle Stoneplate", "type": "craftables", "composition": [VEST, CLOAK], "set": 19},
+        {"apiName": ARTIFACT, "name": "Infinity Force", "type": "ornns", "set": 19},
+        {"apiName": CLASSICAL, "name": "Classical Emblem", "type": "emblems", "set": 19},
+    ])
+    cap, spear, gauntlet, giant = "DA_RabadonsDeathcap", "DA_SpearOfShojin", "DA_JeweledGauntlet", "DA_GiantSlayer"
+    builds = [
+        {"buildNames": "|".join(ids), "places": [0, 0, 100, 0, 0, 0, 0, 0]} for ids in
+        ((cap, spear, gauntlet), (cap, cap, spear), (cap, spear, spear))
+    ]
+    builds += [
+        {"buildNames": "|".join((giant, cap, ARTIFACT)), "places": [0, 0, 0, 38, 62, 0, 0, 0]},
+        {"buildNames": "|".join((STONEPLATE, cap, spear)), "places": [0, 0, 0, 26, 74, 0, 0, 0]},
+    ]
+    data["/tft-stat-api/unit_detail_items"]["builds"] = builds
+    live = load_catalog(lambda host, path, **query: data[path])
+    source = LiveCatalog(lambda: live)
+    source.refresh()
+    feed = Feed(source)
+    feed.set_capture("fixture")
+    feed.update({"stage": Reading("2-2"), "gold": Reading(8), "hp": Reading(96), "level": Reading(4)}, perf_counter())
+
+    def meta(route):
+        url = urlsplit(route.request.url)
+        endpoint = url.path.removeprefix("/meta/")
+        if endpoint == "emblem":
+            route.fulfill(json={"data": []})
+            return
+        unit = parse_qs(url.query)["id"][0]
+        route.fulfill(json={**data[f"/tft-stat-api/unit_detail_{endpoint}"], "unit": unit})
+
+    with make_server(feed, port=0) as server:
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        page = browser.new_page()
+        page.set_default_timeout(8000)
+        try:
+            page.route("**/meta/**", meta)
+            page.goto(f"http://127.0.0.1:{server.server_port}/")
+            title = page.locator("#app-title")
+            recommended = page.locator("#comp-suggestions")
+            expect(recommended).not_to_contain_text("Classic C")
+            page.get_by_role("button", name="Choose a comp", exact=True).click()
+            picker = page.get_by_role("dialog", name="Choose a comp")
+            query = picker.get_by_role("searchbox")
+            query.fill("Ahri")
+            for tier in ("S", "B", "C", "D", "X"):
+                expect(picker.get_by_text(tier, exact=True).first).to_be_visible()
+            picker.get_by_role("button", name="Aim for Brawler B").click()
+            expect(title).to_have_text("Goal: Brawler B")
+            page.get_by_role("button", name="Ahri item builds", exact=True).click()
+            reference = page.locator("#meta-reference")
+            reference.get_by_role("button", name="Choose a comp", exact=True).click()
+            expect(query).to_have_value("Ahri")
+            query.fill("Situational")
+            picker.get_by_role("button", name="Aim for Situational X").click()
+            expect(title).to_have_text("Goal: Situational X")
+
+            page.get_by_role("button", name="Open Ahri item builds", exact=True).click()
+            expect(reference.locator(".meta-tier[data-tier=B]")).to_be_visible()
+            expect(reference.locator(".meta-tier[data-tier=C]")).to_be_visible()
+            reference.get_by_role("button", name="Pivot to an item…").click()
+            items_dialog = page.locator("#champion-pivot")
+            search = items_dialog.get_by_role("searchbox")
+            search.fill("Giant Slayer")
+            row = items_dialog.locator(".decision-row")
+            expect(row.locator(".academy-tier")).to_have_text("B")
+            expect(row).to_contain_text("MetaTFT reference · manual plan")
+            row.get_by_role("button", name="Plan pivot").click()
+            expect(page.locator("#queue")).to_contain_text("Giant Slayer")
+            expect(page.locator("#queue")).not_to_contain_text("Infinity Force")
+
+            reference.get_by_role("button", name="Pivot to an item…").click()
+            search.fill("Stoneplate")
+            expect(row.locator(".meta-tier[data-tier=C]")).to_be_visible()
+            row.get_by_role("button", name="Plan pivot").click()
+            expect(page.locator("#queue")).to_contain_text("Gargoyle Stoneplate")
+            expect(page.locator("#queue")).not_to_contain_text("Giant Slayer")
+            reference.get_by_role("button", name="Close builds").click()
+
+            page.get_by_role("button", name="Explore emblems", exact=True).click()
+            explorer = page.locator("#emblem-explorer")
+            explorer.locator(f'[data-explore-emblem="{CLASSICAL}"]').click()
+            route = explorer.locator(".emblem-route", has_text="Classic C")
+            expect(route.locator(".academy-tier")).to_have_text("C")
+            route.get_by_role("button", name="Aim for Classic C").click()
+            expect(title).to_have_text("Goal: Classic C")
+            page.wait_for_function("""async () => {
+              const report = await (await fetch('/state')).json();
+              return report.goal?.id === 'classic' && report.compRecommendation.pinned?.tier === 'C';
+            }""")
+            print("All-tier comp selection, B/C item pivots, and emblem goals passed Chromium checks")
         finally:
             page.close()
             server.shutdown()
@@ -1231,6 +1354,7 @@ def main():
             print("Goal-scoped decisions, item holder cards, and explicit emblem pivot passed")
             check_set19_openers(browser)
             check_smeech_and_augment_marks(browser)
+            check_manual_pivots(browser)
             with TemporaryDirectory() as directory:
                 check_seraphine_reminder(browser, Path(directory) / "catalog.json")
         finally:

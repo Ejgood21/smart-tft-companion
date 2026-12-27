@@ -84,7 +84,7 @@ window.smartTftCarousel = (() => {
   }
 
   function attach(view) {
-    const { Academy, DATA, byId, componentOrder, CompFinder, DecisionPlanner, AugmentAdvisor, EmblemExplorer, Tracker, LootTracker, esc } = view;
+    const { Academy, DATA, byId, componentOrder, CompFinder, CompPicker, DecisionPlanner, AugmentAdvisor, EmblemExplorer, Tracker, LootTracker, esc } = view;
     const seraphineReminder = el("seraphine-reminder");
     seraphineReminder.addEventListener("cancel", event => event.preventDefault());
     el("confirm-seraphine-reminder").addEventListener("click", () => {
@@ -648,13 +648,16 @@ window.smartTftCarousel = (() => {
         if (result.status === "no-holder") {
           return shell + `<p>No good holder found for ${esc(guide.title)}.</p></article>`;
         }
-        const {comp, build} = result;
-        const renderBuild = ({comp, build}) => `<div class="holder-build"><strong>${esc(units.get(build.unit).name)} · ${esc(comp.title)}</strong>
+        const linked = new Set([guide.id]);
+        const renderBuild = ({comp, build}) => {
+          const pivot = emblem && !CompFinder.goalLock && !linked.has(comp.id);
+          linked.add(comp.id);
+          return `<div class="holder-build"><strong>${esc(units.get(build.unit).name)} · ${esc(comp.title)}</strong>
           <div>${build.items.map(id => icon(Academy.itemMap.get(id))).join("")}</div>
-          <small>MetaTFT across comps · ${ItemAdvisor.badge(build.tier)} · ${build.avg.toFixed(2)} average place · ${build.games.toLocaleString()} games</small></div>`;
-        const pivot = emblem && ItemAdvisor.recommended(build.tier) && comp.id !== guide.id && !CompFinder.goalLock
-          ? `<button type="button" data-item-pivot="${esc(comp.id)}">Pivot to ${esc(comp.title)}</button>` : "";
-        return shell + renderBuild(result) + result.alternatives.map(renderBuild).join("") + pivot + "</article>";
+          <small>MetaTFT across comps · ${ItemAdvisor.badge(build.tier)} · ${build.avg.toFixed(2)} average place · ${build.games.toLocaleString()} games</small>
+          ${pivot ? `<span class="academy-tier tier-${esc(comp.tier)}">${esc(comp.tier)}</span> <button type="button" data-item-pivot="${esc(comp.id)}">Pivot to ${esc(comp.title)}</button>` : ""}</div>`;
+        };
+        return shell + [result, ...result.alternatives].map(renderBuild).join("") + "</article>";
       }).join(""));
     }
 
@@ -662,7 +665,7 @@ window.smartTftCarousel = (() => {
       const proposed = event.target.closest("[data-item-pivot]");
       if (!proposed) return;
       try {
-        view.getMutate()(() => CompFinder.choose(view.getState(), proposed.dataset.itemPivot), "Goal changed.");
+        CompPicker.choose(proposed.dataset.itemPivot);
       } catch {
         show("toast", "This goal is no longer available.");
       }
@@ -906,9 +909,11 @@ window.smartTftCarousel = (() => {
 
     const smeechDialog = el("smeech-dialog");
     const smeechSearch = el("smeech-search");
+    const smeechBrowse = el("smeech-browse-comps");
     let smeechPicks = [];
     let smeechRequest, smeechMetaKey, smeechMeta, smeechRankingKey;
     let smeechRows = [];
+    let smeechRanked = [];
 
     function cancelSmeechLookup() {
       smeechRequest?.abort();
@@ -919,6 +924,7 @@ window.smartTftCarousel = (() => {
       cancelSmeechLookup();
       smeechPicks = [];
       smeechRows = [];
+      smeechRanked = [];
       smeechSearch.value = "";
     }
 
@@ -950,6 +956,7 @@ window.smartTftCarousel = (() => {
       if (live) smeechPicks = smeechPicks.filter(id => byApi.has(id));
       const picks = live ? smeechPicks.map(id => byApi.get(id)) : [];
       const full = picks.length === 3;
+      smeechBrowse.hidden = !full;
       const query = smeechSearch.value.trim().toLowerCase();
       const emblemIcon = id => icon(Academy.itemMap.get(id));
       put("smeech-picks", picks.map((item, index) => `<button type="button" data-remove-smeech="${index}" aria-label="Remove ${esc(item.name)}">${emblemIcon(item.apiName)}${esc(item.name)} ×</button>`).join(""));
@@ -959,6 +966,7 @@ window.smartTftCarousel = (() => {
       if (!full) {
         cancelSmeechLookup();
         smeechRows = [];
+        smeechRanked = [];
         put("smeech-results", "");
         show("smeech-status", live ? `Choose ${3 - picks.length} ${picks.length === 2 ? "emblem" : "emblems"}` :
           Academy.status === "saved" ? "Live data unavailable. The app is showing saved data." : "Live data unavailable.");
@@ -971,7 +979,7 @@ window.smartTftCarousel = (() => {
       const key = JSON.stringify([smeechMetaKey, owned, held, Boolean(smeechMeta)]);
       if (key !== smeechRankingKey) {
         smeechRankingKey = key;
-        const ranked = SmeechFinder.rank(Academy, picks, {meta: smeechMeta?.holders, completed: owned, held});
+        const ranked = smeechRanked = SmeechFinder.rank(Academy, picks, {meta: smeechMeta?.holders, completed: owned, held});
         smeechRows = SmeechFinder.groups(ranked);
         put("smeech-results", smeechRows.map(({label, row}, index) => {
           const tier = row.guide.tier === "X" ? "X · Unlocked" : row.tier;
@@ -988,8 +996,8 @@ window.smartTftCarousel = (() => {
         smeechMeta.missing ? "No verified fit. Some MetaTFT holder data is unavailable." : "No guide reaches a breakpoint with a verified holder.");
     }
 
-    function aimSmeech(row) {
-      if (!Academy.live || lastSnapshot?.augment.dataStatus !== "live") return;
+    function aimSmeech(row, manual = false) {
+      if (!Academy.live || lastSnapshot?.augment.dataStatus !== "live") throw new Error("Live data unavailable.");
       const state = view.getState();
       const next = {...state, queue: state.queue.map(item => ({...item}))};
       const counted = new Set();
@@ -1009,13 +1017,9 @@ window.smartTftCarousel = (() => {
           counted.add(uid);
         }
       }
-      try {
-        CompFinder.choose(next, row.guide.id);
-        view.getMutate()(() => view.setState(next), `${row.guide.title} selected.`);
-        smeechDialog.close();
-      } catch (error) {
-        show("smeech-status", error.message);
-      }
+      CompFinder.choose(next, row.guide.id, {manual});
+      view.getMutate()(() => view.setState(next), `${row.guide.title} selected.`);
+      smeechDialog.close();
     }
 
     smeechButton.addEventListener("click", () => {
@@ -1023,6 +1027,11 @@ window.smartTftCarousel = (() => {
       drawSmeech();
     });
     el("close-smeech").addEventListener("click", () => smeechDialog.close());
+    smeechBrowse.addEventListener("click", () => CompPicker.open("", id => {
+      const guide = Academy.snapshot.guides.find(guide => guide.id === id);
+      if (!guide || smeechPicks.length !== 3) throw new Error("Choose three emblems before aiming.");
+      aimSmeech(smeechRanked.find(row => row.guide.id === id) ?? {guide, used: []}, true);
+    }));
     smeechDialog.addEventListener("close", cancelSmeechLookup);
     smeechSearch.addEventListener("input", drawSmeech);
     smeechDialog.addEventListener("click", event => {
@@ -1030,7 +1039,10 @@ window.smartTftCarousel = (() => {
       if (!button) return;
       if (button.dataset.aimSmeech !== undefined) {
         const match = smeechRows[Number(button.dataset.aimSmeech)];
-        if (match) aimSmeech(match.row);
+        if (match) {
+          try { aimSmeech(match.row); }
+          catch (error) { show("smeech-status", error.message); }
+        }
         return;
       }
       if (button.dataset.removeSmeech !== undefined) {
