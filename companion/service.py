@@ -30,6 +30,7 @@ from .state import FRESH_SECONDS, HUD_FIELDS, MAX_ANALYSIS_AGE, ConfirmReadings,
 LOOPBACK = "127.0.0.1"
 FEED_PORT = 8765
 ITEM_SCAN_SECONDS = 30.0
+CLIENT_DISCONNECTS = (ConnectionAbortedError, BrokenPipeError, ConnectionResetError)
 STATUS_PAGE = Path(__file__).with_name("status.html")
 VIEW_FILES = {
     "/": ("main.html", "text/html; charset=utf-8"),
@@ -992,9 +993,19 @@ def make_server(feed: Feed, port: int = FEED_PORT, restart_capture=None) -> Thre
                              "frame-ancestors 'none'; base-uri 'none'")
             for name, value in (headers or {}).items():
                 self.send_header(name, value)
-            self.end_headers()
-            if self.command != "HEAD" and body:
-                self.wfile.write(body)
+            try:
+                self.end_headers()
+                if self.command != "HEAD" and body:
+                    self.wfile.write(body)
+            except CLIENT_DISCONNECTS:
+                self.close_connection = True
+
+        def send_error(self, code: int, message: str | None = None, explain: str | None = None) -> None:
+            # The base handler writes parser errors and unsupported methods without respond().
+            try:
+                super().send_error(code, message, explain)
+            except CLIENT_DISCONNECTS:
+                self.close_connection = True
 
         def log_message(self, format: str, *args: object) -> None:
             # Polling and browser refreshes are routine and need no console log.
