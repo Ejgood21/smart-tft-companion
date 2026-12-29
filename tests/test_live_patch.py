@@ -28,6 +28,27 @@ class LivePatchTests(unittest.TestCase):
     def load(self):
         return load_catalog(lambda host, path, **query: self.source[path])
 
+    def test_item_grades_use_the_newest_list_per_category_and_set(self):
+        assets = self.source["/api/assets/items"]["items"]
+        radiant = "DA_JeweledGauntletRadiant"
+        removed = "DA_GargoyleStoneplate_Radiant"
+        artifact = "DA_Artifact_LichBane"
+        assets.extend({"apiName": ident, "name": ident, "type": kind, "set": 19} for ident, kind in (
+            (radiant, "radiants"), (removed, "radiants"), (artifact, "ornns")))
+        self.source["/api/tierlist/items"] = {"items_tierlists": [
+            {"set": 19, "type": "radiants", "updated": "2026-12-02T15:01:00Z", "tier": {"A": [radiant]}},
+            {"set": 19, "type": "ornns", "updated": "2026-12-02T15:00:00Z", "tier": {"S": [artifact], "D": [removed]}},
+            {"set": 19, "type": "radiants", "updated": "2026-12-01T15:00:00Z", "tier": {"B": [radiant, removed]}},
+            {"set": 18, "type": "radiants", "updated": "2026-12-03T15:00:00Z", "tier": {"D": [radiant]}},
+        ]}
+        items = json.loads(self.load().carousel_snapshot)["items"]
+        grades = {item["apiName"]: item.get("academyTier") for item in items}
+        self.assertEqual([grades[ident] for ident in (radiant, removed, artifact)], ["A", None, "S"])
+
+        del self.source["/api/tierlist/items"]
+        items = json.loads(self.load().carousel_snapshot)["items"]
+        self.assertTrue(all("academyTier" not in item for item in items))
+
     def test_mixed_revision_loads_catalog_and_supplies_live_actions(self):
         source = LiveCatalog(self.load)
         source.refresh()
