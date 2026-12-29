@@ -322,3 +322,5 @@
 dialog .icon-select-popup{position:static;min-width:0;margin-top:4px}
 dialog .icon-select-options{max-height:min(235px,32dvh);overscroll-behavior:contain}
 #assign-holder label:has(.icon-select-trigger[aria-expanded=true]){align-items:flex-start}
+#holder-fit{min-height:1.5em;color:#bac9d8}
+.holder-fit-cue{margin-left:auto;color:#b4c7d8;font-size:11px;text-align:right}
