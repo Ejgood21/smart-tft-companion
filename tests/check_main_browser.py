@@ -621,6 +621,74 @@ def check_assign_items(browser):
             worker.join()
 
 
+def check_anvil_priority(browser):
+    data = b_patch_source()
+    champions = [("DA_Gragas19", "Gragas", "Magic Tank", 2), ("DA_Evelynn19", "Evelynn", "Magic Fighter", 3),
+                 ("DA_Qiyana19", "Qiyana", "Attack Fighter", 2)]
+    data["/api/assets/champions"]["champions"].extend(
+        {"apiName": ident, "name": name, "cost": cost, "role": role, "set": 19}
+        for ident, name, role, cost in champions
+    )
+    standard = ["DA_GargoyleStoneplate", "DA_JeweledGauntlet", "DA_Deathblade", "DA_SpiritVisage", "DA_InfinityEdge"]
+    radiant = ["DA_GargoyleStoneplate_Radiant", "DA_JeweledGauntletRadiant", "DA_DeathbladeRadiant",
+               "DA_SpiritVisage_Radiant", "DA_InfinityEdgeRadiant"]
+    names = ["Gargoyle Stoneplate", "Jeweled Gauntlet", "Deathblade", "Spirit Visage", "Infinity Edge"]
+    assets = data["/api/assets/items"]["items"]
+    for ids, kind, prefix in ((standard, "craftables", ""), (radiant, "radiants", "Radiant ")):
+        known = {row["apiName"] for row in assets}
+        assets.extend({"apiName": ident, "name": prefix + name, "type": kind, "set": 19}
+                      for ident, name in zip(ids, names) if ident not in known)
+    data["/api/tierlist/items"] = {"items_tierlists": [
+        {"set": 19, "type": "radiants", "updated": "2026-12-02T15:00:00Z", "tier": {
+            "D": [radiant[0]], "A": radiant[1:4], "S": [radiant[4]],
+        }}
+    ]}
+    data["/api/tierlist/comps"]["guides"].append({
+        "id": "renegade", "title": "Renegade Reroll", "tier": "S", "style": "2-Cost Reroll", "set": 19,
+        "isPublic": True, "mainChampion": {"apiName": "DA_Qiyana19", "cost": 2},
+        "carousel": [{"apiName": ident} for ident in standard[:3]],
+        "finalComp": [
+            {"apiName": "DA_Gragas19", "items": [standard[0], standard[3]], "boardIndex": 0},
+            {"apiName": "DA_Evelynn19", "items": [standard[1]], "boardIndex": 14},
+            {"apiName": "DA_Qiyana19", "items": [standard[2]], "boardIndex": 15},
+        ],
+    })
+    source = LiveCatalog(lambda: load_catalog(lambda host, path, **query: data[path]))
+    source.refresh()
+    with make_server(Feed(source), port=0) as server:
+        worker = Thread(target=server.serve_forever)
+        worker.start()
+        page = browser.new_page()
+        page.set_default_timeout(8000)
+        try:
+            page.route("**/meta/**", lambda route: route.fulfill(status=503))
+            page.goto(f"http://127.0.0.1:{server.server_port}/")
+            page.get_by_role("button", name="Choose a comp", exact=True).click()
+            page.get_by_role("button", name="Aim for Renegade Reroll").click()
+            page.get_by_role("button", name="Anvil choices", exact=True).click()
+            dialog = page.locator("#anvil-dialog")
+            dialog.get_by_role("button", name="Radiant", exact=True).click()
+            rows = dialog.locator(".anvil-row")
+            # Main carry, then the A-tier secondary carry and tank. Generic S-tier has no holder.
+            expect(rows.locator(".decision-primary strong")).to_have_text([f"Radiant {names[i]}" for i in (2, 1, 3, 0, 4)])
+            gauntlet = rows.nth(1)
+            stoneplate = rows.nth(3)
+            expect(gauntlet.locator(".anvil-fit")).to_contain_text("Evelynn")
+            expect(gauntlet.locator(".meta-tier")).to_have_text("AAcademy")
+            expect(stoneplate.locator(".anvil-fit")).to_contain_text("Gragas")
+            expect(stoneplate.locator(".meta-tier")).to_have_text("DAcademy")
+
+            dialog.get_by_role("button", name="Add Radiant Gargoyle Stoneplate to offers").click()
+            dialog.get_by_role("searchbox").fill("Jeweled Gauntlet")
+            dialog.get_by_role("searchbox").press("Enter")
+            expect(rows.first.get_by_role("button", name="Recommended: take Radiant Jeweled Gauntlet from anvil")).to_be_visible()
+            print("Renegade anvil priority passed for global tier, holder importance, and exact-fit precedence")
+        finally:
+            page.close()
+            server.shutdown()
+            worker.join()
+
+
 def main():
     data = b_patch_source()
     implants = CYBERNETIC_IMPLANTS["apiName"]
@@ -1466,6 +1534,7 @@ def main():
             check_smeech_and_augment_marks(browser)
             check_manual_pivots(browser)
             check_assign_items(browser)
+            check_anvil_priority(browser)
             with TemporaryDirectory() as directory:
                 check_seraphine_reminder(browser, Path(directory) / "catalog.json")
         finally:

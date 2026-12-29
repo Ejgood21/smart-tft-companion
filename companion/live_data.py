@@ -392,6 +392,34 @@ def academy_augment_tiers(fetch, game_set: int) -> tuple[tuple[str, int, str, st
         return ()
 
 
+def academy_item_tiers(fetch, game_set: int) -> dict[tuple[str, str], str]:
+    """Read the newest Academy tierlist for each item category in this set."""
+    try:
+        rows = fetch(ACADEMY, "/api/tierlist/items", set=game_set)["items_tierlists"]
+        latest = {}
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            kind = row.get("type")
+            if (row.get("set") != game_set or row.get("disabled") or
+                    kind not in ("radiants", "ornns", "craftables", "emblems") or not isinstance(row.get("tier"), dict)):
+                continue
+            published = guide_updated(row.get("updated"))
+            if published > latest.get(kind, (0, {}))[0]:
+                latest[kind] = published, row["tier"]
+        grades = {}
+        for kind, (_, tiers) in latest.items():
+            for letter in "SABCD":
+                items = tiers.get(letter)
+                if isinstance(items, list):
+                    for ident in items:
+                        if isinstance(ident, str) and ident and ident != "TFT_Emblem_CHANGEME":
+                            grades[kind, ident] = letter
+        return grades
+    except DATA_ERRORS:
+        return {}
+
+
 def academy_traits(fetch, game_set: int) -> list[dict]:
     try:
         assets = fetch(ACADEMY, "/api/assets/traits", set=game_set)
@@ -423,26 +451,32 @@ def load_catalog(fetch=get_json) -> Catalog:
     if not unit:
         raise ValueError("No Academy guide with a playable champion")
     filters = dict(unit=unit, patch="current", queue=1100, days=3, rank=RANKS, permit_filter_adjustment="true")
-    with ThreadPoolExecutor(max_workers=7) as pool:
+    with ThreadPoolExecutor(max_workers=8) as pool:
         assets = pool.submit(fetch, ACADEMY, "/api/assets/augments", set=game_set)
         champion_assets = pool.submit(fetch, ACADEMY, "/api/assets/champions", set=game_set)
         item_assets = pool.submit(fetch, ACADEMY, "/api/assets/items", set=game_set)
         meta_overall = pool.submit(fetch, METATFT, "/tft-stat-api/unit_detail_overall", **filters)
         meta_items = pool.submit(fetch, METATFT, "/tft-stat-api/unit_detail_items", **filters, num_items=3)
         tiers = pool.submit(academy_augment_tiers, fetch, game_set)
+        item_tiers = pool.submit(academy_item_tiers, fetch, game_set)
         trait_assets = pool.submit(academy_traits, fetch, game_set)
         augments_data, champion_data, item_data = assets.result(), champion_assets.result(), item_assets.result()
         overall, items = meta_overall.result(), meta_items.result()
         augment_tiers = tiers.result()
+        item_grades = item_tiers.result()
         traits = trait_assets.result()
 
     if any(m.get("unit") != unit or m.get("tft_set") != f"TFTSet{game_set}" for m in (overall, items)):
         raise ValueError("Academy and MetaTFT sets differ")
     patch, academy_patch = verified_patch(game_set, guides, (guide_data, augments_data, champion_data, item_data),
                                           overall, items, fetch)
+    graded_items = []
+    for item in item_data["items"]:
+        grade = item_grades.get((item.get("type"), item.get("apiName")))
+        graded_items.append({**item, "academyTier": grade} if grade else item)
     snapshot = {
         "patch": patch, "set": game_set, "guides": guides, "champions": champion_data["champions"],
-        "items": item_data["items"], "augments": augments_data["augments"], "traits": traits,
+        "items": graded_items, "augments": augments_data["augments"], "traits": traits,
         "sourceUpdated": max((str(g.get("updated") or "") for g in guides), default=""),
     }
     if academy_patch != patch:

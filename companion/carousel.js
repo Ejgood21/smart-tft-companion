@@ -139,6 +139,7 @@ module.exports = function createAcademy({DATA, ACADEMY_BUNDLED, byId, PivotPlann
       const championIds=new Map(snapshot.champions.flatMap(c=>[[c.id,c.apiName],[c.apiName,c.apiName]]));
       const items=snapshot.items.map(i=>({
         apiName:String(i.apiName),name:String(i.name),type:String(i.type),unique:!!i.unique,
+        academyTier:/^[SABCD]$/.test(i.academyTier)?i.academyTier:null,
         trait:String(i.trait||i.targetRules?.grantsTrait||''),composition:Array.isArray(i.composition)?i.composition:[],
         recommendedChampions:(i.recommendedChampions||[]).map(id=>championIds.get(id)).filter(Boolean),
         filterType:(i.filterType||[]).filter(t=>typeof t==='string'),description:String(i.description||'').slice(0,2000)
@@ -1162,29 +1163,48 @@ module.exports = function createDecisionPlanner({Academy, MetaBuilds, PlanAdviso
     anvil(plan,type='ornns'){
       if(type==='components')return this.carousel(plan).filter(r=>componentOrder.slice(0,8).includes(r.id)).map(r=>({...r,item:byId[r.id],component:true,champion:'',reason:r.count?r.count+' still needed for your queue':r.discovery?'Flexible component':r.pivot?'Pivot item':'Not needed'}));
       const guide=Academy.currentGuide(plan),ranked=guide?[]:CompFinder.ranked(plan,{allowSparse:true}).filter(r=>!r.blocked).slice(0,8);
-      const guides=guide?[guide]:ranked.map(r=>r.guide),names=[...new Set(guides.flatMap(g=>g.finalComp.map(u=>Academy.snapshot.champions.find(c=>c.apiName===u.apiName)?.name)).filter(Boolean))];
-      const bases=new Map(guides.map(g=>[g.id,Academy.build(g).entries]));
+      const guides=guide?[guide]:ranked.map(r=>r.guide),units=new Map(Academy.snapshot.champions.map(unit=>[unit.apiName,unit]));
+      const options=guides.flatMap(g=>{
+        const entries=Academy.build(g).entries;
+        const order=Academy.itemizationOrder(g).flat();
+        const fitBonus=guide?0:Math.max(-15,Math.min(20,(ranked.find(r=>r.guide.id===g.id)?.fitScore||0)/4));
+        return g.finalComp.flatMap(u=>{
+          const unit=units.get(u.apiName);if(!unit)return [];
+          const {name,role}=unit,main=u.apiName===g.mainChampion?.apiName,position=order.indexOf(name);
+          const carry=/\b(assassin|caster|fighter|marksman)\b/i.test(role)&&!/\b(tank|support)\b/i.test(role);
+          // Main carry weight plus the original +3 main-champion bonus.
+          const importance=(main?9:carry?6:0)+(main?3:0)+(position<0?0:Math.max(0,4-position));
+          return [{unit,guide:g,importance,fitBonus,targets:entries.filter(e=>this.same(e.champion,name)),
+            alternate:(g.altBuilds||[]).filter(a=>a.apiName===u.apiName).flatMap(a=>a.items),
+            equipped:guide?this.equipped(plan,name):[]}];
+        });
+      });
+      // Global item grades come from Academy's live /api/tierlist/items, not unit build tiers.
+      const tierPoints={S:20,A:16,B:6,C:0,D:-8};
       return CompFinder.ownedCatalog().filter(i=>i.type===type).map(item=>{
-        let best={score:0,champion:'',reason:'No supported match',guide:null};
-        for(const g of guides){
-          for(const u of g.finalComp){
-            const name=Academy.snapshot.champions.find(c=>c.apiName===u.apiName)?.name;if(!name)continue;
-            const eq=guide?this.equipped(plan,name):[];
-            if(eq.reduce((n,id)=>n+CompFinder.slotCost(id),0)+CompFinder.slotCost(item.id)>3||item.unique&&eq.includes(item.id)||item.type==='emblems'&&item.trait&&(MetaBuilds.champion(name)?.traitKeys||[]).includes(item.trait))continue;
-            const targets=bases.get(g.id).filter(e=>this.same(e.champion,name));
-            const exact=targets.some(e=>Academy.itemMatches(e.item,item.id));
-            const alt=(g.altBuilds||[]).some(a=>a.apiName===u.apiName&&a.items.some(api=>Academy.itemMatches(Academy.itemMap.get(api),item.id)));
-            const endorsed=item.recommendedChampions?.includes(u.apiName);
-            let score=exact?55:alt?47:endorsed?32:0,reason=exact?'Academy target':alt?'Academy alternate':endorsed?'Academy item guide':'No supported match';
-            if(!score)continue;
-            if(!guide){const fit=ranked.find(r=>r.guide.id===g.id);score+=Math.max(-15,Math.min(20,(fit?.fitScore||0)/4));}
-            if(u.apiName===g.mainChampion?.apiName)score+=3;
-            if(score>best.score)best={score,champion:name,reason,guide:g};
+        let best={score:0,fit:0,importance:0,champion:'',reason:'No supported match',guide:null};
+        const consider=(target,fit,reason,build)=>{
+          fit+=target.fitBonus;
+          const score=fit+target.importance;
+          if(score>best.score||score===best.score&&fit>best.fit){
+            best={score,fit,importance:target.importance,champion:target.unit.name,reason,guide:target.guide,build};
           }
+        };
+        for(const target of options){
+          const {unit,equipped:eq}=target;
+          if(eq.reduce((n,id)=>n+CompFinder.slotCost(id),0)+CompFinder.slotCost(item.id)>3||item.unique&&eq.includes(item.id)||item.type==='emblems'&&item.trait&&unit.traitKeys?.includes(item.trait))continue;
+          const exact=target.targets.some(e=>Academy.itemMatches(e.item,item.id));
+          const alt=target.alternate.some(api=>Academy.itemMatches(Academy.itemMap.get(api),item.id));
+          if(exact)consider(target,55,'Academy target');
+          else if(alt)consider(target,47,'Academy alternate');
+          else if(item.recommendedChampions?.includes(unit.apiName))consider(target,32,'Academy item guide');
+          const build=guide&&this.pivot(plan,unit.name,item.id);
+          if(build)consider(target,(build.tier==='S'?62:53)+Math.min(3,build.score)+build.retained,'MetaTFT '+build.tier+' combination',build);
         }
-        if(guide)for(const name of names){const b=this.pivot(plan,name,item.id);if(b){const score=(b.tier==='S'?62:53)+Math.min(3,b.score)+b.retained; if(score>best.score)best={score,champion:name,reason:'MetaTFT '+b.tier+' combination',guide,build:b};}}
-        return {item,...best};
-      }).sort((a,b)=>b.score-a.score||a.item.name.localeCompare(b.item.name));
+        const globalStrength=tierPoints[item.academyTier]??0;
+        return {item,...best,globalStrength,score:best.score+globalStrength};
+      }).sort((a,b)=>Number(!!b.champion)-Number(!!a.champion)||b.score-a.score||b.fit-a.fit||
+        b.globalStrength-a.globalStrength||b.importance-a.importance||a.item.name.localeCompare(b.item.name));
     },
     receiveAnvil(plan,row){
       if(row.component&&componentOrder.slice(0,8).includes(row.item.id)){LootTracker.gain(plan,row.item.id,'other');return;}
@@ -3489,7 +3509,9 @@ const AnvilUI=(()=>{
     const ranked=[...visible]; // model order (including pins) is authoritative
     const best=ranked[0],second=ranked[1];
     const supported=best&&(best.component?best.score>0||state.pins.includes(best.item.id):best.score>0);
-    const tied=second&&best.score===second.score&&(!best.component||(!!best.count===!!second.count&&(!best.count||best.carrierRank===second.carrierRank)&&state.pins.includes(best.item.id)===state.pins.includes(second.item.id)));
+    const tied=second&&best.score===second.score&&(best.component
+      ? !!best.count===!!second.count&&(!best.count||best.carrierRank===second.carrierRank)&&state.pins.includes(best.item.id)===state.pins.includes(second.item.id)
+      : !!best.champion===!!second.champion&&best.fit===second.fit&&best.globalStrength===second.globalStrength&&best.importance===second.importance);
     let verdict=goal?'':'Choose a goal comp to rank anvil items.';
     if(goal&&mode==='compare')verdict=!ranked.length?'Add your offers to compare.':ranked.length===1?'1 offer entered — add the others to compare.':!supported?'No supported preference among these offers.':tied?'Top options are similarly supported.':'';
     document.getElementById('anvil-verdict').textContent=verdict;
@@ -3498,7 +3520,8 @@ const AnvilUI=(()=>{
       const recommended=mode==='compare'&&ranked.length>1&&n===0&&supported&&!tied;
       const count=r.component?(r.count?`<b class="component-shortage">×${r.count} needed</b>`:'<small>No queued need</small>'):'';
       const tag=r.component&&state.pins.includes(r.item.id)?'<span class="anvil-recommended">Pinned priority</span>':'';
-      return `<article class="decision-row anvil-row ${r.score>0?'supported':''} ${recommended?'recommended-offer':''}">${recommended?'<span class="anvil-pick-check" role="img" aria-label="Recommended choice"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg></span>':`<span class="anvil-rank">${n+1}</span>`}<div class="decision-primary">${icon(r.item.id)}<div><strong>${esc(r.item.name)}</strong>${count}<small>${esc(r.reason)}</small>${tag}</div></div><div class="anvil-fit">${r.champion?IconUI.championLabel(r.champion):''}${!state.activeComp&&r.guide?'<small>'+esc(r.guide.title)+'</small>':''}</div>${mode==='browse'?`<button class="anvil-compare-add" data-anvil-offer-add="${esc(r.item.id)}" aria-label="Add ${esc(r.item.name)} to offers">+ Offer</button>`:''}<button data-take-anvil="${esc(r.item.id)}" ${r.component&&(state.owned[r.item.id]||0)>=99?'disabled':''} aria-label="${recommended?'Recommended: take':'Record'} ${esc(r.item.name)} from anvil">${recommended?'Take this':'Took this'}</button></article>`;
+      const tier=r.item.academyTier?`<span class="meta-tier" data-tier="${esc(r.item.academyTier)}"><b>${esc(r.item.academyTier)}</b>Academy</span>`:'';
+      return `<article class="decision-row anvil-row ${r.score>0?'supported':''} ${recommended?'recommended-offer':''}">${recommended?'<span class="anvil-pick-check" role="img" aria-label="Recommended choice"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg></span>':`<span class="anvil-rank">${n+1}</span>`}<div class="decision-primary">${icon(r.item.id)}<div><strong>${esc(r.item.name)}</strong>${count}<small>${esc(r.reason)}</small>${tier}${tag}</div></div><div class="anvil-fit">${r.champion?IconUI.championLabel(r.champion):''}${!state.activeComp&&r.guide?'<small>'+esc(r.guide.title)+'</small>':''}</div>${mode==='browse'?`<button class="anvil-compare-add" data-anvil-offer-add="${esc(r.item.id)}" aria-label="Add ${esc(r.item.name)} to offers">+ Offer</button>`:''}<button data-take-anvil="${esc(r.item.id)}" ${r.component&&(state.owned[r.item.id]||0)>=99?'disabled':''} aria-label="${recommended?'Recommended: take':'Record'} ${esc(r.item.name)} from anvil">${recommended?'Take this':'Took this'}</button></article>`;
     }).join('')||(mode==='compare'?'':'<p class="decision-note">No matching items.</p>');
     drawSearch();
   }
