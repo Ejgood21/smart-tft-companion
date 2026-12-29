@@ -511,6 +511,116 @@ def check_manual_pivots(browser):
             thread.join()
 
 
+def check_assign_items(browser):
+    data = b_patch_source()
+    guide = data["/api/tierlist/comps"]["guides"][0]
+    ahri, annie = "DA_19_Ahri", "DA_Annie19"
+    cap, spear, gauntlet, giant = "DA_RabadonsDeathcap", "DA_SpearOfShojin", "DA_JeweledGauntlet", "DA_GiantSlayer"
+    lich = "DA_Artifact_LichBane"
+    guide.update(title="Ahri Yuumi", finalComp=[
+        {"apiName": annie, "items": [gauntlet], "boardIndex": 8},
+        {"apiName": ahri, "items": [cap, spear, gauntlet], "boardIndex": 24},
+    ], altBuilds=[{"apiName": annie, "items": [ARTIFACT, spear]}])
+    data["/api/assets/items"]["items"].extend([
+        {"apiName": lich, "name": "Lich Bane", "type": "ornns", "set": 19},
+        {"apiName": ARTIFACT, "name": "Infinity Force", "type": "ornns", "set": 19},
+        {"apiName": CROSS_ITEM, "name": "Deathfire Grasp", "type": "ornns", "set": 19},
+    ])
+    builds = [
+        {"buildNames": "|".join(items), "places": places} for items, places in (
+            ((lich, spear, gauntlet), [100, 0, 0, 0, 0, 0, 0, 0]),
+            ((cap, cap, spear), [100, 0, 0, 0, 0, 0, 0, 0]),
+            ((lich, cap, giant), [0, 75, 25, 0, 0, 0, 0, 0]),
+        )
+    ]
+    live = load_catalog(lambda host, path, **query: data[path])
+    source = LiveCatalog(lambda: live)
+    source.refresh()
+    feed = Feed(source)
+    feed.set_capture("fixture")
+    feed.update({"stage": Reading("2-2"), "gold": Reading(8), "hp": Reading(96), "level": Reading(4)}, perf_counter())
+
+    def meta(route):
+        url = urlsplit(route.request.url)
+        detail = url.path.removeprefix("/meta/")
+        unit = parse_qs(url.query)["id"][0]
+        payload = {**data[f"/tft-stat-api/unit_detail_{detail}"], "unit": unit}
+        if detail == "items":
+            payload["builds"] = builds if unit == ahri else []
+        route.fulfill(json=payload)
+
+    with make_server(feed, port=0) as server:
+        worker = Thread(target=server.serve_forever)
+        worker.start()
+        page = browser.new_page()
+        try:
+            page.route("**/meta/**", meta)
+            page.set_default_timeout(8000)
+            page.goto(f"http://127.0.0.1:{server.server_port}/")
+            page.get_by_role("button", name="Choose a comp", exact=True).click()
+            page.get_by_role("button", name="Aim for Ahri Yuumi").click()
+            queue = page.locator("#queue .qcard")
+            board = page.locator("#position-board")
+            ahri_board = board.locator('.unit-cell[aria-label^="Ahri,"] .board-item')
+            annie_board = board.locator('.unit-cell[aria-label^="Annie,"] .board-item')
+            dialog = page.get_by_role("dialog", name="Item holder")
+            choices = dialog.get_by_role("group", name="Item holder options").get_by_role("button")
+
+            def receive(name):
+                page.get_by_role("button", name="Explore builds", exact=True).click()
+                page.locator("#owned-item-search").fill(name)
+                page.get_by_role("button", name="Record owned " + name).click()
+                page.get_by_role("button", name="Back to plan", exact=True).click()
+
+            def open_assignment(name):
+                page.get_by_role("button", name=re.compile(r"^Assign " + re.escape(name) + r"; holder:")).click()
+                dialog.get_by_role("button", name="Item holder", exact=True).click()
+
+            queue.filter(has=page.get_by_role("heading", name="Rabadon's Deathcap", exact=True)).get_by_role("button", name="Mark as built").click()
+            receive("Lich Bane")
+            expect(page.locator(f'[data-advice-item="{lich}"] .holder-build strong').first).to_have_text("Ahri · Ahri Yuumi")
+            open_assignment("Lich Bane")
+            expect(choices.first).to_contain_text("Ahri")
+            expect(choices.first).to_contain_text("Suggested holder")
+            expect(choices.nth(1)).to_contain_text("Annie")
+            choices.first.click()
+            expect(dialog.locator("#holder-fit")).to_contain_text("Giant Slayer")
+            dialog.get_by_role("button", name="Assign item").click()
+            expect(ahri_board).to_have_count(3)
+            expect(board.get_by_role("button", name="Ahri: Lich Bane, Completed")).to_be_visible()
+            expect(board.get_by_role("button", name="Ahri: Rabadon's Deathcap, Completed")).to_be_visible()
+            expect(queue.filter(has=page.get_by_role("heading", name="Giant Slayer", exact=True))).to_have_count(1)
+            expect(queue.filter(has=page.get_by_role("heading", name="Spear of Shojin", exact=True))).to_have_count(0)
+            expect(queue.filter(has=page.get_by_role("heading", name="Jeweled Gauntlet", exact=True))).to_have_count(1)
+
+            receive("Infinity Force")
+            open_assignment("Infinity Force")
+            choices.filter(has_text="Annie").click()
+            expect(dialog.locator("#holder-fit")).to_contain_text("Spear of Shojin")
+            dialog.get_by_role("button", name="Assign item").click()
+            expect(annie_board).to_have_count(2)
+            expect(board.get_by_role("button", name="Annie: Spear of Shojin, Planned")).to_be_visible()
+
+            queue.filter(has=page.get_by_role("heading", name="Giant Slayer", exact=True)).get_by_role("button", name="Mark as built").click()
+            receive("Deathfire Grasp")
+            open_assignment("Deathfire Grasp")
+            choices.filter(has_text="Ahri").click()
+            expect(dialog.locator("#holder-fit")).to_contain_text("Moves Giant Slayer to Unassigned.")
+            dialog.get_by_role("button", name="Assign item").click()
+            expect(page.locator("#toast")).to_contain_text("Moves Giant Slayer to Unassigned.")
+            expect(ahri_board).to_have_count(3)
+            expect(board.get_by_role("button", name="Ahri: Deathfire Grasp, Completed")).to_be_visible()
+            expect(page.get_by_role("button", name="Assign Giant Slayer; holder: unassigned")).to_be_visible()
+            page.reload()
+            expect(ahri_board).to_have_count(3)
+            expect(page.get_by_role("button", name="Assign Giant Slayer; holder: unassigned")).to_be_visible()
+            print("Assignment uses the banner's holder order and keeps MetaTFT and Academy builds within three slots")
+        finally:
+            page.close()
+            server.shutdown()
+            worker.join()
+
+
 def main():
     data = b_patch_source()
     implants = CYBERNETIC_IMPLANTS["apiName"]
@@ -1355,6 +1465,7 @@ def main():
             check_set19_openers(browser)
             check_smeech_and_augment_marks(browser)
             check_manual_pivots(browser)
+            check_assign_items(browser)
             with TemporaryDirectory() as directory:
                 check_seraphine_reminder(browser, Path(directory) / "catalog.json")
         finally:

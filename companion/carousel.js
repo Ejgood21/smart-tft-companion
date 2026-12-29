@@ -249,6 +249,7 @@ module.exports = function createAcademy({DATA, ACADEMY_BUNDLED, byId, PivotPlann
       const guide=this.currentGuide(plan);
       if(!guide)return holders;
       const names=new Set(guide.finalComp.map(c=>this.snapshot.champions.find(x=>x.apiName===c.apiName)?.name));
+      const explicit=new Set(done.filter(q=>q.manualHolder&&q.champion).map(q=>q.champion));
       const entries=[...this.build(guide).entries],pool=[],slots=new Map();
       const reserve=(name,id)=>slots.set(name,(slots.get(name)||0)+this.slotCost(id));
       for(const q of done){
@@ -257,10 +258,10 @@ module.exports = function createAcademy({DATA, ACADEMY_BUNDLED, byId, PivotPlann
           // Keep the actual holder, even when this item was an off-guide pivot.
           const at=entries.findIndex(e=>this.itemMatches(e.item,q.item)&&e.champion===q.champion);
           if(at>=0)entries.splice(at,1);
-        }else pool.push(q);
+        }else if(!q.manualHolder)pool.push(q);
       }
       for(const q of pool){
-        const at=entries.findIndex(e=>this.itemMatches(e.item,q.item)&&(slots.get(e.champion)||0)+this.slotCost(q.item)<=3);
+        const at=entries.findIndex(e=>!explicit.has(e.champion)&&this.itemMatches(e.item,q.item)&&(slots.get(e.champion)||0)+this.slotCost(q.item)<=3);
         if(at<0)continue;
         const [{champion}]=entries.splice(at,1);
         holders.set(q.uid,champion);reserve(champion,q.item);
@@ -833,7 +834,7 @@ module.exports = function createCompFinder(model) {
       if(fit.blocked&&!alreadyPinned&&!manual)throw new Error(fit.gateReason);
       // Preserve every physical item, and import the remaining variant scored in
       // discovery. Empty holder fields adopt the suggested destination.
-      for(const p of fit.placements){const q=plan.queue.find(q=>q.uid===p.uid);if(q&&!q.champion)q.champion=p.champion;}
+      for(const p of fit.placements){const q=plan.queue.find(q=>q.uid===p.uid);if(q&&!q.champion&&!q.manualHolder)q.champion=p.champion;}
       const completed=plan.queue.filter(q=>q.done);
       plan.queue=[...completed,...fit.remaining.map((e,n)=>({...e,uid:crypto.randomUUID(),recommendedOrder:n,done:false,used:{},usedSources:{},academyItem:e.item,planSource:e.planSource||'academy'}))];
       plan.pivotIntents={};plan.activeComp={guide:Academy.cleanGuide(guide),id:guide.id,title:guide.title,code:'',patch:Academy.snapshot.patch,itemPriority:Academy.priorities(guide)};
@@ -928,6 +929,87 @@ module.exports = function createDecisionPlanner({Academy, MetaBuilds, PlanAdviso
       if(mode==='owned'){owned.champion=name;plan.queue=plan.queue.filter(x=>x.uid!==q.uid);}
       plan.pivotIntents||={};plan.pivotIntents[Academy.normalizeName(name)]=mode==='plan'?[id]:[];
       return true;
+    },
+    assignment(plan,receipt,name,references){
+      const unit=MetaBuilds.champion(name),guide=Academy.currentGuide(plan)||Academy.guide(plan);
+      const rules=new Map();
+      const itemRule=id=>{
+        if(!rules.has(id))rules.set(id,{item:Academy.itemInfo(id),base:Academy.baseItem(id),slots:Academy.slotCost(id)});
+        return rules.get(id);
+      };
+      const legal=items=>{
+        const occupied=new Map();let slots=0;
+        return items.every(id=>{
+          if(!byId[id])return false;
+          const {item,base,slots:cost}=itemRule(id);
+          slots+=cost;
+          if(slots>3||item?.apiName===ItemAdvisor.PLACEHOLDER||
+             occupied.has(base)&&(item?.unique||occupied.get(base))||item?.type==='emblems'&&unit?.traitKeys?.includes(item.trait))return false;
+          occupied.set(base,!!item?.unique);
+          return true;
+        });
+      };
+      if(!legal([receipt.item]))return null;
+      const holders=Academy.equipment(plan),pending=this.pending(plan,name);
+      const completed=plan.queue.filter(q=>q.done&&q.uid!==receipt.uid);
+      const held=completed.filter(q=>this.same(holders.get(q.uid),name));
+      const available=completed.filter(q=>!q.manualHolder&&!holders.get(q.uid)&&!q.champion);
+      const principal=guide?.finalComp||[],alternates=guide?.altBuilds||[],early=guide?.earlyComp||[];
+      const variants=[[principal,12,'Academy target'],[alternates,10,'Academy alternate'],[early,8,'Academy opener']]
+        .flatMap(([rows,strength,cue])=>rows.filter(row=>row.apiName===unit?.apiName)
+          .map(row=>({items:row.items.map(id=>Academy.itemMap.get(id)),source:'academy',strength,cue})));
+      const live=references??MetaBuilds.dataFor({champion:name})?.builds??[];
+      variants.push(...live.map(build=>({items:build.items.map(id=>Academy.itemMap.get(id)),source:'meta',
+        strength:({S:12,A:9,B:6,C:3,D:0}[build.tier]??0)+Math.max(-1,Math.min(1,build.score||0))*4,
+        rating:build.score,cue:'MetaTFT '+build.tier+' build'})));
+      const ranked=variants.filter(build=>build.items.length&&legal(build.items))
+        .sort((a,b)=>b.strength-a.strength||(b.rating??0)-(a.rating??0));
+      const supported=ranked.filter(build=>this.subtract(build.items,[receipt.item])!==null);
+      const strength=new Map([...held,...pending].map(q=>[q.item,ranked.findIndex(build=>this.subtract(build.items,[q.item])!==null)]));
+      const rank=q=>strength.get(q.item)<0?Infinity:strength.get(q.item);
+      const strongest=(a,b)=>rank(a)-rank(b)||(a.recommendedOrder??Infinity)-(b.recommendedOrder??Infinity);
+      const outstanding=[...pending];
+      const duplicate=outstanding.findIndex(q=>Academy.itemMatches(q.item,receipt.item));
+      if(duplicate>=0)outstanding.splice(duplicate,1);
+      const onPlan=duplicate>=0||this.same(holders.get(receipt.uid),name);
+      const current=[receipt.item,...held.map(q=>q.item),...outstanding.map(q=>q.item)];
+      const fallback=[receipt.item];
+      for(const q of [...held.slice().sort(strongest),...outstanding.slice().sort(strongest)]){
+        if(legal([...fallback,q.item]))fallback.push(q.item);
+      }
+      const candidates=[...supported,{items:fallback,source:'manual',strength:-Infinity,cue:'Manual fit'}];
+      if(onPlan&&legal(current))candidates.push({items:current,source:'manual',strength:Infinity,cue:'Current plan'});
+      const choices=candidates.flatMap(build=>{
+        let remaining=this.subtract(build.items,[receipt.item]);
+        const keep=[],use=[];
+        for(const [rows,matched] of [[held,keep],[available,use]])for(const q of rows){
+          const rest=this.subtract(remaining,[q.item]);
+          if(rest){matched.push(q);remaining=rest;}
+        }
+        const equipped=[receipt.item,...keep.map(q=>q.item),...use.map(q=>q.item)];
+        if(!legal([...equipped,...remaining])||remaining.some(id=>byId[id].recipe.length!==2&&!pending.some(q=>q.item===id)))return [];
+        let added=[...remaining];
+        for(const q of pending)added=this.subtract(added,[q.item])||added;
+        const retained=remaining.length-added.length;
+        const utility=build.strength+retained*1.8-this.missing(remaining,plan.owned)*(plan.tempo==='urgent'?2.2:.65);
+        const after=[...equipped,...remaining];
+        const replaced=pending.filter(q=>{
+          const at=after.findIndex(id=>Academy.itemMatches(q.item,id));
+          if(at<0)return true;
+          after.splice(at,1);
+          return false;
+        });
+        return [{...build,champion:name,remaining,equipped,keep,use,utility,displaced:held.filter(q=>!keep.includes(q)),replaced}];
+      });
+      return choices.sort((a,b)=>b.keep.length-a.keep.length||b.use.length-a.use.length||b.utility-a.utility)[0]||null;
+    },
+    applyAssignment(plan,receipt,choice){
+      if(!choice){receipt.champion='';receipt.manualHolder=true;return;}
+      for(const item of [receipt,...choice.keep,...choice.use,...choice.displaced]){
+        item.champion=choice.displaced.includes(item)?'':choice.champion;
+        item.manualHolder=true;
+      }
+      this.applyBuild(plan,choice);
     },
     groups(plan){
       const pending=plan.queue.filter(q=>!q.done),names=[...new Set(pending.map(q=>q.champion).filter(Boolean))],groups=[];
@@ -1438,7 +1520,7 @@ module.exports = function createOfflineTracker({DATA, byId, Academy, Tracker, Lo
         firstAugment:typeof value.firstAugment==='string'?value.firstAugment.slice(0,120):'',
         lootHistory:LootTracker.clean(value.lootHistory,value.owned),lootTieBreak:value.lootTieBreak!==false,
         activeComp:value.activeComp&&typeof value.activeComp.title==='string'?{guide:Academy.cleanGuide(value.activeComp.guide),title:value.activeComp.title.slice(0,120),id:String(value.activeComp.id||'').slice(0,100),code:String(value.activeComp.code||'').slice(0,100),patch:String(value.activeComp.patch||'').slice(0,16),itemPriority:Array.isArray(value.activeComp.itemPriority)?value.activeComp.itemPriority.filter(p=>p&&typeof p.id==='string'&&(p.component?componentOrder.includes(p.id):valid.has(p.id))).slice(0,30).map(p=>({id:p.id,component:!!p.component})):[]}:null,
-        queue:value.queue.map(q=>({uid:crypto.randomUUID(),recommendedOrder:Number.isFinite(q.recommendedOrder)&&q.recommendedOrder>=0?q.recommendedOrder:undefined,item:q.item,academyItem:valid.has(q.academyItem)?q.academyItem:'',planSource:['academy','meta','manual'].includes(q.planSource)?q.planSource:'',done:!!q.done,received:!!q.received,champion:typeof q.champion==='string'?q.champion.slice(0,100):'',earlyChampion:typeof q.earlyChampion==='string'?q.earlyChampion.slice(0,100):'',sourceComp:typeof q.sourceComp==='string'?q.sourceComp.slice(0,120):'',sourceURL:typeof q.sourceURL==='string'&&q.sourceURL.startsWith('https://tftacademy.com/tierlist/comps/')?q.sourceURL:'',usedSources:Object.fromEntries(componentOrder.map(id=>[id,(Array.isArray(q.usedSources?.[id])?q.usedSources[id]:[]).slice(0,Math.min(2,count(q.used?.[id]))).map(s=>['loot','carousel','other'].includes(s)?s:'other')])),used:Object.fromEntries(componentOrder.map(id=>[id,Math.min(2,count(q.used?.[id]))]))})),
+        queue:value.queue.map(q=>({uid:crypto.randomUUID(),recommendedOrder:Number.isFinite(q.recommendedOrder)&&q.recommendedOrder>=0?q.recommendedOrder:undefined,item:q.item,academyItem:valid.has(q.academyItem)?q.academyItem:'',planSource:['academy','meta','manual'].includes(q.planSource)?q.planSource:'',done:!!q.done,received:!!q.received,manualHolder:q.manualHolder===true,champion:typeof q.champion==='string'?q.champion.slice(0,100):'',earlyChampion:typeof q.earlyChampion==='string'?q.earlyChampion.slice(0,100):'',sourceComp:typeof q.sourceComp==='string'?q.sourceComp.slice(0,120):'',sourceURL:typeof q.sourceURL==='string'&&q.sourceURL.startsWith('https://tftacademy.com/tierlist/comps/')?q.sourceURL:'',usedSources:Object.fromEntries(componentOrder.map(id=>[id,(Array.isArray(q.usedSources?.[id])?q.usedSources[id]:[]).slice(0,Math.min(2,count(q.used?.[id]))).map(s=>['loot','carousel','other'].includes(s)?s:'other')])),used:Object.fromEntries(componentOrder.map(id=>[id,Math.min(2,count(q.used?.[id]))]))})),
         owned:Object.fromEntries(componentOrder.map(id=>[id,count(value.owned[id])])),
         pins:[...new Set((Array.isArray(value.pins)?value.pins:[]).filter(id=>componentOrder.includes(id)))]
       };
@@ -2196,7 +2278,15 @@ const IconUI = {
     const search=pop.querySelector('input'),list=pop.querySelector('.icon-select-options');
     const picture=value=>!value?'<span class="any-icon" aria-hidden="true">✦</span>':kind==='champion'?IconUI.champion(value):kind==='augment'?augmentIcon(value):byId[value]?icon(value):'';
     const close=()=>{pop.hidden=true;trigger.setAttribute('aria-expanded','false');};
-    const draw=()=>{const q=search.value.toLowerCase();list.innerHTML=[...select.querySelectorAll('option')].filter(o=>o.textContent.toLowerCase().includes(q)).map(o=>`<button type="button" data-option-value="${esc(o.value)}" class="icon-select-option" aria-pressed="${o.value===select.value}">${picture(o.value)}<span>${esc(o.textContent)}</span>${o.value===select.value?'<b>✓</b>':''}</button>`).join('')||'<span class="picker-no-match" role="status">'+esc(noMatch(search.value))+'</span>';};
+    let lastOptions;
+    const draw=()=>{
+      const q=search.value.toLowerCase();
+      const options=[...select.options].filter(o=>o.textContent.toLowerCase().includes(q)).map(o=>`<button type="button" data-option-value="${esc(o.value)}" class="icon-select-option" aria-pressed="${o.value===select.value}">${picture(o.value)}<span>${esc(o.textContent)}</span>${o.dataset.cue?`<small class="holder-fit-cue">${esc(o.dataset.cue)}</small>`:''}${o.value===select.value?'<b>✓</b>':''}</button>`).join('')||'<span class="picker-no-match" role="status">'+esc(noMatch(search.value))+'</span>';
+      if(options===lastOptions)return;
+      const focus=list.contains(document.activeElement)?document.activeElement.dataset.optionValue:undefined;
+      list.innerHTML=options;lastOptions=options;
+      if(focus!==undefined)([...list.querySelectorAll('button')].find(o=>o.dataset.optionValue===focus)||search).focus();
+    };
     const open=()=>{search.value='';draw();pop.hidden=false;trigger.setAttribute('aria-expanded','true');search.focus();};
     const refresh=()=>{const o=[...select.querySelectorAll('option')].find(o=>o.value===select.value)||select.querySelector('option');trigger.innerHTML=picture(o?.value||'')+'<span>'+esc(o?.textContent||'Choose')+'</span><span class="picker-chevron">⌄</span>';if(!pop.hidden)draw();};
     trigger.addEventListener('click',()=>pop.hidden?open():close());
@@ -2214,6 +2304,7 @@ const KEY='smart-tft-carousel-v1';
 const components=componentOrder.map(id=>byId[id]);
 const shortNames={BFSword:'B.F. Sword',RecurveBow:'Bow',NeedlesslyLargeRod:'Rod',TearOfTheGoddess:'Tear',ChainVest:'Vest',NegatronCloak:'Cloak',GiantsBelt:'Belt',SparringGloves:'Gloves',Spatula:'Spatula',FryingPan:'Pan'};
 let state={queue:[],owned:{},pins:[]},history=[],storageOK=true;
+let assignmentAdvice=()=>({recommended:new Map(),reference:()=>undefined});
 try {
   const saved=JSON.parse(localStorage.getItem(KEY));
   if(saved){
@@ -2834,15 +2925,67 @@ const AcademyUI=(() => {
   const origin=document.createElement('div');origin.className='academy-order';origin.innerHTML='<button id="restore-academy" class="quiet">Reset targets to Academy</button>';overview.prepend(origin);origin.prepend(document.getElementById('academy-priority'));
   document.getElementById('restore-academy').addEventListener('click',()=>mutate(()=>PlanAdvisor.restoreAcademy(state),'Academy targets restored. Inventory kept.'));
   if(state.activeComp&&!state.activeComp.guide){const g=Academy.guide(state);if(g){state.activeComp.guide=Academy.cleanGuide(g);save();}}
-  let assignmentUid='';
-  const assign=document.createElement('dialog');assign.id='assign-holder';assign.innerHTML='<div class="modal-heading"><h2 id="holder-title">Item holder</h2><button data-close="assign-holder" aria-label="Close holder chooser">×</button></div><p>Assign this completed item so the board and suggestions use it.</p><label>Champion <select id="holder-select"></select></label><button id="holder-save">Assign item</button>';document.body.append(assign);
+  let assignmentUid='',context;
+  const assign=document.createElement('dialog');assign.id='assign-holder';assign.innerHTML='<div class="modal-heading"><h2 id="holder-title">Item holder</h2><button data-close="assign-holder" aria-label="Close holder chooser">×</button></div><label>Champion <select id="holder-select"></select></label><p id="holder-fit" role="status"></p><button id="holder-save">Assign item</button>';document.body.append(assign);
   assign.setAttribute('aria-labelledby','holder-title');
-  const holderPicker=IconUI.picker(document.getElementById('holder-select'),'champion','Item holder');
-  function champNames(){return [...new Set([...(Academy.guide(state)?.finalComp||[]).map(c=>Academy.snapshot.champions.find(u=>u.apiName===c.apiName)?.name),...state.queue.map(q=>q.champion)].filter(Boolean))];}
-  function openHolder(uid){const q=state.queue.find(q=>q.uid===uid&&q.done);if(!q)return;assignmentUid=uid;document.getElementById('holder-title').innerHTML=icon(q.item)+'<span>Item holder</span>';const s=document.getElementById('holder-select');s.innerHTML='<option value="">Unassigned</option>'+champNames().map(n=>`<option value="${esc(n)}">${esc(n)}</option>`).join('');s.value=Academy.equipment(state).get(uid)||'';holderPicker.refresh();holderPicker.close();assign.showModal();}
-  document.getElementById('holder-save').addEventListener('click',()=>{const q=state.queue.find(q=>q.uid===assignmentUid&&q.done);const name=document.getElementById('holder-select').value;
-    if(q&&!Academy.canEquip(state,name,q.item,q.uid)){toast(name+' has no room for this item.');return;}
-    if(q)mutate(()=>{q.champion=name;},'Item holder updated.');assign.close();});
+  const select=document.getElementById('holder-select'),fit=document.getElementById('holder-fit'),saveHolder=document.getElementById('holder-save');
+  const holderPicker=IconUI.picker(select,'champion','Item holder');
+  const receipt=()=>state.queue.find(q=>q.uid===assignmentUid&&q.done);
+  const itemNames=items=>items.map(id=>byId[id].name).join(', ');
+  function describe(choice){
+    const notes=[];
+    if(choice.replaced.length)notes.push('Replaces '+itemNames(choice.replaced.map(q=>q.item))+' in the plan.');
+    if(choice.displaced.length)notes.push('Moves '+itemNames(choice.displaced.map(q=>q.item))+' to Unassigned.');
+    return notes.join(' ');
+  }
+  function preview(){
+    const q=receipt(),name=select.value,unit=MetaBuilds.champion(name)?.apiName;
+    const reference=name&&context?.reference(unit,true);
+    const waiting=reference?.status==='loading'&&!MetaBuilds.dataFor({champion:name});
+    const choice=q&&name&&!waiting?DecisionPlanner.assignment(state,q,name,reference?.builds):null;
+    fit.textContent=!q?'':!name?'Choose a champion or leave this item unassigned.':waiting?'Checking builds for '+name+'…':choice
+      ?[name+' will use '+itemNames([...choice.equipped,...choice.remaining])+'.',describe(choice)].filter(Boolean).join(' ')
+      :name+' cannot equip this item.';
+    saveHolder.disabled=!q||!!name&&!choice;
+    return choice;
+  }
+  function drawHolders(selected=select.value){
+    const q=receipt();if(!q)return;
+    context=assignmentAdvice(state,q.item);
+    const guide=Academy.currentGuide(state)||Academy.guide(state);
+    const units=new Map(Academy.snapshot.champions.filter(u=>u.cost>=1&&u.cost<=5).map(u=>[u.name,u]));
+    const comp=new Set([...(guide?.finalComp||[]),...(guide?.earlyComp||[]),...(guide?.altBuilds||[]),...(guide?.levelUpUnits||[])].map(u=>u.apiName));
+    const names=new Set([...units.keys(),...state.queue.map(row=>row.champion).filter(Boolean)]);
+    const rows=[...names].map(name=>{
+      const unit=units.get(name),suggested=name===context.suggested,inComp=comp.has(unit?.apiName);
+      const recommended=context.recommended.get(unit?.apiName);
+      const known=context.reference(unit?.apiName)?.builds;
+      const choice=inComp?DecisionPlanner.assignment(state,q,name,known):null;
+      const fit=choice?.utility===-Infinity?-40-10*choice.displaced.length:choice?.utility??-Infinity;
+      const cue=suggested?'Suggested holder':recommended?'MetaTFT '+recommended+' build':choice&&choice.cue!=='Manual fit'?choice.cue:inComp?'In your comp':'';
+      const rank=suggested?0:recommended==='S'?1:recommended==='A'?2:inComp?3:4;
+      return {name,rank,fit,cue};
+    }).sort((a,b)=>a.rank-b.rank||b.fit-a.fit||a.name.localeCompare(b.name));
+    select.innerHTML=rows.map(row=>`<option value="${esc(row.name)}" data-cue="${esc(row.cue)}">${esc(row.name)}</option>`).join('')+'<option value="">Unassigned</option>';
+    select.value=names.has(selected)?selected:'';
+    holderPicker.refresh();preview();
+  }
+  function openHolder(uid){
+    assignmentUid=uid;const q=receipt();if(!q)return;
+    document.getElementById('holder-title').innerHTML=icon(q.item)+'<span>Item holder</span>';
+    holderPicker.close();drawHolders(Academy.equipment(state).get(uid)||'');assign.showModal();
+  }
+  select.addEventListener('change',preview);
+  for(const event of ['carousel-meta-updated','carousel-item-advice-updated']){
+    document.addEventListener(event,()=>{if(assign.open)drawHolders();});
+  }
+  document.addEventListener('carousel-new-game',()=>assign.close());
+  saveHolder.addEventListener('click',()=>{
+    const q=receipt(),name=select.value,choice=preview();if(!q||name&&!choice)return;
+    const message=choice?[byId[q.item].name+' assigned to '+name+'.',describe(choice)].filter(Boolean).join(' '):byId[q.item].name+' is unassigned.';
+    mutate(()=>DecisionPlanner.applyAssignment(state,q,choice),message);
+    assign.close();
+  });
   document.addEventListener('click',e=>{const b=e.target.closest('[data-assign-holder]');if(b)openHolder(b.dataset.assignHolder);});
   const champIcon=(unit)=>{const c=Academy.snapshot.champions.find(c=>c.apiName===unit.apiName),embedded=ACADEMY_BUNDLED.champions.find(c=>c.apiName===unit.apiName)?.icon;return {cost:c?.cost||1,name:c?.name||unit.apiName.replace(/^DA_/,''),src:embedded?.startsWith('data:')?embedded:c?.icon||'/champion-icons/'+encodeURIComponent(unit.apiName)};};
   function renderBoard(){
@@ -3640,6 +3783,7 @@ const AnvilUI=(()=>{
       return MetaBuilds.compact(result.overall,result.items,result.patch).builds;
     },
     getState: () => state, setState: value => { state = value; },
+    setAssignmentAdvice: lookup => { assignmentAdvice = lookup; },
     render: () => render(), getRender: () => render, setRender: method => { render = method; },
     setDisplayPlan: method => { displayPlan=method; },
     save: () => save(), getMutate: () => mutate, setMutate: method => { mutate = method; },

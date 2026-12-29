@@ -587,8 +587,52 @@ window.smartTftCarousel = (() => {
       show("completed-total", total);
     }
 
-    const strictBuilds = ItemAdvisor.loader(view.fetchStrictBuilds, () => renderItemAdvice());
+    const strictBuilds = ItemAdvisor.loader(view.fetchStrictBuilds, () => {
+      renderItemAdvice();
+      document.dispatchEvent(new Event("carousel-item-advice-updated"));
+    });
     let adviceRows;
+    function itemAdviceContext(state, guide) {
+      const snapshot = Academy.snapshot;
+      const items = new Map(snapshot.items.map(row => [row.apiName, row]));
+      const units = new Map(snapshot.champions.filter(row => row.cost > 0).map(row => [row.apiName, row]));
+      let ranked;
+      const comps = () => ranked ??= CompFinder.ranked(state, {allowSparse: true});
+      const emblems = new Set(snapshot.items.filter(row => row.type === "emblems").map(row => row.apiName));
+      const isUnlistedEmblem = item => item.type === "emblems" && ![guide, ...comps().map(row => row.guide)]
+        .some(comp => Academy.emblemHolders(comp, item.apiName, emblems).length);
+      return {guide, snapshot, items, units, isUnlistedEmblem, targets: () => comps().filter(row => !row.blocked)};
+    }
+
+    function adviseHolder(context, item, lookup = unit => strictBuilds(unit, context.snapshot)) {
+      const emblem = context.isUnlistedEmblem(item);
+      return ItemAdvisor.advise(item.apiName, context.guide, emblem ? context.targets() : [], emblem,
+        lookup, {units: context.units, items: context.items}, lastSnapshot?.inputs.hud.stage);
+    }
+
+    view.setAssignmentAdvice((state, itemId) => {
+      const guide = Academy.currentGuide(state);
+      const item = Academy.itemInfo(itemId);
+      const checked = new Map();
+      const recommended = new Map();
+      const lookup = unit => Academy.isCurrent() && unit ? strictBuilds(unit, Academy.snapshot) : {status: "unavailable"};
+      let suggested;
+      if (guide && item) {
+        const context = itemAdviceContext(state, guide);
+        const result = adviseHolder(context, item, unit => {
+          const data = lookup(unit);
+          checked.set(unit, data);
+          return data;
+        });
+        const unit = result.status === "match" ? result.build.unit : result.status === "carry" ? result.unit : null;
+        suggested = context.units.get(unit)?.name;
+        for (const row of result.alternatives ?? []) {
+          if (ItemAdvisor.recommended(row.build.tier) && !recommended.has(row.build.unit)) recommended.set(row.build.unit, row.build.tier);
+        }
+      }
+      return {suggested, recommended, reference: (unit, fetch = false) => fetch ? lookup(unit) : checked.get(unit)};
+    });
+
     function prepareItemAdvice(state) {
       const guide = Academy.currentGuide(state);
       const inventory = new Set((boardInventory?.itemTotals ?? []).map(row => row.id));
@@ -607,22 +651,16 @@ window.smartTftCarousel = (() => {
       for (const id of targetsInQueue) {
         for (const part of byId[id]?.recipe ?? []) plannedItems.add(part);
       }
-      const snapshot = Academy.snapshot;
-      const items = new Map(snapshot.items.map(row => [row.apiName, row]));
-      const units = new Map(snapshot.champions.filter(row => row.cost > 0).map(row => [row.apiName, row]));
-      const possible = [...inventory].map(api => items.get(api)).filter(item => item && item.apiName !== ItemAdvisor.PLACEHOLDER
+      const context = itemAdviceContext(state, guide);
+      const possible = [...inventory].map(api => context.items.get(api)).filter(item => item && item.apiName !== ItemAdvisor.PLACEHOLDER
         && !["charms", "consumables"].includes(item.type));
       if (!possible.length) return;
-      const ranked = CompFinder.ranked(state, {allowSparse: true});
-      const targets = ranked.filter(row => !row.blocked);
-      const emblems = new Set(snapshot.items.filter(row => row.type === "emblems").map(row => row.apiName));
       const owned = possible.flatMap(item => {
-        const emblem = item.type === "emblems" && ![guide, ...ranked.map(row => row.guide)]
-          .some(comp => Academy.emblemHolders(comp, item.apiName, emblems).length);
+        const emblem = context.isUnlistedEmblem(item);
         const id = item.type === "components" ? short(item.apiName) : Academy.itemMap.get(item.apiName);
         return emblem || !plannedItems.has(id) ? [{item, emblem}] : [];
       });
-      if (owned.length) adviceRows = {guide, targets, snapshot, owned, units, items};
+      if (owned.length) adviceRows = {...context, owned};
     }
 
     function renderItemAdvice() {
@@ -631,11 +669,10 @@ window.smartTftCarousel = (() => {
         put("goal-item-cards", "");
         return;
       }
-      const {guide, targets, snapshot, owned, units, items} = adviceRows;
+      const {guide, owned, units} = adviceRows;
       show("goal-item-title", `Item advice for ${guide.title}`);
       put("goal-item-cards", owned.map(({item, emblem}) => {
-        const result = ItemAdvisor.advise(item.apiName, guide, targets, emblem,
-          unit => strictBuilds(unit, snapshot), {units, items}, lastSnapshot?.inputs.hud.stage);
+        const result = adviseHolder(adviceRows, item);
         const itemId = item.type === "components" ? short(item.apiName) : Academy.itemMap.get(item.apiName);
         const heading = `<h3 aria-label="${esc(item.name)}">${icon(itemId)}</h3>`;
         const shell = `<article class="goal-item-card" data-advice-item="${esc(item.apiName)}">${heading}`;
@@ -1288,7 +1325,10 @@ window.smartTftCarousel = (() => {
         if (redraw) draw();
         else {
           if (detectionChanged) drawDetectedComp();
-          if (stageChanged) renderItemAdvice();
+          if (stageChanged) {
+            renderItemAdvice();
+            document.dispatchEvent(new Event("carousel-item-advice-updated"));
+          }
         }
         void syncPlan();
         renderDecisions(next);
